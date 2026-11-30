@@ -21,7 +21,7 @@ describe('HTML user guide', () => {
       expect(screen.getByRole('heading', { level: 2, name: section.title })).not.toBeNull();
     }
     expect(screen.getByText(/operator 只能看到租户管理员已分配的地点/)).not.toBeNull();
-    expect(screen.getByText(/tenant_manager 可使用“人员管理”“用户管理”“地点管理”和租户“审计”入口/)).not.toBeNull();
+    expect(screen.getByText(/tenant_manager 可使用“人员管理”“用户管理”“地点管理”和“操作记录”入口/)).not.toBeNull();
     expect(screen.getByText(/OCI 模式仅表示邮件服务已接受提交，不代表邮件已到达收件箱/)).not.toBeNull();
     expect(screen.getByText(/既不能认定已送达，也不能认定发送失败/)).not.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
