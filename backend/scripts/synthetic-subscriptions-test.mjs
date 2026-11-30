@@ -17,6 +17,9 @@ assert(['local', 'test'].includes(process.env.APP_ENV), 'Local/CI only');
 const { adminUrl, databaseName, databaseUrl } = syntheticSeedDatabaseUrls(source);
 
 const backend = fileURLToPath(new URL('..', import.meta.url));
+const fixturePasswords = Object.fromEntries(["active", "suspended", "expired"].flatMap(
+  (state) => ["operator", "tenant_manager"].map((role) => [state + "." + role, randomUUID()]),
+));
 const scripts = ['local-seed.mjs', 'staging-seed.mjs', 'platform-synthetic-seed.mjs'];
 const expectedStatuses = {
   '10CA000001': 'active', '10CA000002': 'suspended',
@@ -35,6 +38,7 @@ function runSeeds(now, cwd) {
   for (const script of scripts) {
     execFileSync(process.execPath, ['--import', clock, join(backend, 'scripts', script)], {
       cwd,
+      input: script === 'staging-seed.mjs' ? JSON.stringify(fixturePasswords) : undefined,
       env: {
         ...process.env,
         APP_ENV: 'test',
@@ -94,6 +98,11 @@ try {
         include: { subscription: true },
       });
       runSeeds(oldEnd - 1, cwd);
+      const operatorKey = { tenantId_username: { tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', username: 'staging-active-operator' } };
+      const saved = await prisma.user.update({
+        where: operatorKey, data: { status: 'inactive', mustChangePassword: true },
+        select: { passwordHash: true },
+      });
       const first = await snapshot(oldEnd - 1);
       const sendable = first.filter(({ subscription }) => ['active', 'trial'].includes(subscription.status));
       for (const { subscription } of first) {
@@ -104,6 +113,9 @@ try {
         assert.equal(subscription.endAt.getTime(), expectedEnd);
       }
       runSeeds(oldEnd, cwd);
+      const unchanged = await prisma.user.findUniqueOrThrow({ where: operatorKey });
+      assert(unchanged.passwordHash === saved.passwordHash && unchanged.status === 'inactive' && unchanged.mustChangePassword,
+        'Repeated Staging seed must preserve the existing fixture user credential and disabled state');
       assert.deepEqual(await snapshot(oldEnd), first, 'A healthy period survives New Year and reseeding');
 
       // Reproduce the snapshots written by the old seed on the same fixture identities.

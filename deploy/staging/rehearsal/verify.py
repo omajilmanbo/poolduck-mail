@@ -47,12 +47,21 @@ def verify(run):
 
     args = ["--approved-synthetic-staging", "--commit", sha, "--database", db, "--rehearsal", project]
 
+    fixture_passwords = {f"{state}.{role}": secrets.token_hex(32)
+                         for state in ("active", "suspended", "expired")
+                         for role in ("operator", "tenant_manager")}
+
     def deploy(label, options, expected, stage, env=None):
-        result = subprocess.run([sys.executable, "-B", "deploy/staging/deploy.py", *options], cwd=root,
-                                env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                encoding="utf-8", errors="replace")
+        with tempfile.TemporaryDirectory() as private:
+            fixture_file = Path(private) / "credentials.json"
+            with os.fdopen(os.open(fixture_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as stream:
+                json.dump(fixture_passwords, stream)
+            options = [*options, "--fixture-credentials", str(fixture_file)]
+            result = subprocess.run([sys.executable, "-B", "deploy/staging/deploy.py", *options], cwd=root,
+                                    env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    encoding="utf-8", errors="replace")
         output = result.stdout
-        for secret in (password, values["JWT_SECRET"], "@example.local", "PoolduckStaging123!", "postgresql://"):
+        for secret in (password, values["JWT_SECRET"], "@example.local", *fixture_passwords.values(), "postgresql://"):
             if secret in output:
                 raise RuntimeError("deployment output contained a sensitive value")
         print(f"case={label} exit={result.returncode}", flush=True)

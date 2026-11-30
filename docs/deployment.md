@@ -216,13 +216,13 @@ Before `up`, back up the Staging database and validate both the Compose model an
 
 `npm run staging:seed` writes only synthetic `.example.local` data and is idempotent. It prepares fixed active, suspended, and expired tenants for Staging verification:
 
-| Subscription | Tenant code | Operator | Password | Location ID | Scan code |
-|---|---|---|---|---|---|
-| active | `5A6E000001` | `staging-active-operator` | `PoolduckStaging123!` | `5A6E0001` | `01K0ABC20001` |
-| suspended | `5A6E000002` | `staging-suspended-operator` | `PoolduckStaging123!` | `5A6E0002` | `01K0ABC20002` |
-| expired | `5A6E000003` | `staging-expired-operator` | `PoolduckStaging123!` | `5A6E0003` | `01K0ABC20003` |
+| Subscription | Tenant code | Operator | Location ID | Scan code |
+|---|---|---|---|---|
+| active | `5A6E000001` | `staging-active-operator` | `5A6E0001` | `01K0ABC20001` |
+| suspended | `5A6E000002` | `staging-suspended-operator` | `5A6E0002` | `01K0ABC20002` |
+| expired | `5A6E000003` | `staging-expired-operator` | `5A6E0003` | `01K0ABC20003` |
 
-The Staging seed must not be run against Production or any database containing real customer data.
+Use the private, per-account credential file described in [the Staging manual](staging-manual.md). Repeated seeds preserve existing authentication state. The Staging seed must not be run against Production or any database containing real customer data.
 
 Issue #91 tenant-code cutover and rollback:
 

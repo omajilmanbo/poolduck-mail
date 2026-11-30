@@ -12,6 +12,11 @@ const DATABASE_URL =
   process.env.DATABASE_URL ??
   "postgresql://poolduck_local:poolduck_local_password@localhost:5432/poolduck_mail";
 
+if (!["local", "test"].includes(process.env.APP_ENV ?? (process.env.NODE_ENV === "production" ? "" : "local")) ||
+    !["localhost", "127.0.0.1", "[::1]", "postgres"].includes(new URL(DATABASE_URL).hostname)) {
+  throw new Error("Local fixture seed requires a local/test database.");
+}
+
 const adapter = new PrismaPg({ connectionString: DATABASE_URL });
 const prisma = new PrismaClient({ adapter });
 

@@ -1,24 +1,32 @@
 import { config } from "dotenv";
 import { Client } from "pg";
-import { activeTenant, stagingPassword } from "./staging-fixture.mjs";
+import { readStagingCredentials } from "./staging-credentials.mjs";
+import { activeTenant } from "./staging-fixture.mjs";
 
 config({ path: "../.env", quiet: true });
 config({ path: ".env", quiet: true });
 config({ path: ".env.local", override: true, quiet: true });
 
 const staging = process.argv.includes("--staging");
+if (process.env.APP_ENV === "production" || (process.env.APP_ENV === "staging" && !staging)) {
+  throw new Error("Use the private --staging flow for Staging smoke.");
+}
 if (staging && (process.env.APP_ENV !== "staging" || process.env.MAIL_PROVIDER !== "mock" ||
     process.env.REAL_MAIL_SEND_ENABLED !== "false" || !process.env.DATABASE_URL)) {
   throw new Error("Staging smoke requires the synthetic Staging database and mock mail.");
 }
 const API_BASE_URL = staging ? "http://127.0.0.1:3001" : process.env.API_BASE_URL ?? "http://localhost:3001";
+if (!staging && !process.env.API_SMOKE_PASSWORD &&
+    !["localhost", "127.0.0.1", "[::1]"].includes(new URL(API_BASE_URL).hostname)) {
+  throw new Error("Local fixture defaults require a loopback API.");
+}
 const expectedCreateStatus = process.env.API_SMOKE_EXPECT_SEND_STATUS ?? "waiting";
 let sessionCookie = "";
 
 const smoke = staging ? {
   tenantCode: activeTenant.tenantCode,
   identifier: activeTenant.operator.username,
-  password: stagingPassword,
+  password: readStagingCredentials()["active.operator"],
   locationId: activeTenant.location.code,
   scanCode: `E${activeTenant.mapping.scanCode}`,
   unmappedScanCode: "E01K0ABC29999",
@@ -44,6 +52,7 @@ const smoke = staging ? {
 async function request(path, options = {}) {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
+    redirect: "error",
     headers: {
       "content-type": "application/json",
       ...(sessionCookie ? { cookie: sessionCookie } : {}),

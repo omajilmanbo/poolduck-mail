@@ -24,7 +24,7 @@
 2. 启动容器组：`docker compose up -d --build`。
 3. 检查状态：`docker compose ps`。
 4. 写入安全示例数据：`docker compose exec backend npm run local:seed`。
-5. 执行 API smoke：`docker compose exec backend npm run smoke:api`。
+5. 执行 API smoke：`docker compose exec backend npm run smoke:api`。本地固定夹具仅限 local/test。Staging 使用[手册中的私有输入](staging-manual.md)及显式 `--staging`。
 6. 打开工作台：`http://localhost:3000/`。
 
 健康检查：

@@ -1,5 +1,3 @@
-export const stagingPassword = "PoolduckStaging123!";
-
 export const activeTenant = {
   id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
   tenantCode: "5A6E000001",
