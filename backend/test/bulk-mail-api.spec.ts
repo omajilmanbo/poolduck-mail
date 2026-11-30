@@ -319,7 +319,7 @@ describe('bulk mail preview, confirmation and records', () => {
     db.bulkMailBatch.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
     await expect(service.stop(user, id)).resolves.toEqual({ id });
     await expect(service.stop(user, id)).resolves.toEqual({ id });
-    expect(db.bulkMailGroup.updateMany).toHaveBeenCalledTimes(1);
+    expect(db.bulkMailGroup.updateMany).toHaveBeenCalledTimes(2);
     expect(db.bulkMailGroup.updateMany).toHaveBeenCalledWith({
       where: { tenantId: user.tenant_id, batchId: id, status: 'queued' }, data: { status: 'canceled', scheduledAt: null },
     });

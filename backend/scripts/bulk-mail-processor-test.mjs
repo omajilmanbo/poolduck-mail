@@ -170,6 +170,72 @@ async function exercise(db, otherDb) {
   assert(calls.length <= 1);
   assert.equal(await second.processDueGroups(), 0);
 
+  // Pause the real dispatch transaction after the mock response while it still
+  // holds the batch lock. Establish the stop transaction before allowing commit.
+  async function stopDuringWriteback(submitResult, expectedFirst, expectedSecond) {
+    reset();
+    submit = submitResult;
+    const b = await batch(51);
+    const barrier = new Client({ connectionString: process.env.DATABASE_URL });
+    await barrier.connect();
+    async function waitForBlockedBy(pid) {
+      const deadline = Date.now() + 3_000;
+      while (Date.now() < deadline) {
+        const result = await barrier.query('SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [pid]);
+        if (result.rows.length) return result.rows[0].pid;
+        await new Promise(done => setTimeout(done, 10));
+      }
+      throw new Error('Expected transaction did not wait on the synthetic PostgreSQL barrier.');
+    }
+    const work = [];
+    try {
+      await barrier.query(`CREATE FUNCTION wait_bulk_writeback() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+        BEGIN PERFORM pg_advisory_xact_lock(310259); RETURN NEW; END $$`);
+      await barrier.query(`CREATE TRIGGER wait_bulk_writeback BEFORE UPDATE ON bulk_mail_groups FOR EACH ROW
+        WHEN (OLD.status = 'processing' AND NEW.status IN ('queued','accepted','delivery_unknown'))
+        EXECUTE FUNCTION wait_bulk_writeback()`);
+      const { rows: [holder] } = await barrier.query('SELECT pg_backend_pid() AS pid, pg_advisory_lock(310259)');
+      work.push(processor.processDueGroups(1));
+      const writer = await waitForBlockedBy(holder.pid);
+      work.push(service.stop(b.user, b.id));
+      await waitForBlockedBy(writer);
+      await barrier.query('SELECT pg_advisory_unlock(310259)');
+      await Promise.all(work);
+    } finally {
+      await barrier.query('SELECT pg_advisory_unlock_all()');
+      await Promise.allSettled(work);
+      await barrier.query('DROP TRIGGER IF EXISTS wait_bulk_writeback ON bulk_mail_groups');
+      await barrier.query('DROP FUNCTION IF EXISTS wait_bulk_writeback()');
+      await barrier.end();
+    }
+    const [first, rest] = await groups(b);
+    assert.deepEqual([first.status, rest.status], [expectedFirst, expectedSecond], 'stop observes the committed provider result');
+    assert(first.scheduledAt === null && rest.scheduledAt === null);
+    assert.ok((await db.bulkMailBatch.findUniqueOrThrow({ where: { id: b.id } })).stoppedAt);
+    assert.equal(first.attempts.length, 1);
+    assert.equal(first.attempts[0].status, expectedFirst === 'canceled' ? 'temporary_rejection' : expectedFirst);
+    assert.equal(first.attempts[0].acceptedCount, expectedFirst === 'accepted' ? 50 : 0);
+    assert.equal(rest.attempts.length, 0);
+    assert.equal(calls.length, 1);
+    assert.equal(await second.processDueGroups(), 0);
+  }
+  await stopDuringWriteback(input => rejection(input, '429'), 'canceled', 'canceled');
+  await stopDuringWriteback(input => mock.submit(input), 'accepted', 'canceled');
+  await stopDuringWriteback(() => { throw new Error('Lost reply'); }, 'delivery_unknown', 'stopped');
+  reset();
+  const leftover = await batch();
+  await service.stop(leftover.user, leftover.id);
+  // Recreate the pre-fix state: the stop audit exists but one due group was missed.
+  await db.bulkMailGroup.updateMany({ where: { batchId: leftover.id }, data: { status: 'queued', scheduledAt: new Date(0) } });
+  await service.stop(leftover.user, leftover.id);
+  const [repaired] = await groups(leftover);
+  assert.equal(repaired.status, 'canceled');
+  assert.equal(repaired.scheduledAt, null);
+  assert.equal(await db.auditLog.count({ where: { resourceId: leftover.id, action: 'bulk_mail.stop' } }), 1);
+  assert.equal(await processor.processDueGroups(), 0);
+  assert.equal(calls.length, 0);
+  console.log('Barrier-controlled stop races: 429, accepted and unknown attempts retain their observed outcome.');
+
   const foreign = await batch();
   await service.stop(foreign.user, foreign.id);
   const gates = {
