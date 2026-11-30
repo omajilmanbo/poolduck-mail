@@ -26,7 +26,7 @@ GitHub Issue 是 Scope、状态、验收标准和讨论记录的权威来源；�
 | #61 | 自动处理扫码后创建的 `queued` mail job，并移除 GUI 手动发送按钮；真实 SMTP/provider 不在该项范围内 | 已完成并关闭 | 是，改变邮件发送行为 |
 | #73 | 实现 tenant_manager 的 location 管理 API 与安全停用规则 | 已完成并关闭；不依赖商业配额或计费配置 | 是，停用行为与 queued 任务处理已确认 |
 | #83 | 商业订阅概览、location allowance 与续订提醒 | 已关闭为 `not_planned`；MVP 仅保留 #64/#65 的安全门禁与页面修正 | 是，商业化范围延后 |
-| [#84](https://github.com/omajilmanbo/poolduck-mail/issues/84) | 明确群发的版本范围、收件规则及逐封履历 | [原暂缓记录](https://github.com/omajilmanbo/poolduck-mail/issues/84#issuecomment-5043849096)后，2026-11-30 恢复设计。[ADR-031](decisions/ADR-031-location-bulk-notice.md) 为 Proposed | 是，MVP 范围及投递规则待产品/合规批准 |
+| [#84](https://github.com/omajilmanbo/poolduck-mail/issues/84) | 定义按授权地点选人、自定义邮件、确认后批量提交及页内发送记录 | [早期暂缓](https://github.com/omajilmanbo/poolduck-mail/issues/84#issuecomment-5043849096)后于 2026-11-30 恢复设计。[初稿](https://github.com/omajilmanbo/poolduck-mail/issues/84#issuecomment-7269384305)已按负责人复审意见重写，[ADR-031](decisions/ADR-031-location-bulk-notice.md) 为 Proposed | 是，版本归属及投递规则待批准 |
 | #85 | 接入经过批准的真实邮件 provider 与投递回执 | ADR-019 Accepted；Staging 已完成一次受控单封并回滚 mock，#141 负面权限、#139 有效配额及 #153 小批量仍跟踪，#146 为可选后续 | 是，每次真实启用仍需独立批准 |
 | #90 | 用 ADR 定义 tenant、location、person 的短业务 ID、内部主键与 location 简化模型 | ADR-007 Accepted，已关闭 | 是，已确认 |
 | #91 | 按批准的 ID ADR 引入 8–12 位 tenant 公共 ID 并迁移登录入口 | 已完成并关闭；纳入本次阶段 PR | 是，涉及认证与数据迁移 |
