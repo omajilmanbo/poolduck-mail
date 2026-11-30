@@ -1,15 +1,7 @@
 import { Type } from 'class-transformer';
 import { IsDateString, IsIn, IsInt, IsOptional, IsString, IsUUID, Max, Min } from 'class-validator';
 
-export class ListAuditLogsDto {
-  @IsOptional()
-  @IsDateString()
-  created_from?: string;
-
-  @IsOptional()
-  @IsDateString()
-  created_to?: string;
-
+export class AuditLogFiltersDto {
   @IsOptional()
   @IsString()
   action?: string;
@@ -25,6 +17,16 @@ export class ListAuditLogsDto {
   @IsOptional()
   @IsUUID()
   actor_user_id?: string;
+}
+
+export class ListAuditLogsDto extends AuditLogFiltersDto {
+  @IsOptional()
+  @IsDateString()
+  created_from?: string;
+
+  @IsOptional()
+  @IsDateString()
+  created_to?: string;
 
   @IsOptional()
   @IsString()
@@ -38,22 +40,10 @@ export class ListAuditLogsDto {
   limit = 25;
 }
 
-export class ExportAuditLogsDto {
-  @IsDateString()
+export class ExportAuditLogsDto extends AuditLogFiltersDto {
+  @IsDateString({ strict: true })
   created_from!: string;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   created_to!: string;
-
-  @IsOptional()
-  @IsString()
-  action?: string;
-
-  @IsOptional()
-  @IsIn(['success', 'failure', 'denied'])
-  result?: 'success' | 'failure' | 'denied';
-
-  @IsOptional()
-  @IsString()
-  resource_type?: string;
 }
