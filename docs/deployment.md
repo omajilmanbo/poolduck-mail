@@ -288,6 +288,8 @@ terraform -chdir=infrastructure\oci-staging apply tfplan
 terraform -chdir=infrastructure\oci-staging output compute_public_ip
 ```
 
+On an existing Staging host, first [locate the running checkout, Compose project and release pair](staging-manual.md#定位现行发布). The `/opt/poolduck-mail/app` clone and configuration-copy examples below are for a newly provisioned VM with no running stack.
+
 After the new host is reachable:
 
 ```bash

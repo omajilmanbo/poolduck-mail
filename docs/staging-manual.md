@@ -149,6 +149,8 @@ GitHub UI 确认方法：
 3. 创建或确认 `staging` environment。
 4. 只登记 secret 名称，不在 Issue、PR、文档正文中写 secret 值。
 
+已有运行栈时，先按[定位现行发布](#定位现行发布)核对目录。在新的候选目录准备本次配置，保留现行和回退目录中的 `.env`。以下示例中的 `<staging-app-dir>` 指本次获准使用的目录。
+
 VM `.env` 确认方法：
 
 ```bash
@@ -185,9 +187,10 @@ ssh -i .secrets\staging\id_ed25519 ubuntu@<staging-public-ip> "chmod 600 <stagin
 示例命令：
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.staging.yml ps postgres
-docker compose -f docker-compose.yml -f docker-compose.staging.yml exec postgres pg_isready -U <staging-db-user> -d <staging-db-name>
-docker compose -f docker-compose.yml -f docker-compose.staging.yml exec postgres psql -U <staging-db-user> -d <staging-db-name> -c "select 1 as ok;"
+: "${STAGING_DB_USER:?set the approved database user}" "${STAGING_DB:?set the approved database name}"
+pg=$(docker ps -q --filter label=com.docker.compose.project=poolduck-mail-staging --filter label=com.docker.compose.service=postgres)
+docker exec "$pg" pg_isready -U "$STAGING_DB_USER" -d "$STAGING_DB"
+docker exec "$pg" psql -U "$STAGING_DB_USER" -d "$STAGING_DB" -c "select 1 as ok;"
 ```
 
 通过标准：
@@ -235,7 +238,7 @@ python3 deploy/staging/deploy.py "${approval[@]}" --check
 
 ## 3. 当前部署与人工恢复步骤
 
-在批准的单主机、单 checkout 上执行。第 3.1–3.3 节准备部署，脚本成功或失败都报告阶段。第 3.4–3.7 节用于人工分步执行、排障和回滚。
+在批准的主机上固定本次操作对应的 checkout。第 3.1–3.3 节准备部署，脚本成功或失败都报告阶段。第 3.4–3.7 节用于人工分步执行、排障和回滚。
 
 ### 3.1 部署前检查
 
@@ -246,7 +249,45 @@ python3 deploy/staging/deploy.py "${approval[@]}" --check
 
 ### 3.2 准备应用目录
 
-示例命令：
+#### 定位现行发布
+
+已有发布目录的 Staging 使用主机交接记录 `/opt/poolduck-mail/CURRENT-STAGING.json`。在已批准的主机上，以有权读取交接记录和 Docker 元数据的账号运行下面的只读检查。它从任意目录均可执行。
+
+```bash
+set -eu
+handoff=/opt/poolduck-mail/CURRENT-STAGING.json
+field() { python3 -c 'import json, sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1" < "$handoff"; }
+STAGING_PROJECT=$(field project)
+ACTIVE_CHECKOUT=$(field active_checkout)
+ACTIVE_PAIR=$(field release_pair)
+revision=$(field revision)
+digest=$(field release_sha256)
+test "$STAGING_PROJECT" = poolduck-mail-staging
+test -d "$ACTIVE_CHECKOUT"
+test -d "$ACTIVE_PAIR"
+test -n "$revision"
+test "$(git -C "$ACTIVE_CHECKOUT" rev-parse HEAD)" = "$revision"
+printf '%s  %s\n' "$digest" "$ACTIVE_PAIR/release.json" | sha256sum --check --status
+test -f "$ACTIVE_PAIR/images.compose.yml"
+printf 'project=%s\nactive_checkout=%s\nrelease_pair=%s\n' "$STAGING_PROJECT" "$ACTIVE_CHECKOUT" "$ACTIVE_PAIR"
+for svc in backend frontend reverse-proxy; do
+  dir=$(docker ps --filter "label=com.docker.compose.project=$STAGING_PROJECT" \
+    --filter "label=com.docker.compose.service=$svc" --format '{{.Label "com.docker.compose.project.working_dir"}}')
+  printf '%s working_dir=%s\n' "$svc" "$dir"
+  test "$dir" = "$ACTIVE_CHECKOUT"
+done
+docker compose --project-directory "$ACTIVE_CHECKOUT" --env-file "$ACTIVE_CHECKOUT/.env" -p "$STAGING_PROJECT" \
+  -f "$ACTIVE_CHECKOUT/docker-compose.yml" -f "$ACTIVE_CHECKOUT/docker-compose.staging.yml" \
+  -f "$ACTIVE_PAIR/images.compose.yml" ps --status running --services
+```
+
+前后端和代理各应有一个运行容器，工作目录均与 `active_checkout` 一致。沿用的 PostgreSQL 容器可能仍标记旧目录。最后的 `ps` 使用现行项目和完整的三层 Compose 配置，只列运行中的服务名。记录缺失、校验失败或标签不符时，停止后续操作，与上次验收的发布目录内的 `operator-receipt.json` 核对。
+
+现行目录是固定提交快照。下次发布在另一个获准的候选 checkout 执行下文的检出和配置步骤。首次切换后保留的 `/opt/poolduck-mail/app` 属于旧版回退入口，见[第 3.7 节](#37-https-回滚)。
+
+#### 新建 VM 的初始目录
+
+尚无运行栈的新 VM 可使用以下示例初始化应用目录：
 
 ```bash
 sudo mkdir -p /opt/poolduck-mail-staging
@@ -458,11 +499,11 @@ dc exec -T -e API_SMOKE_TENANT_CODE=5A6E000001 \
 
 1. 停止外部测试并记录维护窗口。
 2. 保留数据库备份与 Caddy named volumes，不执行 `down -v`。
-3. 先确认旧应用与当前数据库结构兼容。若上一次是 3.2 保存的旧格式部署，执行下面的首次切换回退。若上一次已使用新模板，检出对应提交，恢复匹配配置并从 3.4 的 `verify` 开始成对恢复。
+3. 先确认旧应用与当前数据库结构兼容。若上一次是 3.2 保存的旧格式部署，执行下面的首次切换回退。若上一次已使用发布目录，从上一次已验收的交接记录选取 checkout、`release_pair` 和 `release_sha256`，恢复匹配配置，从 3.4 的 `verify` 开始成对恢复。
 4. 复核迁移状态、健康、HTTPS 登录、现有历史与 mock 队列。数据库恢复遵循单独的备份恢复流程。
 5. 若问题仅为证书签发，优先修复 DNS、80/443、ACME challenge 或 Caddy 数据卷，不回滚数据库。
 
-**首次切换回退到旧格式。** 在原工作目录，根据受限备份还原旧配置来源、Compose 项目和参数，重新定义 3.2 的 `old_dc` 与 `pg_volume`。确认存量队列适合安全复启，比较旧应用与当前数据库兼容性。以下命令仅重建两个应用容器，使用切换前导出的镜像。旧 checkout 可完全没有 `release.py`、`.nvmrc` 和 `release.json`。
+**首次切换回退到旧格式。** 完成[定位现行发布](#定位现行发布)后，用 `field legacy_checkout` 查旧工作目录，用 `field legacy_recovery` 查恢复目录 `LEGACY`。将 `field legacy_sha256sums` 的结果与切换前独立留存的摘要核对后用作 `LEGACY_SUM`。在旧工作目录根据受限备份还原旧配置来源、Compose 项目和参数，重新定义 3.2 的 `old_dc` 与 `pg_volume`。确认存量队列适合安全复启，比较旧应用与当前数据库兼容性。以下命令使用切换前导出的镜像恢复两个应用。若代理已绑定到新的发布目录，按当次恢复记录在 `up` 的服务列表中追加 `reverse-proxy`，使 Caddy 重新挂载旧目录中的配置。保留 PostgreSQL 容器与卷。
 
 ```bash
 set -euo pipefail
@@ -486,6 +527,8 @@ test "$(pg_volume)" = "$(cat "$LEGACY/postgres.volume")"
 ### 3.8 部署记录
 
 每次部署、恢复或重新部署后记录：
+
+使用发布目录时，验收成功后同步更新主机的 `CURRENT-STAGING.json`，保留上一次记录。复核现行 checkout、Compose 项目、工件目录及其摘要和对应回退入口，再交接给下一班。
 
 | 项目 | 内容 |
 |---|---|
