@@ -31,7 +31,7 @@
 - 订阅状态集合为 `trial` / `active` / `expired` / `suspended`。
 - 登录输入为 `tenant_code + identifier + password`；operator 使用 username 或可选 email，
   tenant_manager 使用 email。登录后 tenant scope 来自后端认证上下文。
-- 邮件正文由后端固定模板生成，MVP 不接受前端自定义正文。
+- 扫码通知使用后端固定模板。授权地点群发由操作员填写标题、正文，经弹窗核对后按批提交。见[需求 §3.4](requirements.md#34-群发邮件)和 [ADR-031](decisions/ADR-031-location-bulk-notice.md)。
 - 仅 `trial`、`active` 允许扫码和发送；`expired`、`suspended` 必须阻断扫码提交、邮件任务创建、发送与重试。
 
 上述规则的决策依据分别位于 ADR-002、ADR-003、ADR-010 与相关产品/需求文档。若需要改变规则，应按
