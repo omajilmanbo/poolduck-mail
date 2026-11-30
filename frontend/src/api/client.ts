@@ -27,7 +27,6 @@ export type LicenseCheck = {
   expired_at: string;
   grace_period: null | string;
   can_send: boolean;
-  bulk_mail_available?: boolean;
 };
 
 export type LocationItem = {
@@ -84,7 +83,7 @@ export type BulkMailPreview = BulkMailContent & {
   person_count: number;
   address_count: number;
 };
-export type BulkRecords = { records: { id: string; created_at: string }[]; next_cursor: string | null };
+export type BulkRecords = { records: { id: string; created_at: string; can_stop: boolean }[]; next_cursor: string | null };
 
 type SameActionWarning = {
   previous_scan_event_id: string;
@@ -531,6 +530,7 @@ export function createApiClient(config: ApiClientConfig = {}) {
     refresh: () => request<LoginResponse>('/api/auth/refresh', { method: 'POST', retry: false }),
     logout: () => request<{ status: string }>('/api/auth/logout', { method: 'POST', retry: false }),
     getMe: () => request<MeResponse>('/api/auth/me', { cache: 'no-store' }),
+    getBulkMailAvailability: () => request<{ available: boolean }>('/api/bulk-mail/availability', { cache: 'no-store', retry: false }),
     getBulkRecipients: () => request<{ locations: BulkLocation[] }>('/api/bulk-mail/recipients', { cache: 'no-store' }),
     previewBulkMail: (body: BulkMailContent & { person_ids: string[] }) =>
       request<BulkMailPreview>('/api/bulk-mail/preview', { method: 'POST', body }),

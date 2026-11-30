@@ -7,16 +7,22 @@ CREATE INDEX bulk_mail_batches_due_at_id_idx
 -- Destruction locks the same batch, then reads this predicate afresh.
 CREATE FUNCTION bulk_mail_family_safe(p_tenant uuid, p_batch uuid, retiring boolean)
 RETURNS boolean LANGUAGE sql STABLE AS $$
-    SELECT EXISTS (SELECT FROM bulk_mail_groups WHERE (tenant_id, batch_id) = (p_tenant, p_batch))
+    SELECT EXISTS (SELECT FROM bulk_mail_recipients WHERE (tenant_id, batch_id) = (p_tenant, p_batch))
     AND NOT EXISTS (
         SELECT FROM bulk_mail_groups g
+        CROSS JOIN LATERAL (SELECT EXISTS (SELECT FROM bulk_mail_recipients r
+            WHERE (r.tenant_id, r.group_id) = (g.tenant_id, g.id)) AS has_recipients) snapshots
         WHERE (g.tenant_id, g.batch_id) = (p_tenant, p_batch) AND (
-            NOT EXISTS (SELECT FROM bulk_mail_recipients r
-                WHERE (r.tenant_id, r.group_id) = (g.tenant_id, g.id))
+            -- Only a regrouped origin has moved all its snapshots to other groups.
+            (g.status = 'regrouped' AND snapshots.has_recipients)
+            OR (g.status <> 'regrouped' AND NOT snapshots.has_recipients)
             OR NOT (
                 (retiring AND g.status = 'queued' AND g.claimed_at IS NULL)
                 OR (g.scheduled_at IS NULL AND (
                     g.status IN ('stopped', 'canceled')
+                    OR (g.status = 'regrouped' AND EXISTS (
+                        SELECT FROM bulk_mail_attempts a WHERE (a.tenant_id, a.group_id) = (g.tenant_id, g.id)
+                          AND a.status = 'temporary_rejection'))
                     OR EXISTS (SELECT FROM bulk_mail_attempts a
                         WHERE (a.tenant_id, a.group_id) = (g.tenant_id, g.id) AND (
                             (g.status IN ('accepted', 'partial', 'suppressed', 'delivery_unknown') AND a.status = g.status)
@@ -26,7 +32,10 @@ RETURNS boolean LANGUAGE sql STABLE AS $$
             )
             OR EXISTS (SELECT FROM bulk_mail_attempts a
                 WHERE (a.tenant_id, a.group_id) = (g.tenant_id, g.id) AND (
-                    a.completed_at IS NULL OR NOT (
+                    a.completed_at IS NULL
+                    OR (g.status = 'regrouped' AND (a.status NOT IN ('temporary_rejection', 'deferred')
+                        OR a.accepted_count <> 0 OR a.suppressed_count <> 0))
+                    OR NOT (
                         a.status IN ('not_submitted', 'deferred')
                         OR (a.status IN ('accepted', 'partial', 'suppressed', 'delivery_unknown',
                             'temporary_rejection', 'permanent_rejection') AND a.provider_call_closed_at IS NOT NULL)

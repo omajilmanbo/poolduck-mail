@@ -2,7 +2,7 @@
 export const BULK_MAIL_GROUP_CAPACITY = 50;
 
 export function isBulkMailMockEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return ['local', 'test', 'ci'].includes(env.APP_ENV ?? '')
+  return ['local', 'test', 'ci', 'staging'].includes(env.APP_ENV ?? '')
     && (env.MAIL_PROVIDER ?? 'mock') === 'mock'
     && (env.REAL_MAIL_SEND_ENABLED ?? 'false') === 'false';
 }

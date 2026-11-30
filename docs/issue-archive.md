@@ -33,7 +33,7 @@ GitHub Issue 是 Scope、状态、验收标准和讨论记录的权威来源；�
 | [#258](https://github.com/omajilmanbo/poolduck-mail/issues/258) | 让独立群发处理器向 mock 成组提交 | ADR-031 实施项，状态见 GitHub | 是，设计已获批准 |
 | [#259](https://github.com/omajilmanbo/poolduck-mail/issues/259) | 处理群发待发取消、有限重试与未知结果 | ADR-031 实施项，状态见 GitHub | 是，设计已获批准 |
 | [#260](https://github.com/omajilmanbo/poolduck-mail/issues/260) | 实现按批发送记录及两项独立展开 | ADR-031 实施项，状态见 GitHub | 是，设计已获批准 |
-| [#261](https://github.com/omajilmanbo/poolduck-mail/issues/261) | 将群发记录纳入到期与租户删除处理 | 基于 #263 的 `8ac799a` 独立实现，已完成[本机 PG16 保留、删除和回退验收](development.md#群发保留与应用回退验收) | 是，D14 关键变更待负责人审阅 |
+| [#261](https://github.com/omajilmanbo/poolduck-mail/issues/261) | 将群发记录纳入到期与租户删除处理 | 从 #263 的 `8ac799a` 接续，已对齐 `52630b8` 的重分组终态，已完成[本机 PG16 保留、删除和回退验收](development.md#群发保留与应用回退验收) | 是，D14 关键变更待负责人审阅 |
 | [#262](https://github.com/omajilmanbo/poolduck-mail/issues/262) | 跑通群发 mock 浏览器到数据库的全流程 | [Q01](testing/business-requirements-matrix.md#Q01) 记录首轮合成验收，状态见 GitHub | 是，设计已获批准 |
 | #85 | 接入经过批准的真实邮件 provider 与投递回执 | ADR-019 Accepted；Staging 已完成一次受控单封并回滚 mock，#141 负面权限、#139 有效配额及 #153 小批量仍跟踪，#146 为可选后续 | 是，每次真实启用仍需独立批准 |
 | #90 | 用 ADR 定义 tenant、location、person 的短业务 ID、内部主键与 location 简化模型 | ADR-007 Accepted，已关闭 | 是，已确认 |

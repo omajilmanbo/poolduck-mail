@@ -7,6 +7,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { BulkMailService } from './bulk-mail.service';
+import { isBulkMailMockEnabled } from './bulk-mail-mode';
 import { BulkMailConfirmDto, BulkMailPreviewDto, BulkMailRecordsDto } from './dto';
 
 @Controller('api/bulk-mail')
@@ -14,6 +15,12 @@ import { BulkMailConfirmDto, BulkMailPreviewDto, BulkMailRecordsDto } from './dt
 @Roles('operator', 'tenant_manager')
 export class BulkMailController {
   constructor(private readonly bulk: BulkMailService) {}
+
+  @Get('availability')
+  @Header('Cache-Control', 'no-store')
+  availability() {
+    return { available: isBulkMailMockEnabled() };
+  }
 
   @Get('recipients')
   @Header('Cache-Control', 'private, no-store')

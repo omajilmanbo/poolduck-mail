@@ -47,13 +47,13 @@
 
 在 `frontend/` 执行 `npm run test:e2e -- bulk-mail.spec.ts`。用例创建独立的虚构租户，在浏览器中确认一批三人两地址的通知，查询 PostgreSQL 的组调用、核对页内两项展开，并撤销该测试操作员的一处授权验证历史访问。需要手工操作时，在同一测试环境的 `backend/` 执行 `node scripts/bulk-mail-mock-fixture.mjs prepare`，用输出的临时租户码和密码以 `bulk-operator` 登录。每次准备生成独立合成租户，测试结束可回收专用库。
 
-用相同的测试环境配置在仓库根目录执行 `npm --prefix backend run test:bulk-mail-groups`，另行核对 50＋1 分组、并发领取、重试、停发以及响应丢失后的恢复。该检查使用同一 PostgreSQL 实例上的临时数据库。
+用相同的测试环境配置在仓库根目录执行 `npm --prefix backend run test:bulk-mail-groups`，另行核对 50＋1 分组、并发领取、重试、停发以及响应丢失后的恢复。该检查使用同一 PostgreSQL 实例上的临时数据库。需要观察真实 UTC 分钟切换时，在已构建的 `backend/` 执行 `node scripts/bulk-mail-processor-test.mjs --wait-for-window`，核对每分钟两个地址的模拟限额下三地址分两次完成。
 
 ### 群发保留与应用回退验收
 
 在仅供本次验收的本机 PostgreSQL 16 实例配置测试连接，设置 `APP_ENV=test`、`MAIL_PROVIDER=mock`、`REAL_MAIL_SEND_ENABLED=false`。在仓库根目录运行 `npm --prefix backend run test:bulk-mail-retention`。脚本新建随机数据库，先应用首轮迁移并创建甲乙两租户，再升级并验证，最后回收该库。测试通过数据库时钟推进删除窗口。两个环境名在测试进程内切换，始终使用同一个本机临时库。
 
-复验旧应用时，在独立检出中构建 [#263 固定提交](https://github.com/omajilmanbo/poolduck-mail/commit/8ac799aababae5847c82190a0cfc612b6f1a5287) 的后端，设置 `BULK_RETENTION_BASELINE_DIST` 为其 `backend/dist` 绝对路径，再运行同一命令。CI 的 PG16 作业也构建该版本。旧版 Staging 删除应因批次引用创建人的外键回滚，目标保留 `staging_deleting` 与暂停订阅。旧版 Production 终结应在群发数据尚存时回滚。恢复候选应用后，经原平台入口重试。
+复验已有数据升级及旧应用回退时，在独立检出中构建 [#263 固定提交](https://github.com/omajilmanbo/poolduck-mail/commit/8ac799aababae5847c82190a0cfc612b6f1a5287) 的后端，设置 `BULK_RETENTION_BASELINE_DIST` 为其 `backend/dist` 绝对路径，再运行同一命令。CI 的 PG16 作业也构建该版本，用它创建首轮批次及退订。在 `test:bulk-mail-groups` 中用 `52630b8` 引入的重分组流程生成真实 mock 拒绝和后续组，另验旧组缺少闭合证据时保留，闭合后可整批清理。旧版 Staging 删除应因批次引用创建人的外键回滚，目标保留 `staging_deleting` 与暂停订阅。旧版 Production 终结应在群发数据尚存时回滚。恢复候选应用后，经原平台入口重试。
 
 验收包括闰日毫秒边界、跨闰年的 366 天、冻结及恢复、等待批次锁后的复检、未知调用闭合、注入错误后整批回滚、重跑、审计独立到期和退订继续阻止预览。Staging 经登录、验密和 HTTP 删除重放后，甲的七类群发记录均为零，乙各类保留。清理期间群发 mock、扫码 mock 和真实发信入口调用均为零。
 

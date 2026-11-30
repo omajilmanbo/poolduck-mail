@@ -29,7 +29,8 @@ const draft = { subject: 'Friday hours', body: 'First line\nSecond line', person
 
 function setup() {
   const db = {
-    $transaction: jest.fn(), $queryRaw: jest.fn().mockResolvedValue([]),
+    $transaction: jest.fn(), $queryRaw: jest.fn().mockResolvedValue([]), $executeRawUnsafe: jest.fn(),
+    mockMailQuota: { findUnique: jest.fn().mockResolvedValue({ addressesPerMinute: 100, addressesPerDay: 1000 }) },
     user: { findFirst: jest.fn().mockResolvedValue({ id: user.user_id }) },
     subscription: { findFirst: jest.fn().mockResolvedValue({ tenantId: user.tenant_id }) },
     personMapping: { findMany: jest.fn().mockResolvedValue(people) },
@@ -37,7 +38,6 @@ function setup() {
     bulkMailConsent: { findMany: jest.fn().mockResolvedValue(people.map(p => ({
       personId: p.id, email: p.email, locationId: p.locationId,
     }))) },
-    bulkMailOptOut: { findFirst: jest.fn().mockResolvedValue(null) },
     bulkMailBatch: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]),
       create: jest.fn(), updateMany: jest.fn() },
     bulkMailRecipient: { createMany: jest.fn() },
@@ -68,6 +68,7 @@ describe('bulk mail preview, confirmation and records', () => {
     try {
       const http = request(app.getHttpServer());
       await http.get('/api/bulk-mail/recipients').expect(401);
+      await http.get('/api/bulk-mail/availability').expect(401);
       const token = fixture.get(JwtService).sign({ sub: user.user_id, user_id: user.user_id,
         tenant_id: user.tenant_id, role: user.role });
       const auth = 'Bearer ' + token;
@@ -75,7 +76,21 @@ describe('bulk mail preview, confirmation and records', () => {
         username: 'test', tenant: { tenantCode: 'TEST123456', status: 'active' } };
       db.user.findFirst.mockResolvedValue({ ...current, role: 'platform_admin' });
       await http.get('/api/bulk-mail/records').set('Authorization', auth).expect(403);
+      await http.get('/api/bulk-mail/availability').set('Authorization', auth).expect(403);
+      for (const role of ['tenant_manager', 'operator']) {
+        db.user.findFirst.mockResolvedValue({ ...current, role });
+        process.env.APP_ENV = 'staging';
+        await http.get('/api/bulk-mail/availability').set('Authorization', auth)
+          .expect('Cache-Control', 'no-store').expect(200, { available: true });
+        process.env.APP_ENV = 'production';
+        await http.get('/api/bulk-mail/availability').set('Authorization', auth)
+          .expect('Cache-Control', 'no-store').expect(200, { available: false });
+      }
+      expect(db.$transaction).not.toHaveBeenCalled();
+      expect(db.location.findMany).not.toHaveBeenCalled();
+      expect(db.personMapping.findMany).not.toHaveBeenCalled();
       db.user.findFirst.mockResolvedValue(current);
+      process.env.APP_ENV = 'staging';
       await http.get('/api/bulk-mail/recipients').set('Authorization', auth).expect(200, { locations: [] });
       await http.post('/api/bulk-mail/preview').set('Authorization', auth)
         .send({ ...draft, tenant_id: randomUUID() }).expect(400);
@@ -119,7 +134,7 @@ describe('bulk mail preview, confirmation and records', () => {
         db.bulkMailConsent.findMany.mockResolvedValue(updated.map(p => ({ personId: p.id, ...p })));
       }
       if (reason === 'consent') db.bulkMailConsent.findMany.mockResolvedValue([]);
-      if (reason === 'opt-out') db.bulkMailOptOut.findFirst.mockResolvedValue({ email: people[0].email });
+      if (reason === 'opt-out') db.$queryRaw.mockResolvedValue([{ blocked: 1 }]);
       if (reason === 'subscription') db.subscription.findFirst.mockResolvedValue(null);
       if (reason === 'actor') db.user.findFirst.mockResolvedValue(null);
       await expect(service.confirm(user, preview_id)).rejects.toThrow();
@@ -204,7 +219,7 @@ describe('bulk mail preview, confirmation and records', () => {
 
   it('returns a safe retryable error when storage is unavailable without leaking driver arguments', async () => {
     const { db, service } = setup();
-    db.bulkMailOptOut.findFirst.mockRejectedValue(new Error('driver failed selecting other@example.test'));
+    db.$queryRaw.mockRejectedValue(new Error('driver failed selecting other@example.test'));
     await expect(service.preview(user, draft)).rejects.toMatchObject({ status: 503 });
     await expect(service.preview(user, draft)).rejects.not.toThrow(/@example.test/);
     expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
@@ -238,10 +253,10 @@ describe('bulk mail preview, confirmation and records', () => {
     }
   });
 
-  it('excludes staging, real-mail environments and platform administrators', async () => {
+  it('excludes production, real-mail environments and platform administrators', async () => {
     const { db, service } = setup();
     await expect(service.recipients({ ...user, role: 'platform_admin' })).rejects.toThrow(ForbiddenException);
-    for (const settings of [{ APP_ENV: 'staging' }, { APP_ENV: 'production' },
+    for (const settings of [{ APP_ENV: 'production' }, { APP_ENV: 'staging', MAIL_PROVIDER: 'oci_email_delivery_https' },
       { APP_ENV: 'local', MAIL_PROVIDER: 'oci_email_delivery_https' },
       { APP_ENV: 'local', MAIL_PROVIDER: 'mock', REAL_MAIL_SEND_ENABLED: 'true' }]) {
       Object.assign(process.env, settings);
@@ -252,23 +267,30 @@ describe('bulk mail preview, confirmation and records', () => {
     expect(db.$transaction).not.toHaveBeenCalled();
   });
 
-  it('paginates records by time and UUID, returning only record IDs and timestamps', async () => {
+  it('paginates by time and UUID, advertising stop only for still actionable records', async () => {
     const { db, service } = setup();
     const manager = { ...user, role: 'tenant_manager' };
     const createdAt = new Date();
-    const rows = Array.from({length: 26}, () => ({ id: randomUUID(), createdAt }));
+    const rows = Array.from({length: 26}, (_, i) => ({
+      id: randomUUID(), createdAt, stoppedAt: i === 1 ? createdAt : null,
+      eligibilityLossReason: i === 2 ? 'location_revoked' : null, _count: { groups: i === 3 ? 0 : 1 },
+    }));
     db.bulkMailBatch.findMany.mockResolvedValueOnce(rows).mockResolvedValueOnce(rows.slice(25));
     const first = await service.records(manager);
     const last = rows[24];
     expect(first.records).toHaveLength(25);
-    expect(first.records[0]).toEqual({ id: rows[0].id, created_at: createdAt.toISOString() });
+    expect(first.records[0]).toEqual({ id: rows[0].id, created_at: createdAt.toISOString(), can_stop: true });
+    expect(first.records.slice(1, 4).map(row => row.can_stop)).toEqual([false, false, false]);
     const second = await service.records(manager, first.next_cursor!);
     expect(second.records).toHaveLength(1);
     expect(second.next_cursor).toBeNull();
     const query = db.bulkMailBatch.findMany.mock.calls[1][0];
     expect(query.where).toEqual({ tenantId: user.tenant_id, OR: [{ createdAt: { lt: createdAt } },
       { createdAt, id: { lt: last.id } }] });
-    expect(query.select).toEqual({ id: true, createdAt: true });
+    expect(query.select).toEqual({
+      id: true, createdAt: true, stoppedAt: true, eligibilityLossReason: true,
+      _count: { select: { groups: { where: { status: { in: ['queued', 'processing'] } } } } },
+    });
     await expect(service.records(manager, 'bad')).rejects.toThrow();
   });
 

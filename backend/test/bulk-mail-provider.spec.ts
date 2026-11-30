@@ -1,4 +1,5 @@
 import { isBulkMailMockEnabled } from '../src/bulk-mail/bulk-mail-mode';
+import { parseMailProviderConfig } from '../src/mail-jobs/mail-provider.config';
 import {
   classifyMockBulkReceipt, MockBulkMailProvider, MockBulkSubmission,
 } from '../src/bulk-mail/mock-bulk-mail.provider';
@@ -11,15 +12,29 @@ describe('bulk mail mock boundary', () => {
     else process.env.MAIL_MOCK_SEND_RESULT = originalMockResult;
   });
   const safe = { APP_ENV: 'test', MAIL_PROVIDER: 'mock', REAL_MAIL_SEND_ENABLED: 'false' };
-  it.each(['test', 'local', 'ci'])('admits explicit %s mock mode', APP_ENV => {
+  it.each(['test', 'local', 'ci', 'staging'])('admits explicit %s mock mode', APP_ENV => {
     expect(isBulkMailMockEnabled({ ...safe, APP_ENV })).toBe(true);
   });
   it.each([
-    { APP_ENV: undefined }, { APP_ENV: 'staging' }, { APP_ENV: 'production' },
+    { APP_ENV: undefined }, { APP_ENV: 'unknown' }, { APP_ENV: 'production' },
     { MAIL_PROVIDER: 'oci_email_delivery_https' }, { MAIL_PROVIDER: 'unknown' },
     { REAL_MAIL_SEND_ENABLED: 'true' }, { REAL_MAIL_SEND_ENABLED: 'invalid' },
   ])('refuses unsafe configuration %j', override => {
     expect(isBulkMailMockEnabled({ ...safe, ...override })).toBe(false);
+  });
+
+  it('follows the default staging provider when its configuration is omitted', () => {
+    expect(parseMailProviderConfig({ APP_ENV: 'staging' })).toEqual({ kind: 'mock' });
+    expect(isBulkMailMockEnabled({ APP_ENV: 'staging' })).toBe(true);
+  });
+  it.each([
+    { MAIL_PROVIDER: 'oci_email_delivery_https', REAL_MAIL_SEND_ENABLED: 'true' },
+    { MAIL_PROVIDER: 'oci_email_delivery_https', REAL_MAIL_SEND_ENABLED: 'false' },
+    { MAIL_PROVIDER: 'mock', REAL_MAIL_SEND_ENABLED: 'true' },
+    { MAIL_PROVIDER: '', REAL_MAIL_SEND_ENABLED: 'false' },
+    { MAIL_PROVIDER: 'mock', REAL_MAIL_SEND_ENABLED: '' },
+  ])('disables staging bulk mail for %j', overrides => {
+    expect(isBulkMailMockEnabled({ APP_ENV: 'staging', ...overrides })).toBe(false);
   });
 
   const input: MockBulkSubmission = {

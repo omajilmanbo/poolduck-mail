@@ -61,7 +61,8 @@ async function inspect(command, tenantCode, batchId) {
     include: { recipients: true, groups: { include: { attempts: true } } } });
   return { batches, scanEvents, scanJobs, people: batch.recipients.length,
     addresses: new Set(batch.recipients.map((r) => r.email)).size,
-    groups: batch.groups.length, attempts: batch.groups.flatMap((g) => g.attempts.map((a) =>
+    groups: batch.groups.length, groupStates: batch.groups.map(g => g.status),
+    attempts: batch.groups.flatMap((g) => g.attempts.map((a) =>
       ({ targets: a.targetCount, accepted: a.acceptedCount, status: a.status }))) };
 }
 

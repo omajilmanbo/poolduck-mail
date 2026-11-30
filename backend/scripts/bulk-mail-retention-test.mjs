@@ -66,7 +66,7 @@ async function legacy(name, symbol) {
 async function counts(tenantId) {
   return Promise.all(models.map(model => db[model].count({ where: { tenantId } })));
 }
-async function fixture() {
+async function fixture(confirmation = bulk) {
   process.env.APP_ENV = 'test';
   const tenant = await db.tenant.create({ data: { name: 'Synthetic tenant', tenantCode: code(5), locationLimit: 1,
     subscription: { create: { plan: 'synthetic', status: 'trial', startAt: new Date(0), endAt: new Date('2099-01-01') } } } });
@@ -79,24 +79,31 @@ async function fixture() {
     personName: 'Synthetic recipient', email: 'shared@example.invalid' } });
   await db.bulkMailConsent.create({ data: { tenantId, locationId: site.id, personId: person.id, email: person.email } });
   const draft = { person_ids: [person.id], subject: 'Synthetic notice', body: 'Synthetic message' };
-  const preview = await bulk.preview(user, draft);
-  const batch = await bulk.confirm(user, preview.preview_id);
+  const preview = await confirmation.preview(user, draft);
+  const batch = await confirmation.confirm(user, preview.preview_id);
   const group = await db.bulkMailGroup.findFirstOrThrow({ where: { tenantId, batchId: batch.id } });
   await db.bulkMailGroup.update({ where: { id: group.id }, data: { status: 'accepted' } });
   const attempt = await db.bulkMailAttempt.create({ data: { tenantId, groupId: group.id, status: 'accepted',
     completedAt: new Date(), providerCallClosedAt: new Date(), targetCount: 1, acceptedCount: 1 } });
-  await db.bulkMailOptOut.create({ data: { tenantId, email: person.email } });
+  await db.bulkMailOptOut.create({ data: { tenantId, email: '  SHARED@example.invalid\t' } });
   return { tenantId, code: tenant.tenantCode, batch: batch.id, group: group.id, attempt: attempt.id, draft, user };
 }
 
 async function run() {
   const version = Number((await sql.query('SHOW server_version_num')).rows[0].server_version_num);
   assert.equal(Math.floor(version / 10000), 16);
-  await applySyntheticMigrations(sql, { through: baselineSchema });
-  const target = await fixture();
-  const other = await fixture();
+  // Build the fixtures with the application that understands that schema.
+  const sourceSchema = legacyDist ? baselineSchema : '20261130040000_bulk_mail_opt_out_address_key';
+  await applySyntheticMigrations(sql, { through: sourceSchema });
+  let confirmation = bulk;
+  if (legacyDist) {
+    const previous = await import(pathToFileURL(path.resolve(legacyDist, 'bulk-mail/bulk-mail.service.js')));
+    confirmation = new previous.BulkMailService(db, new LocationAccessService(db, new AuditService(db)));
+  }
+  const target = await fixture(confirmation);
+  const other = await fixture(confirmation);
   const full = [1, 1, 1, 1, 1, 1, 1];
-  await applySyntheticMigrations(sql, { after: baselineSchema });
+  await applySyntheticMigrations(sql, { after: sourceSchema });
   assert.deepEqual(await counts(target.tenantId), full);
   const account = await db.platformAdmin.create({ data: { email: 'platform@example.invalid', passwordHash: await argon2.hash(password) } });
   const session = await db.platformSession.create({ data: { platformAdminId: account.id, identityVersionSnapshot: account.identityVersion,
