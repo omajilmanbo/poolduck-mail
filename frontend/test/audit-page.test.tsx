@@ -163,7 +163,7 @@ it('uses the selected operation label for related codes matched by the API', asy
   render(<AuditPage />);
   await screen.findByText('fixture/failed-mail');
   const operations = screen.getByLabelText('操作类型');
-  const sendMail = within(operations).getByRole<HTMLOptionElement>('option', { name: '发送邮件', exact: true });
+  const sendMail = within(operations).getByRole<HTMLOptionElement>('option', { name: /^发送邮件$/ });
   fireEvent.change(operations, { target: { value: sendMail.value } });
   fireEvent.click(screen.getByRole('button', { name: '查询' }));
 
