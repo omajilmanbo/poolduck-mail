@@ -185,7 +185,7 @@ flowchart TD
     CA --> CA2[展示订阅数量与剩余订阅时间（租户功能管理页）]
     C --> CB[维护扫码编号与邮箱对应关系（人员一览）]
     C --> CC[扫码邮件（核心功能）]
-    CC --> CD[右上角群发邮件入口 · 设计稿]
+    CC --> CD[右上角群发邮件入口]
     
     CA --> CA1[待后续补充]
     CB --> CB1[待后续补充]
@@ -214,7 +214,7 @@ flowchart TD
     CD --> CD4[发送记录 · 分别展开收件人和内容]
 ```
 
-群发流程允许 operator 使用已授权地点。一次确认保存一个批次，共用发信通道，按组处理多个地址。发送记录按批展示日期、收件人和邮件内容。版本归属与验收条件见 [ADR-031（Proposed）](decisions/ADR-031-location-bulk-notice.md)。
+群发流程允许 operator 使用已授权地点。一次确认保存一个批次，共用发信通道，按组处理多个地址。发送记录按批展示日期、收件人和邮件内容。MVP 先验证 mock 流程，验收条件见 [ADR-031（Accepted）](decisions/ADR-031-location-bulk-notice.md)。
 
 ## 11. 扫码邮件固定模板（MVP）
 

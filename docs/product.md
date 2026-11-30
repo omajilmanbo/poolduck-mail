@@ -30,6 +30,7 @@
 - 扫码事件采集 API
 - 邮件任务生成与发送接口草案
 - 基础后台管理能力（租户查询、订阅状态查看）
+- 扫码工作台群发邮件、确认弹窗及按批发送记录。首阶段使用 mock。经理可查本租户记录，operator 仅可查本人发起且仍拥有全部相关地点权限的批次。[ADR-031](decisions/ADR-031-location-bulk-notice.md)
 
 ## 5. MVP 不做（Out of Scope）
 
