@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import HomePage, {
   cancellationSecondsRemaining,
@@ -91,6 +91,43 @@ describe('history workspace', () => {
     expect((screen.getByTestId('scan-code-input') as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByTestId('scan-submit') as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByText(/扫码与发送入口已禁用|处理订阅状态/)).toBeNull();
+  });
+
+  it('discards a previous tenant’s late subscription response after switching tenants', async () => {
+    let resolvePreviousLicense!: (response: Response) => void;
+    const previousLicense = new Promise<Response>((resolve) => { resolvePreviousLicense = resolve; });
+    const workspaceFetch = createWorkspaceFetch({ items: [], next_cursor: null }, { role: 'tenant_manager' });
+    let licenseRequests = 0;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/license/check')) {
+        return ++licenseRequests === 1 ? previousLicense : licenseResponse('suspended', false);
+      }
+      if (url.endsWith('/api/auth/logout')) return jsonResponse({ status: 'ok' });
+      if (url.endsWith('/api/auth/login')) {
+        return jsonResponse({ user: { tenant_code: '10CA000002', email: 'manager-b@example.local', role: 'tenant_manager' } });
+      }
+      return workspaceFetch(input);
+    });
+    render(<HomePage />);
+
+    const logout = await screen.findByRole('button', { name: '退出' });
+    await waitFor(() => expect(licenseRequests).toBe(1));
+    fireEvent.click(logout);
+    fireEvent.change(await screen.findByTestId('tenant-code-input'), { target: { value: '10CA000002' } });
+    fireEvent.change(screen.getByTestId('identifier-input'), { target: { value: 'manager-b@example.local' } });
+    fireEvent.change(screen.getByTestId('password-input'), { target: { value: 'synthetic-password' } });
+    fireEvent.click(screen.getByTestId('login-submit'));
+    await screen.findByText(subscriptionPlan);
+
+    await act(async () => {
+      resolvePreviousLicense(jsonResponse({ status: 'active', can_send: true, plan: 'previous-tenant-plan' }));
+    });
+
+    expect(screen.queryByText('previous-tenant-plan')).toBeNull();
+    expect(screen.getByText(subscriptionPlan)).not.toBeNull();
+    expect(screen.getByTestId('license-status').textContent).toBe('suspended');
+    expect((screen.getByTestId('scan-code-input') as HTMLInputElement).disabled).toBe(true);
   });
 
   it('loads persisted history after restoring a session', async () => {

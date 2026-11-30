@@ -206,6 +206,7 @@ export default function HomePage() {
   const [historyPollAttempts, setHistoryPollAttempts] = useState(0);
   const [cancelingScanEventId, setCancelingScanEventId] = useState('');
   const [clockTick, setClockTick] = useState(0);
+  const workspaceRequestId = useRef(0);
   const historyRequestId = useRef(0);
   const scanScope = useRef(0);
 
@@ -241,6 +242,8 @@ export default function HomePage() {
 
   const clearSession = useCallback(
     (message?: string) => {
+      workspaceRequestId.current += 1;
+      setWorkspaceLoading(false);
       setToken('');
       setUser(null);
       setLicense(null);
@@ -258,6 +261,7 @@ export default function HomePage() {
 
   const loadWorkspace = useCallback(
     async (accessToken: string) => {
+      const requestId = ++workspaceRequestId.current;
       setWorkspaceLoading(true);
       setWorkspaceError('');
 
@@ -266,6 +270,7 @@ export default function HomePage() {
           api.getLicense(accessToken),
           api.getLocations(accessToken),
         ]);
+        if (requestId !== workspaceRequestId.current) return;
         setLicense(licenseResponse);
         const activeLocations = locationResponse.filter((location) => location.is_active);
         setLocations(activeLocations);
@@ -276,13 +281,14 @@ export default function HomePage() {
           return activeLocations[0]?.location_id ?? '';
         });
       } catch (error) {
+        if (requestId !== workspaceRequestId.current) return;
         if (error instanceof ApiError && error.status === 401) {
           clearSession('登录已失效，请重新登录');
           return;
         }
         setWorkspaceError(getFriendlyError(error));
       } finally {
-        setWorkspaceLoading(false);
+        if (requestId === workspaceRequestId.current) setWorkspaceLoading(false);
       }
     },
     [api, clearSession],
