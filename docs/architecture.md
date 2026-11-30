@@ -208,8 +208,10 @@ flowchart TD
     CC13 --> CC14[记录异常扫码事件]
     CC14 --> CC15[管理员确认人员信息]
 
-    CD --> CD1[待后续补充]
+    CD --> CD1[ADR-031 草案：MVP 范围待决]
 ```
+
+群发节点是候选功能。单地点通知与延期两个选项、独立批次及与扫码的边界见 [ADR-031（Proposed）](decisions/ADR-031-location-bulk-notice.md)。
 
 ## 11. 扫码邮件固定模板（MVP）
 
