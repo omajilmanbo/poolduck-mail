@@ -655,7 +655,9 @@ export default function HomePage() {
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 className="text-base font-semibold">订阅状态</h2>
-                <p className="mt-1 text-sm text-slate-500">{license?.plan ?? '-'}</p>
+                {user?.role === 'tenant_manager' && license?.plan ? (
+                  <p className="mt-1 text-sm text-slate-500">{license.plan}</p>
+                ) : null}
               </div>
               <span
                 data-testid="license-status"

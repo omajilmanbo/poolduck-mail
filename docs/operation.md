@@ -48,7 +48,7 @@ ADR-017 本地运行时代码已落地，按以下 Runbook 排查：
 
 排查步骤：
 1. 查看 `subscriptions` 状态与有效期
-2. 调用 `/api/license/check` 验证返回
+2. 调用 `/api/license/check` 核对当前租户。操作员响应仅含 `status` 和 `can_send`，核对套餐或期限时使用本租户的租户管理员会话。
 3. 检查时区与过期判断逻辑
 4. 确认订阅状态是否属于 `trial` / `active` / `expired` / `suspended` 之一，并核对门禁动作
 
