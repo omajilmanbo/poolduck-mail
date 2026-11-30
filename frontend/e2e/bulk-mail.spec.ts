@@ -62,6 +62,24 @@ test('operator confirms three people as one group and reads both history panels'
   await expect(history.getByText('甲三')).toHaveCount(0);
   await expect(history).toContainText('周五接待时间');
   await expect(history).toContainText('请从东门进入。');
+  const stop = history.getByRole('button', { name: /停止/ });
+  if (failed) {
+    // The original confirmation is gone after the refresh. A new draft and preview
+    // must still leave the old waiting batch accessible from its own record.
+    await expect(stop).toBeVisible();
+    await pine.check();
+    await page.getByLabel('标题', { exact: true }).fill('另一个草稿');
+    await page.getByLabel('正文', { exact: true }).fill('新草稿仍待确认。');
+    await page.getByRole('button', { name: '确认并发送' }).click();
+    await dialog.getByRole('button', { name: '返回修改' }).click();
+    await stop.click();
+    await expect(stop).toHaveCount(0);
+    expect(fixture('inspect', tenantCode, id)).toMatchObject({
+      batches: 1, groupStates: ['canceled'], attempts: [{ status: 'temporary_rejection', accepted: 0 }],
+    });
+  } else {
+    await expect(stop).toHaveCount(0);
+  }
 
   // A separate cookie jar checks the peer and manager using normal login.
   for (const [identifier, visible] of [['bulk-peer', false], ['bulk-manager@example.invalid', true]] as const) {

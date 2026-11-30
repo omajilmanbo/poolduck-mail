@@ -11,6 +11,7 @@ import { AuditService } from '../dist/audit/audit.service.js';
 import { LocationAccessService } from '../dist/location-access/location-access.service.js';
 import { LicenseService } from '../dist/license/license.service.js';
 import { MailJobsService } from '../dist/mail-jobs/mail-jobs.service.js';
+import { parseMailProviderConfig, selectMailProvider } from '../dist/mail-jobs/mail-provider.config.js';
 
 assert.equal(process.env.APP_ENV, 'test');
 assert.equal(process.env.MAIL_PROVIDER, 'mock');
@@ -255,10 +256,110 @@ async function exercise(db, otherDb) {
     const [{ now }] = await db.$queryRaw`SELECT statement_timestamp() AT TIME ZONE 'UTC' AS now`;
     if (now.getUTCSeconds() >= 58) await new Promise(done => setTimeout(done, 60_020 - now.getTime() % 60_000));
   }
+  await budget(10, 2, 10);
+  const sized = await batch(3);
+  const initialGroups = await groups(sized);
+  assert.equal(initialGroups.length, 2, 'confirmation sizes groups to the configured window');
+  await Promise.all([processor.processDueGroups(), second.processDueGroups()]);
+  await processor.processDueGroups();
+  assert.deepEqual(calls.map(c => c.bcc.length), [2]);
+  const firstWindow = [...calls[0].bcc];
+  const pending = (await groups(sized)).find(g => g.status === 'queued');
+  assert.equal(pending.attempts[0].results.reason, 'mock_address_limit');
+  const realWindow = process.argv.includes('--wait-for-window');
+  if (realWindow) {
+    // Observe a real UTC rollover without modifying the reservation or due date.
+    calls.length = 0;
+    await db.$queryRaw`SELECT 1::int FROM pg_sleep(GREATEST(0,
+      EXTRACT(EPOCH FROM (${pending.scheduledAt}::timestamp - (statement_timestamp() AT TIME ZONE 'UTC')))))`;
+  } else {
+    await budget(10, 2, 10);
+    await forceDue(pending);
+  }
+  await Promise.all([processor.processDueGroups(), second.processDueGroups()]);
+  assert.deepEqual(calls.map(c => c.bcc.length), [1]);
+  assert.equal(new Set([...firstWindow, ...calls[0].bcc]).size, 3);
+  const finished = (await groups(sized)).filter(g => g.status === 'accepted');
+  assert.equal(finished.length, 2);
+  if (realWindow) {
+    const reservations = finished.map(g => g.attempts.find(a => a.status === 'accepted').quotaReservedAt);
+    assert(Math.floor(reservations[0].getTime() / 60_000) < Math.floor(reservations[1].getTime() / 60_000));
+    console.log('Observed two real UTC minute windows with unmodified due dates: two calls covering 2 and 1 distinct addresses.');
+  }
+
+  await budget(10, 50, 100);
+  const reduced = await batch(3);
+  assert.equal((await groups(reduced)).length, 1);
+  await budget(10, 40, 2);
+  submit = input => ({ ...mock.submit(input), accepted: input.bcc.slice(0, 1), suppressed: input.bcc.slice(1) });
+  await Promise.all([processor.processDueGroups(), second.processDueGroups()]);
+  await processor.processDueGroups();
+  assert.deepEqual(calls.map(c => c.bcc.length), [2]);
+  const completedPair = [...calls[0].bcc];
+  const [partialPair, dayRemainder] = await groups(reduced);
+  assert.equal(partialPair.status, 'partial');
+  assert.equal(partialPair.attempts[0].suppressedCount, 1);
+  assert.equal(dayRemainder.attempts[0].results.reason, 'mock_daily_address_limit');
+  await budget(10, 40, 2);
+  await forceDue(dayRemainder);
+  await second.processDueGroups();
+  assert.deepEqual(calls.map(c => c.bcc.length), [1]);
+  assert(!completedPair.includes(calls[0].bcc[0]));
+  assert.equal((await groups(reduced))[0].attempts.length, 1);
+
+  await budget(10, 50, 100);
+  const retrySplit = await batch(3);
+  submit = input => rejection(input, '429');
+  await processor.processDueGroups();
+  const [rejectedGroup] = await groups(retrySplit);
+  const rejectedEvidence = rejectedGroup.attempts[0];
+  await budget(10, 2, 100);
+  await forceDue(rejectedGroup);
+  await processor.processDueGroups();
+  assert.deepEqual(calls.map(c => c.bcc.length), [2]);
+  const afterReject = await groups(retrySplit);
+  assert.equal(afterReject[0].status, 'regrouped');
+  assert.deepEqual(afterReject[0].attempts[0].results, rejectedEvidence.results);
+  assert.equal(afterReject[0].attempts[0].targetCount, 3);
+  assert(afterReject.slice(1).every(g => g.retryCount === 1));
+  await budget(10, 2, 100);
+  await forceDue(afterReject[2]);
+  await second.processDueGroups();
+  assert.deepEqual(calls.map(c => c.bcc.length), [1]);
+
+  await budget(10, 0, 100);
+  const zero = await batch(3);
+  for (let i = 0; i < 4; i++) {
+    await processor.processDueGroups();
+    const [paused] = await groups(zero);
+    assert.equal(paused.attempts.length, 1);
+    assert.equal(paused.attempts[0].status, 'deferred');
+    assert.equal(paused.retryCount, 0);
+    assert.equal(calls.length, 0);
+    await forceDue(paused);
+  }
+  await service.stop(zero.user, zero.id);
+  console.log('Capacity 2: 3 distinct addresses complete 2+1 across windows; live reduction, 429 re-partition, suppression/no replay and zero quota passed.');
+
   await budget(1, 20, 50);
   const race = await batch(2);
   const scan = await readyScan(race);
-  await Promise.all([processor.processDueGroups(), runScan(scan)]);
+  // Exercise the staging selectors on this same local, disposable database.
+  // The fake real-provider factory makes even attempted construction observable.
+  try {
+    process.env.APP_ENV = 'staging';
+    const config = parseMailProviderConfig(process.env);
+    const selected = await selectMailProvider(config, scanProvider, async () => {
+      throw new Error('Staging mock must never construct a real mail provider');
+    });
+    assert.equal(config.kind, 'mock');
+    assert.equal(selected, scanProvider);
+    const stagingScan = new MailJobsService(otherDb, new LicenseService(otherDb), selected, scanAudit,
+      new LocationAccessService(otherDb, scanAudit), config);
+    await Promise.all([processor.processDueGroups(), stagingScan.processQueuedMailJob(scan.tenantId, scan.id, null)]);
+  } finally {
+    process.env.APP_ENV = 'test';
+  }
   assert.equal(calls.length + scanCalls, 1);
   const [raceGroup] = await groups(race);
   const scanAttempt = await db.mailDeliveryAttempt.findFirstOrThrow({ where: { mailJobId: scan.id } });
@@ -301,9 +402,9 @@ async function exercise(db, otherDb) {
   assert.equal(calls.length, 1);
 
   await budget(10, 20, 50);
+  await db.$executeRawUnsafe('ALTER TABLE mock_mail_quotas RENAME TO synthetic_unavailable_policy');
   const unreadable = await batch();
   const unreadableScan = await readyScan(unreadable);
-  await db.$executeRawUnsafe('ALTER TABLE mock_mail_quotas RENAME TO synthetic_unavailable_policy');
   await processor.processDueGroups();
   await runScan(unreadableScan);
   const [noQuota] = await groups(unreadable);

@@ -7,8 +7,8 @@ const locations = [
   { id: 'bamboo', name: '竹馆', people: [{ id: 'c', name: '竹一' }] },
 ];
 const records = [
-  { id: 'later', created_at: '2026-11-30T16:00:00Z' },
-  { id: 'earlier', created_at: '2026-11-30T15:00:00Z' },
+  { id: 'later', created_at: '2026-11-30T16:00:00Z', can_stop: false },
+  { id: 'earlier', created_at: '2026-11-30T15:00:00Z', can_stop: false },
 ];
 const subject = '虚构接待通知';
 const body = '第一段\n\n<请在两点抵达>';
@@ -20,7 +20,8 @@ function json(payload: unknown, status = 200) {
 function server(routes: Record<string, (options?: RequestInit) => Response | Promise<Response>> = {}) {
   const defaults: typeof routes = {
     '/api/auth/me': () => json({ user: { user_id: 'operator', tenant_code: 'tenant-a', role: 'operator' } }),
-    '/api/license/check': () => json({ status: 'active', can_send: true, bulk_mail_available: true }),
+    '/api/license/check': () => json({ status: 'active', can_send: true }),
+    '/api/bulk-mail/availability': () => json({ available: true }),
     '/api/bulk-mail/recipients': () => json({ locations }),
     '/api/bulk-mail/records': () => json({ records: [], next_cursor: null }),
   };
@@ -176,9 +177,13 @@ it('drops the stale scope and preview when confirmation reports a revoked locati
 
 it('stops the just-submitted batch outside the history table and retries the same target after a network error', async () => {
   let submitted = false;
-  const stop = vi.fn().mockRejectedValueOnce(new Error('network unavailable')).mockResolvedValueOnce(json({ id: 'later' }));
+  let stopped = false;
+  const stop = vi.fn().mockRejectedValueOnce(new Error('network unavailable')).mockImplementationOnce(() => {
+    stopped = true;
+    return json({ id: 'later' });
+  });
   server({
-    '/api/bulk-mail/records': () => json({ records: submitted ? records.slice(0, 1) : [], next_cursor: null }),
+    '/api/bulk-mail/records': () => json({ records: submitted ? [{ ...records[0], can_stop: !stopped }] : [], next_cursor: null }),
     '/api/bulk-mail/preview': previewResponse,
     '/api/bulk-mail/confirm': () => { submitted = true; return json({ id: 'later' }); },
     '/api/bulk-mail/records/later/stop': stop,
@@ -198,6 +203,42 @@ it('stops the just-submitted batch outside the history table and retries the sam
   expect(await screen.findByText(/已请求停止.*已受理/)).toBeTruthy();
   expect(stop.mock.calls.map(([options]) => [options.method, options.body])).toEqual([['POST', undefined], ['POST', undefined]]);
   expect(screen.queryByRole('button', { name: '停止本批待发组' })).toBeNull();
+});
+
+it('can stop an earlier pending batch after re-entering the page and previewing another draft', async () => {
+  let stopped = false;
+  let submitCount = 0;
+  const list = vi.fn(() => json({ records: [
+    records[0], { ...records[1], can_stop: !stopped },
+  ], next_cursor: null }));
+  server({
+    '/api/bulk-mail/records': list,
+    '/api/bulk-mail/preview': previewResponse,
+    '/api/bulk-mail/confirm': () => { submitCount++; return json({ id: 'unwanted' }); },
+    '/api/bulk-mail/records/earlier/stop': () => { stopped = true; return json({ id: 'earlier' }); },
+    '/api/bulk-mail/records/earlier/content': () => json({ subject: '原批标题', body: '原批正文' }),
+  });
+  const first = render(<BulkMailPage />);
+  await screen.findByRole('table', { name: '发送记录' });
+  first.unmount();
+  render(<BulkMailPage />);
+  const history = await screen.findByRole('table', { name: '发送记录' });
+  expect(within(history).getAllByRole('button', { name: '停止本批待发组' })).toHaveLength(1);
+  selectAllAndWrite();
+  fireEvent.click(screen.getByRole('button', { name: '确认并发送' }));
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '返回修改' }));
+
+  const previousListReads = list.mock.calls.length;
+  fireEvent.click(within(history).getByRole('button', { name: '停止本批待发组' }));
+  await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(previousListReads));
+  await waitFor(() => expect(within(history).queryByRole('button', { name: '停止本批待发组' })).toBeNull());
+  expect(within(history).getAllByRole('columnheader')).toHaveLength(3);
+  expect(within(history).getAllByRole('row')).toHaveLength(3);
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '正文' }).value).toBe(body);
+  const earlier = within(history).getAllByRole('row')[2];
+  fireEvent.click(within(earlier).getByRole('button', { name: '邮件内容' }));
+  expect(await within(earlier).findByText('原批正文')).toBeTruthy();
+  expect(submitCount).toBe(0);
 });
 
 it('warns when a previously selected person disappears and discards the draft when the tenant session changes', async () => {
@@ -260,17 +301,18 @@ it('starts a fresh empty draft when the browser Back button restores the page', 
   expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '选择松馆全部人员' }).checked).toBe(false);
 });
 
-it('blocks a bookmarked page before loading recipients or records when the backend omits bulk availability', async () => {
-  const fetch = server({ '/api/license/check': () => json({ status: 'active', can_send: true }) });
+it.each([200, 404, 503])('blocks a bookmarked page before loading private data when availability is absent (%s)', async (status) => {
+  const fetch = server({ '/api/bulk-mail/availability': () => json({}, status) });
   render(<BulkMailPage />);
   await screen.findByRole('alert');
-  expect(fetch.mock.calls.some(([url]) => url.includes('/api/bulk-mail/'))).toBe(false);
+  expect(fetch.mock.calls.some(([url]) => url.endsWith('/bulk-mail/availability'))).toBe(true);
+  expect(fetch.mock.calls.some(([url]) => url.endsWith('/recipients') || url.endsWith('/records'))).toBe(false);
   expect(screen.queryByLabelText('标题')).toBeNull();
 });
 
 it('keeps history readable for a suspended subscription and disables preview', async () => {
   server({
-    '/api/license/check': () => json({ status: 'suspended', can_send: false, bulk_mail_available: true }),
+    '/api/license/check': () => json({ status: 'suspended', can_send: false }),
     '/api/bulk-mail/records': () => json({ records: records.slice(0, 1), next_cursor: null }),
   });
   render(<BulkMailPage />);

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ApiError, type BulkLocation, type BulkMailContent, type BulkRecordPerson, type BulkRecords,
   type createApiClient,
@@ -63,26 +63,68 @@ function DetailCell(props: DetailProps) {
   );
 }
 
-export default function SendingRecords({ api, initial, onDenied }: RecordAccess & { initial: BulkRecords }) {
+export default function SendingRecords({ api, initial, recentId, onDenied }: RecordAccess & { initial: BulkRecords; recentId?: string }) {
   const [page, setPage] = useState(initial);
   const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [stopping, setStopping] = useState(false);
+  const [lastStopped, setLastStopped] = useState<string | null>(null);
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   async function changePage(next: (string | undefined)[]) {
     setLoading(true);
     setError('');
     try {
       const result = await api.getBulkRecords(next.at(-1));
+      if (!active.current) return;
       setPage(result);
       setCursors(next);
     } catch (error) {
+      if (!active.current) return;
       if (scopeDenied(error)) onDenied();
       else setError('记录加载失败，请重试。');
     } finally {
-      setLoading(false);
+      if (active.current) setLoading(false);
     }
   }
+  async function stopBatch(id: string) {
+    if (loading || stopping) return;
+    setStopping(true);
+    setError('');
+    try {
+      await api.stopBulkMail(id);
+      if (!active.current) return;
+      setLastStopped(id);
+      // A successful stop is idempotent. Hide its action even if the following read fails.
+      setPage(current => ({ ...current, records: current.records.map(record =>
+        record.id === id ? { ...record, can_stop: false } : record) }));
+      await changePage(cursors);
+    } catch (cause) {
+      if (!active.current) return;
+      if (scopeDenied(cause)) onDenied();
+      else setError('未取得停止结果，请重试。');
+    } finally {
+      if (active.current) setStopping(false);
+    }
+  }
+  const stopButton = (id: string) => (
+    <button type="button" disabled={loading || stopping} onClick={() => void stopBatch(id)}
+      className="rounded border border-slate-300 px-2.5 py-1 text-sm disabled:opacity-50">停止本批待发组</button>
+  );
+  const recent = page.records.find(record => record.id === recentId);
+  const stoppedMessage = '已请求停止其余待发组。已受理的邮件无法撤回。';
   return (
+    <>
+    {recentId && (
+      <div className="flex flex-wrap items-center gap-3 rounded border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
+        <p role="status">{lastStopped === recentId ? stoppedMessage : '群发已提交。'}</p>
+        {recent?.can_stop === true && stopButton(recent.id)}
+      </div>
+    )}
     <section className="rounded-lg border border-slate-200 bg-white p-5" aria-labelledby="bulk-history">
       <h2 className="text-lg font-semibold" id="bulk-history">发送记录</h2>
       {page.records.length > 0 ? (
@@ -92,7 +134,11 @@ export default function SendingRecords({ api, initial, onDenied }: RecordAccess 
           </tr></thead>
           <tbody>{!loading && page.records.map((record) => (
             <tr key={record.id} className="border-t">
-              <td className="p-3 align-top"><time dateTime={record.created_at}>{japanDate.format(new Date(record.created_at))}</time></td>
+              <td className="p-3 align-top">
+                <time dateTime={record.created_at}>{japanDate.format(new Date(record.created_at))}</time>
+                {record.can_stop === true && record.id !== recentId && <div className="mt-2">{stopButton(record.id)}</div>}
+                {record.id === lastStopped && record.id !== recentId && <p role="status" className="mt-2 text-emerald-800">{stoppedMessage}</p>}
+              </td>
               <DetailCell api={api} id={record.id} kind="recipients" onDenied={onDenied} />
               <DetailCell api={api} id={record.id} kind="content" onDenied={onDenied} />
             </tr>
@@ -103,10 +149,11 @@ export default function SendingRecords({ api, initial, onDenied }: RecordAccess 
       {error && <p role="alert" className="mt-2 text-sm text-red-700">{error}</p>}
       {(cursors.length > 1 || page.next_cursor) && (
         <nav aria-label="发送记录分页" className="mt-4 flex justify-end gap-3 text-sm">
-          <button disabled={loading || cursors.length === 1} onClick={() => void changePage(cursors.slice(0, -1))} className="rounded border px-3 py-2 disabled:opacity-50">上一页</button>
-          <button disabled={loading || !page.next_cursor} onClick={() => { if (page.next_cursor) void changePage([...cursors, page.next_cursor]); }} className="rounded border px-3 py-2 disabled:opacity-50">下一页</button>
+          <button disabled={loading || stopping || cursors.length === 1} onClick={() => void changePage(cursors.slice(0, -1))} className="rounded border px-3 py-2 disabled:opacity-50">上一页</button>
+          <button disabled={loading || stopping || !page.next_cursor} onClick={() => { if (page.next_cursor) void changePage([...cursors, page.next_cursor]); }} className="rounded border px-3 py-2 disabled:opacity-50">下一页</button>
         </nav>
       )}
     </section>
+    </>
   );
 }

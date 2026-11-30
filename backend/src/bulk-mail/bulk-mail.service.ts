@@ -8,6 +8,7 @@ import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { AuthenticatedUserResponse } from '../auth/auth.types';
 import { LocationAccessService } from '../location-access/location-access.service';
 import { PrismaService } from '../prisma.service';
+import { initialMockGroupCapacity } from '../mail-jobs/mock-mail-quota';
 import { BULK_MAIL_GROUP_CAPACITY, isBulkMailMockEnabled } from './bulk-mail-mode';
 import { BulkMailPreviewDto } from './dto';
 
@@ -172,11 +173,12 @@ export class BulkMailService {
       if (!isEmail(email) || consent?.locationId !== row.locationId || consent.email !== email) throw previewChanged();
       return { personId: row.id, personName: row.personName, locationId: row.locationId, locationName: row.location.name, email };
     });
-    const optedOut = await tx.bulkMailOptOut.findFirst({
-      where: { tenantId, email: { in: [...new Set(people.map(p => p.email))], mode: 'insensitive' } },
-      select: { tenantId: true },
-    });
-    if (optedOut) throw previewChanged();
+    const addresses = [...new Set(people.map(person => person.email))];
+    const optedOut = await tx.$queryRaw<{ blocked: number }[]>`
+      SELECT 1 AS blocked FROM bulk_mail_opt_outs
+      WHERE tenant_id = ${tenantId}::uuid AND bulk_mail_address_key(email) IN (${Prisma.join(addresses)})
+      LIMIT 1`;
+    if (optedOut.length) throw previewChanged();
     return people;
   }
 
@@ -184,10 +186,11 @@ export class BulkMailService {
     const tenantId = user.tenant_id;
     const batchId = preview.id;
     const emails = [...new Set(people.map(p => p.email))].sort();
-    const groups = Array.from({ length: Math.ceil(emails.length / BULK_MAIL_GROUP_CAPACITY) }, (_, position) => ({
+    const capacity = await initialMockGroupCapacity(tx, BULK_MAIL_GROUP_CAPACITY);
+    const groups = Array.from({ length: Math.ceil(emails.length / capacity) }, (_, position) => ({
       tenantId, batchId, id: randomUUID(), position,
     }));
-    const groupForAddress = new Map(emails.map((email, i) => [email, groups[Math.floor(i / BULK_MAIL_GROUP_CAPACITY)].id]));
+    const groupForAddress = new Map(emails.map((email, i) => [email, groups[Math.floor(i / capacity)].id]));
     await tx.bulkMailBatch.create({ data: { tenantId, id: batchId, actorId: user.user_id,
       subject: preview.subject, body: preview.body }, select: { id: true } });
     await tx.bulkMailGroup.createMany({ data: groups });
@@ -233,9 +236,15 @@ export class BulkMailService {
       const scope = await this.recordScope(tx, user);
       const rows = await tx.bulkMailBatch.findMany({
         where: { ...scope, ...boundary }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        take: pageSize + 1, select: { id: true, createdAt: true },
+        take: pageSize + 1, select: {
+          id: true, createdAt: true, stoppedAt: true, eligibilityLossReason: true,
+          _count: { select: { groups: { where: { status: { in: ['queued', 'processing'] } } } } },
+        },
       });
-      const records = rows.slice(0, pageSize).map(row => ({ id: row.id, created_at: row.createdAt.toISOString() }));
+      const records = rows.slice(0, pageSize).map(row => ({
+        id: row.id, created_at: row.createdAt.toISOString(),
+        can_stop: row.stoppedAt === null && row.eligibilityLossReason === null && row._count.groups > 0,
+      }));
       const last = records.at(-1);
       const next = last && rows.length > pageSize ? Buffer.from(JSON.stringify([last.created_at, last.id])).toString('base64url') : null;
       return { records, next_cursor: next };

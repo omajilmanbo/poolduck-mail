@@ -18,7 +18,7 @@ type Workspace = {
 };
 type Draft = BulkMailContent & { owner: string; selected: Set<string>; selectionChanged: boolean };
 type Preview = { owner: string; value: BulkMailPreview; personIds: string[] };
-type Submission = { owner: string; id: string; locationIds: string[]; stopped: boolean };
+type Submission = { owner: string; id: string; locationIds: string[] };
 const lineBreak = /[\r\n\u2028\u2029]/u;
 
 function emptyDraft(owner: string): Draft {
@@ -30,7 +30,7 @@ export default function BulkMailPage() {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [draft, setDraft] = useState(() => emptyDraft(''));
   const [preview, setPreview] = useState<Preview | null>(null);
-  const [action, setAction] = useState<'preview' | 'confirm' | 'stop' | null>(null);
+  const [action, setAction] = useState<'preview' | 'confirm' | null>(null);
   const [loadError, setLoadError] = useState('');
   const [subscriptionDeniedFor, setSubscriptionDeniedFor] = useState<string | null>(null);
   const [error, setError] = useState('');
@@ -58,15 +58,17 @@ export default function BulkMailPage() {
       }
       const owner = JSON.stringify([user.tenant_code, user.user_id, user.role]);
       setSubscriptionDeniedFor((current) => current === owner ? current : null);
-      const license = await api.getLicense('cookie-session');
+      const availability = await api.getBulkMailAvailability();
       if (revision !== generation.current) return;
-      if (license.bulk_mail_available !== true) {
+      if (availability?.available !== true) {
         setDraft(emptyDraft(''));
         setPreview(null);
         setLoadError('当前环境未开放群发邮件。');
         return;
       }
-      const [{ locations }, records] = await Promise.all([api.getBulkRecipients(), api.getBulkRecords()]);
+      const [{ locations }, records, license] = await Promise.all([
+        api.getBulkRecipients(), api.getBulkRecords(), api.getLicense('cookie-session'),
+      ]);
       if (revision !== generation.current) return;
       const valid = new Set(locations.flatMap((place) => place.people.map((p) => p.id)));
       const validLocations = new Set(locations.map((place) => place.id));
@@ -179,7 +181,7 @@ export default function BulkMailPage() {
       if (revision !== generation.current) return;
       setPreview(null);
       setDraft(emptyDraft(workspace.owner));
-      setSubmission({ owner: workspace.owner, id, locationIds: preview.value.locations.map((place) => place.id), stopped: false });
+      setSubmission({ owner: workspace.owner, id, locationIds: preview.value.locations.map((place) => place.id) });
       void reload();
     } catch (cause) {
       if (revision !== generation.current) return;
@@ -188,23 +190,6 @@ export default function BulkMailPage() {
       else setError('未取得提交结果。可在此重试同一次确认。');
     } finally {
       confirming.current = false;
-      if (revision === generation.current) setAction(null);
-    }
-  }
-
-  async function stop() {
-    if (!submission || action) return;
-    const revision = generation.current;
-    setAction('stop');
-    setError('');
-    try {
-      await api.stopBulkMail(submission.id);
-      if (revision === generation.current) setSubmission({ ...submission, stopped: true });
-    } catch (cause) {
-      if (revision !== generation.current) return;
-      if (cause instanceof ApiError && [401, 403, 404, 410].includes(cause.status)) scopeChanged();
-      else setError('未取得停止结果，请重试。');
-    } finally {
       if (revision === generation.current) setAction(null);
     }
   }
@@ -263,15 +248,7 @@ export default function BulkMailPage() {
             {!preview && (error || draft.selectionChanged) && (
               <p role="alert" className="text-sm text-red-700">{error || '部分已选人员已不可用，请重新核对收件范围。'}</p>
             )}
-            {submission && (
-              <div className="flex flex-wrap items-center gap-3 rounded border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
-                <p role="status">{submission.stopped ? '已请求停止其余待发组。已受理的邮件无法撤回。' : '群发已提交。'}</p>
-                {!submission.stopped && (
-                  <button type="button" disabled={Boolean(action)} onClick={() => void stop()} className="rounded border border-emerald-300 px-3 py-1.5 disabled:opacity-50">停止本批待发组</button>
-                )}
-              </div>
-            )}
-            <SendingRecords key={workspace.revision} api={api} initial={workspace.records} onDenied={scopeChanged} />
+            <SendingRecords key={workspace.revision} api={api} initial={workspace.records} recentId={submission?.id} onDenied={scopeChanged} />
             {preview && <ConfirmationDialog preview={preview.value} submitting={action === 'confirm'} error={error}
               onBack={() => { setPreview(null); setError(''); }} onConfirm={() => void confirm()} />}
           </>

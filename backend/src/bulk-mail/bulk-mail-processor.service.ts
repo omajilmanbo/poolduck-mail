@@ -39,6 +39,49 @@ async function groupTargets(tx: Tx, key: GroupKey) {
   }));
 }
 
+// The batch row is locked. Move every person sharing an address together; the
+// confirmed person, location, address and content snapshots remain untouched.
+async function sizePendingGroup(tx: Tx, key: GroupKey, targets: Target[], capacity: number, retryCount: number, now: Date) {
+  if (targets.length <= capacity) return targets;
+  const where = { groupId: key.groupId, tenantId: key.tenantId };
+  const history = await tx.bulkMailAttempt.findMany({ where, select: {
+    status: true, acceptedCount: true, suppressedCount: true, providerCallClosedAt: true,
+  } });
+  const invoked = history.filter(a => a.status !== 'deferred');
+  if (invoked.some(a => a.status !== 'temporary_rejection' || a.acceptedCount || a.suppressedCount || !a.providerCallClosedAt)) {
+    await tx.bulkMailGroup.update({ where: { id: key.groupId, tenantId: key.tenantId }, data: { status: 'delivery_unknown' } });
+    await stopRemaining(tx, key, now);
+    return null;
+  }
+
+  const batch = { batchId: key.batchId, tenantId: key.tenantId };
+  const last = await tx.bulkMailGroup.aggregate({ where: batch, _max: { position: true } });
+  let position = last._max.position!;
+  const children = [];
+  const assignments = [];
+  // A group that actually reached the provider keeps its original attempt and
+  // target evidence. Its replacement groups inherit the remaining retry budget.
+  const alreadyTried = invoked.length > 0;
+  for (let i = alreadyTried ? 0 : capacity; i < targets.length; i += capacity) {
+    const id = randomUUID();
+    children.push({ ...batch, id, position: ++position, retryCount });
+    for (const target of targets.slice(i, i + capacity)) {
+      assignments.push(Prisma.sql`(${target.email}::text, ${id}::uuid)`);
+    }
+  }
+  await tx.bulkMailGroup.createMany({ data: children });
+  await tx.$executeRaw`UPDATE bulk_mail_recipients r SET group_id = assignment.id
+    FROM (VALUES ${Prisma.join(assignments)}) AS assignment(email, id)
+    WHERE r.email = assignment.email AND r.tenant_id = ${key.tenantId}::uuid
+      AND r.batch_id = ${key.batchId}::uuid AND r.group_id = ${key.groupId}::uuid`;
+  if (alreadyTried) {
+    await tx.bulkMailGroup.update({ where: { id: key.groupId, tenantId: key.tenantId },
+      data: { status: 'regrouped', claimedAt: null } });
+    return null;
+  }
+  return targets.slice(0, capacity);
+}
+
 async function stopRemaining(tx: Tx, key: GroupKey, at: Date) {
   await tx.bulkMailBatch.updateMany({
     where: { tenantId: key.tenantId, id: key.batchId, stoppedAt: null }, data: { stoppedAt: at },
@@ -75,7 +118,7 @@ async function checkEligibility(tx: Tx, key: GroupKey) {
             OR LOWER(BTRIM(p.email)) <> r.email OR c.person_id IS NULL
             OR (u.role = 'operator' AND a.id IS NULL)
             OR EXISTS (SELECT 1 FROM bulk_mail_opt_outs o
-              WHERE o.tenant_id = r.tenant_id AND LOWER(o.email) = r.email))
+              WHERE o.tenant_id = r.tenant_id AND bulk_mail_address_key(o.email) = r.email))
       ) THEN 'recipient_scope_changed'
       WHEN EXISTS (SELECT 1 FROM bulk_mail_recipients r
         WHERE r.tenant_id = b.tenant_id AND r.batch_id = b.id
@@ -167,21 +210,30 @@ export class BulkMailProcessor implements OnModuleInit, OnModuleDestroy {
       OR: [{ scheduledAt: null }, { scheduledAt: { lte: now } }],
     }, data: { status: 'processing', claimedAt: now, scheduledAt: null } });
     if (!claimed.count) return null;
-    const attemptId = randomUUID();
-    const quota = await checkMockMailQuota(tx, targets.length);
+    const quota = await checkMockMailQuota(tx, targets.length, BULK_MAIL_GROUP_CAPACITY);
     if (!quota.admitted) {
-      await tx.bulkMailAttempt.create({ data: {
-        id: attemptId, tenantId: key.tenantId, groupId: key.groupId, targetCount: targets.length,
-        status: 'deferred', createdAt: quota.now, completedAt: quota.now,
-        results: resultsFor(attemptId, targets, 'deferred', [], quota.reason),
-      } });
+      const latest = await tx.bulkMailAttempt.findFirst({ where: { tenantId: key.tenantId, groupId: key.groupId },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { id: true, status: true } });
+      const attemptId = latest?.status === 'deferred' ? latest.id : randomUUID();
+      const data = { completedAt: quota.now, results: resultsFor(attemptId, targets, 'deferred', [], quota.reason) };
+      if (latest?.status === 'deferred') {
+        await tx.bulkMailAttempt.update({ where: { id: attemptId, tenantId: key.tenantId }, data });
+      } else {
+        await tx.bulkMailAttempt.create({ data: {
+          id: attemptId, tenantId: key.tenantId, groupId: key.groupId, targetCount: targets.length,
+          status: 'deferred', createdAt: quota.now, ...data,
+        } });
+      }
       await tx.bulkMailGroup.update({ where, data: { status: 'queued', scheduledAt: quota.scheduledAt, claimedAt: null } });
       return 'settled';
     }
+    const admitted = await sizePendingGroup(tx, key, targets, quota.addressCount, group.retryCount, quota.now);
+    if (!admitted) return 'settled';
+    const attemptId = randomUUID();
     await tx.bulkMailAttempt.create({ data: {
       id: attemptId, tenantId: key.tenantId, groupId: key.groupId,
-      status: 'processing', targetCount: targets.length, createdAt: quota.now, quotaReservedAt: quota.now,
-      results: resultsFor(attemptId, targets, 'pending'),
+      status: 'processing', targetCount: admitted.length, createdAt: quota.now, quotaReservedAt: quota.now,
+      results: resultsFor(attemptId, admitted, 'pending'),
     } });
     return { ...key, attemptId, reservedAt: quota.now };
   }

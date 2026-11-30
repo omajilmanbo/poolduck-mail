@@ -24,7 +24,6 @@ describe('License API', () => {
   const userId = '33333333-3333-4333-8333-333333333333';
   const email = 'operator@example.local';
   const endAt = new Date(Date.now() + 86_400_000);
-  const originalEnv = process.env;
 
   beforeAll(() => {
     process.env.JWT_SECRET = 'license-spec-secret';
@@ -32,10 +31,6 @@ describe('License API', () => {
   });
 
   beforeEach(async () => {
-    process.env = {
-      ...originalEnv, APP_ENV: 'test', MAIL_PROVIDER: 'mock',
-      REAL_MAIL_SEND_ENABLED: 'false', MAIL_JOB_PROCESSOR_ENABLED: 'false',
-    };
     prisma = {
       user: {
         findFirst: jest.fn(),
@@ -61,7 +56,6 @@ describe('License API', () => {
   afterEach(async () => {
     jest.useRealTimers();
     await app.close();
-    process.env = originalEnv;
   });
 
   it.each([
@@ -90,7 +84,6 @@ describe('License API', () => {
           expired_at: endAt.toISOString(),
           grace_period: null,
           can_send: canSend,
-          bulk_mail_available: true,
         });
 
       expect(prisma.subscription.findUnique).toHaveBeenCalledWith({
@@ -103,21 +96,6 @@ describe('License API', () => {
       });
     },
   );
-
-  it.each([
-    { APP_ENV: 'staging' }, { APP_ENV: 'production' }, { APP_ENV: 'unknown' },
-    { MAIL_PROVIDER: 'oci_email_delivery_https' }, { REAL_MAIL_SEND_ENABLED: 'true' },
-  ])('hides bulk mail in %j for an otherwise sendable tenant', async settings => {
-    // The application starts with the mock provider. Exercise only the capability reported on this request.
-    Object.assign(process.env, settings);
-    prisma.user.findFirst.mockResolvedValue(currentUser());
-    prisma.subscription.findUnique.mockResolvedValue({ status: 'active', plan: 'mvp', endAt });
-    const response = await request(app.getHttpServer())
-      .get('/api/license/check')
-      .set('Authorization', `Bearer ${accessToken()}`)
-      .expect(200);
-    expect(response.body).toMatchObject({ can_send: true, bulk_mail_available: false });
-  });
 
   it('GET /api/license/check should reject unauthenticated requests', async () => {
     const response = await request(app.getHttpServer())

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { readdir, readFile } from 'node:fs/promises';
 import { Client } from 'pg';
 import { syntheticSeedDatabaseUrls } from './synthetic-subscriptions-test-db.mjs';
 import { PrismaService } from '../dist/prisma.service.js';
@@ -16,7 +16,7 @@ const { adminUrl, databaseName, databaseUrl } = syntheticSeedDatabaseUrls(proces
 const code = bytes => randomBytes(bytes).toString('hex').toUpperCase();
 const future = new Date('2099-01-01T00:00:00Z');
 
-async function exercise(db) {
+async function exercise(db, finishUpgrade) {
   const api = new BulkMailService(db, new LocationAccessService(db));
   const mock = new MockBulkMailProvider();
   let calls = 0;
@@ -48,6 +48,22 @@ async function exercise(db) {
   const f = await fixture();
   const unrelated = await fixture();
   const { tenantId, l, u, p, consent, assignment } = f;
+  // Reproduce an existing raw preference and an unsettled group from before
+  // address keys were introduced. No temporary deletion of preferences.
+  const oldBatch = await db.bulkMailBatch.create({ data: { tenantId, actorId: u.id, subject: 'Legacy', body: 'Synthetic' } });
+  const oldGroup = await db.bulkMailGroup.create({ data: { tenantId, batchId: oldBatch.id, position: 0 } });
+  await db.bulkMailRecipient.create({ data: { tenantId, batchId: oldBatch.id, groupId: oldGroup.id,
+    locationId: l.id, locationName: l.name, personId: p.id, personName: p.personName, email: p.email } });
+  const oldPreference = { tenantId, email: '\t ' + p.email.toUpperCase() + ' \n' };
+  await db.bulkMailOptOut.create({ data: oldPreference });
+  assert.equal((await db.bulkMailBatch.findUniqueOrThrow({ where: { id: oldBatch.id } })).eligibilityLossReason, null);
+  await finishUpgrade();
+  assert.equal(await db.bulkMailOptOut.count({ where: oldPreference }), 1);
+  await assert.rejects(f.confirm(), error => error.getStatus() === 409);
+  await db.bulkMailOptOut.deleteMany({ where: oldPreference });
+  await worker.processDueGroups();
+  assert.equal(calls, 0);
+  assert.equal((await db.bulkMailGroup.findUniqueOrThrow({ where: { id: oldGroup.id } })).status, 'stopped');
   const updateSub = data => db.subscription.update({ where: { tenantId }, data });
   const unusedTenant = await db.tenant.create({ data: { tenantCode: code(5), name: 'Scan-only tenant', locationLimit: 1,
     subscription: { create: { status: 'active', plan: 'test', startAt: new Date(0), endAt: future } } } });
@@ -102,8 +118,9 @@ async function exercise(db) {
       }
     },
     optOut: async () => {
-      const data = { tenantId, email: p.email.toUpperCase() };
+      const data = { tenantId, email: ' \t' + p.email.toUpperCase() + '\r\n ' };
       await db.bulkMailOptOut.create({ data });
+      await assert.rejects(f.confirm(), error => error.getStatus() === 409);
       await db.bulkMailOptOut.deleteMany({ where: data });
     },
   };
@@ -215,8 +232,23 @@ try {
   try {
     process.env.DATABASE_URL = databaseUrl.href;
     process.env.JWT_SECRET = randomUUID();
-    execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], { stdio: 'pipe' });
+    const migrationRoot = new URL('../prisma/migrations/', import.meta.url);
+    const migrations = (await readdir(migrationRoot, { withFileTypes: true })).filter(entry => entry.isDirectory())
+      .map(entry => entry.name).sort();
+    const upgrade = migrations.indexOf('20261130040000_bulk_mail_opt_out_address_key');
+    assert(upgrade > 0);
+    const connection = new Client({ connectionString: databaseUrl.href });
+    await connection.connect();
+    async function applyMigrations(names) {
+      for (const name of names) {
+        const sql = await readFile(new URL(name + '/migration.sql', migrationRoot), 'utf8');
+        await connection.query(sql);
+      }
+    }
     const db = new PrismaService();
-    try { await exercise(db); } finally { await db.$disconnect(); }
+    try {
+      await applyMigrations(migrations.slice(0, upgrade));
+      await exercise(db, () => applyMigrations(migrations.slice(upgrade)));
+    } finally { await db.$disconnect(); await connection.end(); }
   } finally { await admin.query('DROP DATABASE "' + databaseName + '"'); }
 } finally { await admin.end(); }

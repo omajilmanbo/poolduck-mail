@@ -110,7 +110,7 @@ platform token 调用租户业务 API、tenant token 调用上述平台 API 时�
 ### GET `/api/license/check`
 - 说明：校验当前 token tenant 的订阅状态，用于前端禁用扫码提交、邮件创建、发送与重试入口
 - 租户上下文：仅使用认证会话中的 `tenant_id`，不接受 query/body 中的 `tenant_id`
-- 出参：`status`, `plan`, `end_at`, `expired_at`, `grace_period`, `can_send`, `bulk_mail_available`
+- 出参：`status`, `plan`, `end_at`, `expired_at`, `grace_period`, `can_send`
 - 发送门禁：`trial` / `active` 返回 `can_send=true`；`expired` / `suspended` 返回 `can_send=false`
 - 权限：已登录用户（`tenant_manager` / `operator`）
 - 示例：
@@ -122,8 +122,7 @@ platform token 调用租户业务 API、tenant token 调用上述平台 API 时�
   "end_at": "2026-12-31T23:59:59.000Z",
   "expired_at": "2026-12-31T23:59:59.000Z",
   "grace_period": null,
-  "can_send": true,
-  "bulk_mail_available": true
+  "can_send": true
 }
 ```
 
@@ -353,14 +352,15 @@ ADR-017 当前契约：
 
 ## 群发邮件（隔离 mock 环境）
 
-`GET /api/license/check` 中的 `bulk_mail_available` 表示本环境能否进入群发。发送另需有效订阅。以下路径均位于 `/api/bulk-mail`，只接受租户登录会话，目标邮箱由服务端读取。
+以下路径均位于 `/api/bulk-mail`，只接受租户登录会话，目标邮箱由服务端读取。
 
 | 方法及路径 | 用途 |
 | --- | --- |
+| GET `/availability` | 返回 `{available}`，只核对当前环境是否开放 mock 群发。提交时另行核对订阅、角色和地点。 |
 | GET `/recipients` | 返回当前可见的启用地点及活动人员 ID、名称。展开和选择本身零发送。 |
 | POST `/preview` | 输入 `person_ids, subject, body`。返回服务端签名的 `preview_id`、每地点人数、人员总数、地址数和完整文本。签名绑定本租户和操作人，新提交有效期 15 分钟。 |
 | POST `/confirm` | 只接受 `preview_id`。重新校验名单和权限后返回 `{id}`，重放同一确认返回原批号。资格变化时重新预览。 |
-| GET `/records` | 返回 `records: [{id,created_at}]` 和 `next_cursor`，用 `cursor` 读取下一页，每页 25 批。 |
+| GET `/records` | 返回 `records: [{id,created_at,can_stop}]` 和 `next_cursor`，用 `cursor` 读取下一页，每页 25 批。can_stop 表示当前仍可停止该批待发组。 |
 | GET `/records/:id/recipients`、`/records/:id/content` | 分别返回分地点的人员及脱敏邮箱、原始确认的标题正文。经理读本租户，operator 限本人且当前仍有该批全部地点授权。不可见详情返回 404。 |
 | POST `/records/:id/stop` | 按记录权限停止尚未领取的组及待重试项。重复操作返回同一批号。 |
 
