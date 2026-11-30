@@ -50,6 +50,8 @@ export default function AuditPage() {
   const [authorized, setAuthorized] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [exportError, setExportError] = useState('');
+  const [exporting, setExporting] = useState(false);
   const latestRequest = useRef(0);
 
   const load = useCallback(async (query: string, cursors: (string | null)[]) => {
@@ -104,6 +106,18 @@ export default function AuditPage() {
   function submit(event: FormEvent) {
     event.preventDefault();
     void load(filterParams(new Date(from), new Date(to), action, result, actor), [null]);
+  }
+
+  async function exportCsv() {
+    setExportError('');
+    setExporting(true);
+    try {
+      await api.exportAuditLogs(filterParams(new Date(from), new Date(to), action, result, actor));
+    } catch {
+      setExportError('操作记录导出失败，请检查筛选条件后重试。');
+    } finally {
+      setExporting(false);
+    }
   }
 
   const operatorNames = operators === 'unavailable' ? null : operators;
@@ -169,8 +183,9 @@ export default function AuditPage() {
           </details>
           <div className="flex flex-wrap gap-3">
             <button className="rounded bg-emerald-700 px-4 py-2 text-white">查询</button>
-            <button type="button" onClick={() => void api.exportAuditLogs(filterParams(new Date(from), new Date(to), action, result, actor))} className="rounded border px-4 py-2">导出 CSV</button>
+            <button type="button" disabled={exporting} onClick={() => void exportCsv()} className="rounded border px-4 py-2 disabled:text-stone-400">导出 CSV</button>
           </div>
+          {exportError && <p role="alert" className="text-red-700">{exportError}</p>}
         </form>
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
         <section aria-busy={loading} className="overflow-x-auto rounded border bg-white">
