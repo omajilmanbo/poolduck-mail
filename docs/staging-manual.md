@@ -149,7 +149,7 @@ GitHub UI 确认方法：
 3. 创建或确认 `staging` environment。
 4. 只登记 secret 名称，不在 Issue、PR、文档正文中写 secret 值。
 
-已有运行栈时，先按[定位现行发布](#定位现行发布)核对目录。在新的候选目录准备本次配置，保留现行和回退目录中的 `.env`。以下示例中的 `<staging-app-dir>` 指本次获准使用的目录。
+已有健康发布按[定位现行发布](#定位现行发布)核对目录；故障接管按[回退前只读核对](#回退前只读核对)。在新的候选目录准备本次配置，保留现行和回退目录中的 `.env`。以下示例中的 `<staging-app-dir>` 指本次获准使用的目录。
 
 VM `.env` 确认方法：
 
@@ -251,7 +251,9 @@ python3 deploy/staging/deploy.py "${approval[@]}" --check
 
 #### 定位现行发布
 
-已有发布目录的 Staging 使用主机交接记录 `/opt/poolduck-mail/CURRENT-STAGING.json`。在已批准的主机上，以有权读取交接记录和 Docker 元数据的账号运行下面的只读检查。它从任意目录均可执行。
+以下检查用于健康栈的常规发布，从任意目录均可执行。应用或代理已退出或缺失时，直接进入[回退前只读核对](#回退前只读核对)。首次接管尚无 `CURRENT-STAGING.json` 的旧栈，按原部署记录定位旧 checkout 和项目，走[首次切换预检](#首次切换预检仅限已有旧格式部署)。
+
+在已批准的主机上，以有权读取交接记录和 Docker 元数据的账号核对 `/opt/poolduck-mail/CURRENT-STAGING.json`：
 
 ```bash
 set -eu
@@ -281,7 +283,7 @@ docker compose --project-directory "$ACTIVE_CHECKOUT" --env-file "$ACTIVE_CHECKO
   -f "$ACTIVE_PAIR/images.compose.yml" ps --status running --services
 ```
 
-前后端和代理各应有一个运行容器，工作目录均与 `active_checkout` 一致。沿用的 PostgreSQL 容器可能仍标记旧目录。最后的 `ps` 使用现行项目和完整的三层 Compose 配置，只列运行中的服务名。记录缺失、校验失败或标签不符时，停止后续操作，与上次验收的发布目录内的 `operator-receipt.json` 核对。
+前后端和代理各应有一个运行容器，工作目录均与 `active_checkout` 一致。沿用的 PostgreSQL 容器可能仍标记旧目录。最后的 `ps` 使用现行项目和完整的三层 Compose 配置，只列运行中的服务名。记录缺失、校验失败或标签不符时，停止常规发布，与上次验收的发布目录内的 `operator-receipt.json` 核对。
 
 现行目录是固定提交快照。下次发布在另一个获准的候选 checkout 执行下文的检出和配置步骤。首次切换后保留的 `/opt/poolduck-mail/app` 属于旧版回退入口，见[第 3.7 节](#37-https-回滚)。
 
@@ -308,7 +310,7 @@ set -euo pipefail
 : "${STAGING_PROJECT:?set the existing Compose project name}"
 old_dc=(docker compose --env-file .env -p "$STAGING_PROJECT" -f docker-compose.yml -f docker-compose.staging.yml)
 pg_volume() {
-  docker inspect --format '{{range .Mounts}}{{if and (eq .Destination "/var/lib/postgresql/data") (eq .Type "volume")}}{{.Name}}{{end}}{{end}}' "$("${old_dc[@]}" ps -q postgres)"
+  docker inspect --format '{{range .Mounts}}{{if and (eq .Destination "/var/lib/postgresql/data") (eq .Type "volume")}}{{.Name}}{{end}}{{end}}' "$("${old_dc[@]}" ps --all -q postgres)"
 }
 ```
 
@@ -340,7 +342,7 @@ done
 (cd "$LEGACY" && sha256sum commit staging.env model.sha256 postgres.volume backend.id frontend.id images.compose.yml images.tar > SHA256SUMS && sha256sum SHA256SUMS)
 ```
 
-独立保存最后输出的摘要。确认旧项目和两端镜像 ID 仍匹配正在运行的栈，备份与回退路径均可用后，方可开始下列候选检出。
+在独立的切换记录中保存旧 checkout、项目名、两个应用镜像 ID、PostgreSQL 与 Caddy 三个卷名，以及 `LEGACY` 的绝对路径和最后输出的摘要。确认这些记录与旧栈一致且备份可恢复后，方可检出候选。
 
 #### 检出候选
 
@@ -497,23 +499,46 @@ dc exec -T -e API_SMOKE_TENANT_CODE=5A6E000001 \
 
 ### 3.7 HTTPS 回滚
 
+#### 回退前只读核对
+
+在批准的 Staging 主机和 Docker context 上，从上次验收时独立留存的交接记录及本次切换记录取得项目名、当前与目标 checkout、镜像 ID、三个卷的名称和恢复点摘要。对已有发布目录，用独立记录核对该次 `operator-receipt.json` 中的路径、提交和工件摘要；若现行指针存在，也须核对其所指发布。首次旧格式切换可直接使用 3.2 留存的原部署记录、旧 checkout、恢复包及独立的 `SHA256SUMS` 摘要。
+
+```bash
+set -eu
+: "${STAGING_PROJECT:?set the recorded project}" "${PG_VOLUME:?set the recorded PostgreSQL volume}"
+: "${CADDY_DATA_VOLUME:?set the recorded Caddy data volume}" "${CADDY_CONFIG_VOLUME:?set the recorded Caddy config volume}"
+test "$STAGING_PROJECT" = poolduck-mail-staging
+ids=$(docker ps -aq --filter "label=com.docker.compose.project=$STAGING_PROJECT")
+test -n "$ids"
+for cid in $ids; do
+  docker inspect --type container --format '{{.Id}} {{.State.Status}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{index .Config.Labels "com.docker.compose.project.working_dir"}} {{.Image}}{{range .Mounts}}{{if eq .Type "volume"}} {{.Destination}}={{.Name}}{{else if eq .Destination "/etc/caddy"}} {{.Destination}}={{.Source}}{{end}}{{end}}' "$cid"
+done
+pg=$(docker ps -aq --filter "label=com.docker.compose.project=$STAGING_PROJECT" --filter label=com.docker.compose.service=postgres)
+pg_mount=$(docker inspect --type container --format '{{range .Mounts}}{{if and (eq .Type "volume") (eq .Destination "/var/lib/postgresql/data")}}{{.Name}}{{end}}{{end}}' "$pg")
+test "$pg_mount" = "$PG_VOLUME"
+docker volume inspect --format '{{.Name}} {{.CreatedAt}} {{index .Labels "com.docker.compose.project"}} {{index .Labels "com.docker.compose.volume"}}' "$PG_VOLUME" "$CADDY_DATA_VOLUME" "$CADDY_CONFIG_VOLUME"
+```
+
+逐项比对在场容器（含已停止容器）的身份、镜像和工作目录。部分切换时，每个服务都须能对应到切换前或本次获准的工件。核对 PostgreSQL 的 `/var/lib/postgresql/data`、Caddy 的 `/data`、`/config` 三个卷，以及代理的 `/etc/caddy` 配置来源。应用或代理容器已删除时，以独立记录补足该服务的身份和恢复路径，并以仍在场的容器、卷交叉核对。缺少可信恢复点、同一角色归属不明或任一证据冲突时，停在只读检查。若 PostgreSQL 已停止，应用复启前须按数据库恢复流程确认原库可用。
+
 1. 停止外部测试并记录维护窗口。
 2. 保留数据库备份与 Caddy named volumes，不执行 `down -v`。
 3. 先确认旧应用与当前数据库结构兼容。若上一次是 3.2 保存的旧格式部署，执行下面的首次切换回退。若上一次已使用发布目录，从上一次已验收的交接记录选取 checkout、`release_pair` 和 `release_sha256`，恢复匹配配置，从 3.4 的 `verify` 开始成对恢复。
 4. 复核迁移状态、健康、HTTPS 登录、现有历史与 mock 队列。数据库恢复遵循单独的备份恢复流程。
 5. 若问题仅为证书签发，优先修复 DNS、80/443、ACME challenge 或 Caddy 数据卷，不回滚数据库。
 
-**首次切换回退到旧格式。** 完成[定位现行发布](#定位现行发布)后，用 `field legacy_checkout` 查旧工作目录，用 `field legacy_recovery` 查恢复目录 `LEGACY`。将 `field legacy_sha256sums` 的结果与切换前独立留存的摘要核对后用作 `LEGACY_SUM`。在旧工作目录根据受限备份还原旧配置来源、Compose 项目和参数，重新定义 3.2 的 `old_dc` 与 `pg_volume`。确认存量队列适合安全复启，比较旧应用与当前数据库兼容性。以下命令使用切换前导出的镜像恢复两个应用。若代理已绑定到新的发布目录，按当次恢复记录在 `up` 的服务列表中追加 `reverse-proxy`，使 Caddy 重新挂载旧目录中的配置。保留 PostgreSQL 容器与卷。
+**首次切换回退到旧格式。** 将已核对的 `legacy_checkout`、`legacy_recovery` 和切换前独立留存的 `legacy_sha256sums` 分别设为 `LEGACY_CHECKOUT`、`LEGACY`、`LEGACY_SUM`。尚无新版交接记录时，这三项取自 3.2 首切前已保存的旧工作目录、归档目录及校验清单摘要。在旧工作目录按原部署参数定义 3.2 的 `old_dc` 和 `pg_volume`。确认存量队列适合安全复启，比较旧应用与当前数据库兼容性。若代理已退出、缺失或挂载了新发布目录的配置，在下方 `up` 的服务列表中追加 `reverse-proxy`，使 Caddy 使用核对过的旧配置和原卷启动。保留 PostgreSQL 容器与卷。
 
 ```bash
 set -euo pipefail
-: "${LEGACY_SUM:?set the checksums-file digest from the pre-cutover record}"
+: "${LEGACY_CHECKOUT:?set the recorded old checkout}" "${LEGACY:?set the recorded recovery directory}" "${LEGACY_SUM:?set the independently saved checksums-file digest}"
+cd -- "$LEGACY_CHECKOUT"
 (cd "$LEGACY" && printf '%s  SHA256SUMS\n' "$LEGACY_SUM" | sha256sum -c - && sha256sum -c SHA256SUMS)
+test "$(pg_volume)" = "$(cat "$LEGACY/postgres.volume")"
 git diff --quiet HEAD
 git checkout --detach "$(cat "$LEGACY/commit")"
 install -m 600 "$LEGACY/staging.env" .env
 test "$("${old_dc[@]}" config --format json | sha256sum)" = "$(cat "$LEGACY/model.sha256")"
-test "$(pg_volume)" = "$(cat "$LEGACY/postgres.volume")"
 docker image load -i "$LEGACY/images.tar"
 locked_old=("${old_dc[@]}" -f "$LEGACY/images.compose.yml")
 "${locked_old[@]}" config --quiet
@@ -528,7 +553,7 @@ test "$(pg_volume)" = "$(cat "$LEGACY/postgres.volume")"
 
 每次部署、恢复或重新部署后记录：
 
-使用发布目录时，验收成功后同步更新主机的 `CURRENT-STAGING.json`，保留上一次记录。复核现行 checkout、Compose 项目、工件目录及其摘要和对应回退入口，再交接给下一班。
+使用发布目录时，验收成功后同步更新主机的 `CURRENT-STAGING.json`。独立留存本次和上次的 checkout、Compose 项目、服务镜像 ID、PostgreSQL 与 Caddy 三个卷的名称、工件路径及摘要和对应回退入口，再交接给下一班。
 
 | 项目 | 内容 |
 |---|---|
