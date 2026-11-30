@@ -2,7 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { AuthenticatedUserResponse } from '../auth/auth.types';
-import { ExportAuditLogsDto, ListAuditLogsDto } from './dto';
+import { AuditLogFiltersDto, ExportAuditLogsDto, ListAuditLogsDto } from './dto';
 
 export type AuditEvent = {
   tenantId?: string | null;
@@ -45,11 +45,7 @@ export class AuditService {
     const cursor = this.decodeCursor(query.cursor);
     const rows = await this.prisma.auditLog.findMany({
       where: {
-        tenantId: user.tenant_id,
-        ...(query.action ? { action: { contains: query.action, mode: 'insensitive' as const } } : {}),
-        ...(query.result ? { result: query.result } : {}),
-        ...(query.resource_type ? { resourceType: query.resource_type } : {}),
-        ...(query.actor_user_id ? { actorUserId: query.actor_user_id } : {}),
+        ...this.logFilters(user.tenant_id, query),
         ...(query.created_from || query.created_to
           ? { createdAt: {
               ...(query.created_from ? { gte: new Date(query.created_from) } : {}),
@@ -105,11 +101,8 @@ export class AuditService {
     const range = this.assertExportRange(query.created_from, query.created_to);
     const rows = await this.prisma.auditLog.findMany({
       where: {
-        tenantId: user.tenant_id,
+        ...this.logFilters(user.tenant_id, query),
         createdAt: { gte: range.from, lte: range.to },
-        ...(query.action ? { action: { contains: query.action, mode: 'insensitive' as const } } : {}),
-        ...(query.result ? { result: query.result } : {}),
-        ...(query.resource_type ? { resourceType: query.resource_type } : {}),
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: 5000,
@@ -158,10 +151,21 @@ export class AuditService {
     return value;
   }
 
+  private logFilters(tenantId: string, query: AuditLogFiltersDto): Prisma.AuditLogWhereInput {
+    return {
+      tenantId,
+      ...(query.action ? { action: { contains: query.action, mode: 'insensitive' } } : {}),
+      ...(query.result ? { result: query.result } : {}),
+      ...(query.resource_type ? { resourceType: query.resource_type } : {}),
+      ...(query.actor_user_id ? { actorUserId: query.actor_user_id } : {}),
+    };
+  }
+
   private assertExportRange(createdFrom: string, createdTo: string) {
     const from = new Date(createdFrom);
     const to = new Date(createdTo);
-    if (from > to || to.getTime() - from.getTime() > 31 * 24 * 60 * 60 * 1000) {
+    const duration = to.getTime() - from.getTime();
+    if (!Number.isFinite(duration) || duration < 0 || duration > 31 * 24 * 60 * 60 * 1000) {
       throw new BadRequestException({ code: 'INVALID_EXPORT_RANGE', message: '导出时间范围必须为 31 天以内' });
     }
     return { from, to };
