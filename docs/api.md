@@ -134,6 +134,8 @@ platform token 调用租户业务 API、tenant token 调用上述平台 API 时�
 > 仍由服务端数据库时间和持久化状态决定。
 > 创建响应的 `server_time` 与 `received_at` 来自同一创建事务的 PostgreSQL 时间；取消成功响应的
 > `server_time` 也来自取消事务，不使用浏览器或应用节点时间决定权限。
+> 扫码历史列表和详情在同一授权快照读完记录及其前序动作后，才读取一次 PostgreSQL 墙钟 `clock_timestamp()`。整页共用该值。空页、不可见详情和 CSV 导出跳过采样。两者都用返回的
+> `server_time` 判断 `can_cancel`：仅当任务处于 `waiting` 且采样时间严格早于库内 `cancel_until` 时为 true。
 
 ADR-017 当前契约：
 
@@ -152,8 +154,7 @@ ADR-017 当前契约：
 - 权限：已登录用户（`tenant_manager` / `operator`）
 - 订阅要求：无（仅用于页面初始化）
 - location 授权：`tenant_manager` 返回本 tenant 全部 location；`operator` 只返回显式分配的 location。无 assignment 时返回空数组
-- 管理页可传 `include_deleted=true` 查看尚在 14 天恢复期内的地点；普通调用排除
-  `pending_delete` / `purged`
+- `tenant_manager` 可传 `include_deleted=true` 查看待删除地点，包括已到期、仍在等待清理的地点。默认排除 `pending_delete` 和 `purged`。
 - 出参：`[{ location_id, location_code, location_name, type, is_active, deletion_status, deleted_at, purge_after }]`；`location_id` 与 `location_code` 均返回 8 位公开业务 ID，`type` 固定为 `location`，不返回内部 UUID
 - 错误：未认证时返回 `UNAUTHORIZED`
 
@@ -163,8 +164,7 @@ ADR-017 当前契约：
 - 权限：已登录用户（`tenant_manager` / `operator`）
 - 订阅要求：无（仅用于映射预加载）
 - location 授权：`operator` 必须已被显式分配该 location；未分配、伪造或跨 tenant 的 `location_id` 与不存在地点统一返回 `LOCATION_NOT_FOUND`
-- 管理页可传 `include_deleted=true` 查看尚在恢复期内的人员；普通调用排除
-  `pending_delete` / `purged`
+- 在有权访问的地点内，`include_deleted=true` 会列出待删除人员，包括已到期、仍在等待清理的人员。默认排除 `pending_delete` 和 `purged`。
 - 出参：`[{ person_id, person_code, person_name, scan_code, email_masked, is_active, deletion_status, deleted_at, purge_after }]`；`person_id` 与兼容字段 `scan_code` 当前均返回 `person_code`，不返回内部 UUID
 - 隐私：不返回完整邮箱地址
 - 人员读取与写入路径统一执行 operator-location 门禁；客户端提交的 location 参数不能扩大权限
@@ -177,7 +177,7 @@ ADR-017 当前契约：
 - `DELETE /api/locations/{location_id}/people/{person_id}`：软停用，历史保留
 - `POST /api/locations/{location_id}/people/{person_id}/reactivate`：重新启用已停用人员；地点本身必须 active，人员 ID 与历史关联不变
 - `POST /api/locations/{location_id}/people/{person_id}/delete`：安排 14 天后终结删除并立即停止业务使用
-- `POST /api/locations/{location_id}/people/{person_id}/restore`：期限内恢复为删除前的 active/inactive 状态；到期返回 `DELETION_RESTORE_EXPIRED`
+- `POST /api/locations/{location_id}/people/{person_id}/restore`：所属地点须启用且调用者具有地点权限。最终更新时 PostgreSQL 的 UTC 时间严格早于 `purge_after` 才恢复删除前的 active/inactive 状态。待删除人员恰好到期或已过期时返回 `409 DELETION_RESTORE_EXPIRED`，已恢复或已终结清理时返回 `404 PERSON_MAPPING_NOT_FOUND`。
 - 生成规则：前 7 位为 Unix 秒、后 5 位为安全随机值；数据库唯一冲突最多重试 5 次，耗尽返回 `PERSON_CODE_GENERATION_EXHAUSTED`
 
 ### 地点写接口
@@ -187,7 +187,7 @@ ADR-017 当前契约：
 - `DELETE /api/locations/{location_id}`：仅 `tenant_manager`，软停用
 - `POST /api/locations/{location_id}/reactivate`：仅 `tenant_manager`，重新启用已停用地点
 - `POST /api/locations/{location_id}/delete`：仅 `tenant_manager`，安排 14 天后终结删除；立即终止 queued 邮件
-- `POST /api/locations/{location_id}/restore`：仅 `tenant_manager`，期限内恢复删除前状态；到期返回 `DELETION_RESTORE_EXPIRED`
+- `POST /api/locations/{location_id}/restore`：仅本租户 `tenant_manager`。最终更新时 PostgreSQL 的 UTC 时间严格早于 `purge_after` 才恢复删除前的 active/inactive 状态。待删除地点恰好到期或已过期时返回 `409 DELETION_RESTORE_EXPIRED`，已恢复或已终结清理时返回 `404 LOCATION_NOT_FOUND`。
 - DELETE 为软停用；停用后拒绝新扫描与人员映射写入，并把该地点 queued 邮件安全终止为 failed/`LOCATION_INACTIVE`
 - 终结清理由幂等后台任务按数据库时间执行：当前 PII 被匿名化、地点 assignments 被撤销；既有历史快照不因地点终结而改写，仍按 ADR-024 的正常一年期限独立销毁
 - location ID 冲突最多重试 5 次，耗尽返回 `LOCATION_CODE_GENERATION_EXHAUSTED`；不存在、跨 tenant 或 operator 未授权统一返回 `LOCATION_NOT_FOUND`
@@ -209,7 +209,8 @@ ADR-017 当前契约：
 - 权限：已登录用户（`tenant_manager` / `operator`）
 - 订阅要求：`trial` 或 `active`；`expired` / `suspended` 返回 `SUBSCRIPTION_NOT_SENDABLE`
 - location 授权：`operator` 必须已分配该 location；门禁在幂等结果重放之前执行，因此撤销 assignment 后旧 `Idempotency-Key` 也不能继续读取或提交该地点结果
-- 出参：`scan_event_id`, `mail_job_id`, `person_code`, `action`, `action_source`, `mail_subject`, `status`, `effective_status`, `mail_status`, `can_cancel`, `cancel_until`, `server_time`, `canceled_at`, `retry_count`, `scheduled_at`, `error_message`, `deduplicated`
+- 出参：`scan_event_id`, `mail_job_id`, `person_code`, `action`, `action_source`, `mail_subject`, `status`, `effective_status`, `mail_status`, `can_cancel`, `cancel_until`, `server_time`, `canceled_at`, `retry_count`, `scheduled_at`, `error_message`, `deduplicated`, `same_action_warning`
+- 新建事件与前一有效动作相同时，`same_action_warning` 返回 `{ previous_scan_event_id, previous_received_at }`（时间为 UTC ISO 8601）。首扫、正常转换、窗口内去重与幂等重放均返回 `null`。重放原记录的当前提示可从历史详情读取。
 - 正常响应示例：
 
 ```json
@@ -224,7 +225,8 @@ ADR-017 当前契约：
   "retry_count": 0,
   "scheduled_at": null,
   "error_message": null,
-  "deduplicated": false
+  "deduplicated": false,
+  "same_action_warning": null
 }
 ```
 
@@ -292,9 +294,13 @@ ADR-017 当前契约：
 - 租户边界：仅使用 JWT 中的 `tenant_id`；其他 tenant 的 ID 统一返回 `MAIL_JOB_NOT_FOUND`
 - location 授权：operator 只能查询已分配 location 的任务；tenant_manager 不受 assignment 限制
 - 出参：`mail_job_id`, `action`, `status`, `created_at`, `sent_at`, `error_message`, `retry_count`, `scheduled_at`, `context`, `scan_event`
-- `context` 返回发送时固化的 `tenant_name`, `location_name`, `person_name`, `person_code`, `snapshot_source`；后续改名不改写历史
+- `context` 返回 `tenant_name`、`location_name`、`person_name`、`person_code` 和 `snapshot_source`。若来源为 `scan_relation`，这些字段在扫码创建任务时固化。若来源为 `legacy_backfill`，字段取自迁移时关联的租户、地点和人员资料。后续改名不改写快照。
 - `scan_event` 返回 `action`, `action_source`；旧数据为 `unknown` / `legacy_unknown`
-- 安全边界：不返回 `to_email`、邮件正文或 provider secret；不受控的 provider 错误统一为安全说明
+- `error_message` 是安全展示文本。
+  - `OCI_QUOTA_REJECTED` 显示配额或频率限制，任务为 `queued` 且有 `scheduled_at` 时提示等待自动重试，为 `failed` 时提示已停止重试。
+  - `OCI_AUTH_REJECTED` 显示系统未通过邮件服务的发信认证，本次任务不会自动重试。
+  - `RECIPIENT_SUPPRESSED` 显示邮件服务已停止向该收件地址投递，本次任务不会自动重试。
+- 无原因时返回 `null`，保留现有 `Sandbox provider simulated failure` 文本。其余原因统一为“邮件发送失败”。响应不包含完整收件地址、正文、provider secret 或原始 provider 错误。
 
 ### GET `/api/scan-events/{id}`
 - 说明：查询单条扫码记录（含关联邮件任务状态）
@@ -303,6 +309,9 @@ ADR-017 当前契约：
 - 租户边界：仅使用 JWT 中的 `tenant_id`；其他 tenant 的 ID 统一返回 `SCAN_EVENT_NOT_FOUND`
 - location 授权：operator 只能查询已分配 location 的记录；撤销后单条与列表查询立即不可见
 - 出参：`scan_event_id`, `location_id`, `location_name`, `person_code`, `person_name`, `scan_code`, `scan_type`, `action`, `action_source`, `received_at`, `status`, `mail_job`；关联 `mail_job` 同时返回固化的 `action`
+- 详情与列表项的 `action` 保留原始动作，`effective_action` 返回该行当前有效的 `entry`、`exit` 或 `unknown`。已取消行返回 `effective_action=null`，关联邮件的 `mail_job.action` 仍为创建任务时的动作快照。缺少人员关联的行可保留已记录的方向，地点、人员与前序记录的判断遵循下述提示规则。
+- 详情与列表每项都返回 `same_action_warning`。服务端在仍保留的同租户、地点和人员映射记录中，按 `received_at, id` 取紧邻的前一条有效进入或离开。动作相同则返回前述对象，否则为 `null`。已取消、未知动作或缺少人员/地点关联的记录均跳过。邮件投递成功与否不决定动作有效性。
+- 列表和详情中 `mail_job.error_message` 的安全展示规则与邮件任务列表和详情一致。
 
 ### GET `/api/scan-events`
 - 查询：`location_id`, `status`, `created_from`, `created_to`, `cursor`, `limit`（默认 25，最大 100）
@@ -311,6 +320,7 @@ ADR-017 当前契约：
 - 订阅要求：无（历史记录可查）
 - 状态筛选：`waiting` / `queued` / `processing` / `sent` / `failed` / `canceled` / `delivery_unknown`
 - 出参：`{ items: [...], next_cursor }`；按 `created_at DESC, id DESC` 稳定排序，下一页原样传回 `next_cursor`
+- 日期、邮件状态与游标只筛选返回的行。每条记录的前序依据可来自其他页面、筛选范围外或前一日。
 - 非本 tenant 的 `location_id` 返回 `LOCATION_NOT_FOUND`
 - operator 未分配的 `location_id` 同样返回 `LOCATION_NOT_FOUND`；不提供 location 过滤条件时，列表也只包含已分配地点
 
@@ -354,6 +364,7 @@ ADR-017 当前契约：
 - `GET /api/audit-logs`：仅 `tenant_manager`，按当前 tenant 查询；支持时间、action、result、resource_type、cursor、limit
 - `GET /api/audit-logs/export`：仅 `tenant_manager`，必须提供 `created_from` / `created_to`，范围不超过 31 天，最多 5000 行
 - `GET /api/scan-events/export` 与 `GET /api/mail-jobs/export`：仅 `tenant_manager`，相同的时间范围限制，可按 location/status 过滤
+- 扫码 CSV 在 `mail_job_id` 后追加 `effective_action`。已取消行的该列为空，旧记录中无法确认的动作显示 `unknown`。
 - CSV 使用 UTC ISO 时间；扫码与邮件导出包含 `person_code`、`action`、`action_source` 及固化的名称上下文，邮件邮箱格式为 `a***z@example.com`，不含正文、provider secret 或完整邮箱；所有导出动作写审计
 
 ## 6. Platform Control（ADR-013，#111 已实现）
@@ -435,7 +446,10 @@ tenant 查询。响应只包含 tenant/subscription/额度/脱敏 manager 摘要
 
 - 入参：正整数 `location_limit`, `version`
 - active/inactive/pending deletion location 均计数，purged 后释放
-- 新额度低于当前计数返回 `LOCATION_LIMIT_BELOW_CURRENT_USAGE`，且不修改既有 location
+- 版本冲突返回 409 `PLATFORM_VERSION_CONFLICT`，新额度低于当前计数返回 409 `LOCATION_LIMIT_BELOW_CURRENT_USAGE`。
+  两种拒绝均保留额度、版本及地点用量。审计存储可写时，各写入一条 `platform.location_limit.update` /
+  `denied` 审计，`metadata.reason` 为对应错误码。拒绝审计沿用由 1–128 个 ASCII 字母、数字、连字符或
+  下划线组成的 `X-Request-Id`，其余情况使用服务端 UUID。审计写入失败时仍返回对应的 409。
 - tenant location 创建达到额度时返回 `LOCATION_LIMIT_REACHED`；创建与调额使用并发安全事务
 
 所有平台写操作必须记录 request ID、目标内部 tenant ID、actor platform admin ID 和结果，不记录

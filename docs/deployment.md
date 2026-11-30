@@ -8,11 +8,11 @@
 
 ## 2. 基础依赖
 
-- Node.js 20 LTS
+- Node.js 24 LTS
 - npm 10+
 - Docker / Docker Compose（Local PostgreSQL 16 与本地应用容器组）
 - PostgreSQL 16（Local 由 `docker-compose.yml` 提供；Staging/Production 数据库与 secrets 策略仍需按对应 Issue 明确）
-- MVP 阶段邮件 provider 使用 sandbox/mock（不接入真实邮件发送）
+- Local 与常规 Staging 部署使用 mock。Staging OCI HTTPS 真实发信仅用于独立批准的窗口。
 
 ## 3. 环境变量
 
@@ -38,7 +38,7 @@
   `AUTH_LOGIN_MAX_PER_COMPOSITE`
 - `MAIL_PROVIDER`
 - `REAL_MAIL_SEND_ENABLED` / `OCI_EMAIL_REGION` / `OCI_EMAIL_SENDER_COMPARTMENT_ID` / `OCI_EMAIL_FROM_ADDRESS` /
-  `OCI_EMAIL_MESSAGE_ID_DOMAIN`（Staging 已预置非秘密值；真实模式仍须独立启用）
+  `OCI_EMAIL_MESSAGE_ID_DOMAIN`（Staging 历史预检已验证四项非秘密值；真实模式须独立启用）
 - `LOG_LEVEL`
 - `CORS_ORIGIN`
 - `TENANT_CONTEXT_ENFORCED`
@@ -46,12 +46,16 @@
 当前 `MAIL_PROVIDER` 只接受 `mock` 与 `oci_email_delivery_https`。默认 `mock`；未知值启动失败。
 OCI 模式要求 `APP_ENV=staging`、`REAL_MAIL_SEND_ENABLED=true` 及有效的 region/approved sender compartment/From/Message-ID domain；
 这些非秘密配置只放在容器运行环境，不落数据库。Local、CI、Production 不可启用。#137 已实现 OCI adapter 与提交标识持久化，
-现已实现 #139 阶段性全局 20 次/秒应用节流。OCI Limits API 返回 `18000/分钟`、`50000/24 小时`、单封 `2008192` 字节，但 compartment 有效 quota 未返回数值，#139 保持开放。本地代码已接通真实 selector；2026-10-14 Staging Backend 已预置四项 OCI 非秘密参数并重建验证，运行中仍为 `MAIL_PROVIDER=mock`、`REAL_MAIL_SEND_ENABLED=false`，健康检查返回 200。必须完成 #141 权限、备份与回滚预检并另获新窗口批准后才可切换。该应用上限不代表 OCI tenancy 可持续配额，且没有应用侧日上限。#138 结果分类已在本地实现。ADR-019 已取消独立收件地址清单；
+现已实现 #139 阶段性全局 20 次/秒应用节流。OCI Limits API 返回 `18000/分钟`、`50000/24 小时`、单封 `2008192` 字节，但 compartment 有效 quota 未返回数值，#139 保持开放。本地代码已接通真实 selector；2026-10-14 预置四项 OCI 非秘密参数并重建 Backend，当时实测为 `MAIL_PROVIDER=mock`、`REAL_MAIL_SEND_ENABLED=false`，健康检查返回 200。真实切换须完成当次身份/IAM、备份及回滚预检，并取得独立窗口批准。该应用上限不代表 OCI tenancy 可持续配额，且没有应用侧日上限。#138 结果分类已在本地实现。ADR-019 已取消独立收件地址清单；
 收件人取自按 tenant/location/person 映射生成的不可变任务快照。新增人员邮箱仅影响后续新任务，
 已有任务不会追改。真实启用前须人工核查 Staging 人员邮箱仅含经同意的受控测试地址；
 后续人员数据维护同样须遵守此边界，不得导入真实客户地址。
 
-#141–#143 的 OCI IAM、Email Domain 日志/告警及受控单封准备见 [OCI Staging 准入清单](oci-mail-staging-readiness.md)。发件域、DKIM 与 approved sender 已由 Terraform 纳管；IAM Dynamic Group 与精确 sender policy 已应用，目标 Backend 容器的 Instance Principal 身份获取通过，但 HTTPS SubmitEmail 权限效果仍待验证。#142 两类日志和 OCI 原生告警已应用，通知订阅 ACTIVE 且合成通知已确认送达；ADR-020 的 1 条指标写入 IAM 和 6 条应用告警已应用，Backend 在 mock 模式持续发布指标，无邮件合成认证失败触发 FIRING，指定邮箱已收到通知。OCI 的 `use metrics` 包含读取，因此该 IAM policy 额外限定 `request.permission='METRIC_WRITE'`；目标容器读取测试返回 404。仅在 `APP_ENV=staging` 且 `OCI_MAIL_APP_ALERTS_ENABLED=true` 时启用指标采集，容器还需 `OCI_MONITORING_REGION` 和 `OCI_MONITORING_COMPARTMENT_ID`；Staging Compose overlay 固定了经批准的 region/compartment 并默认启用采集，可在 `.env` 中设 `OCI_MAIL_APP_ALERTS_ENABLED=false` 紧急关闭。该开关不启用真实发送。#145 的 10 分钟窗口已在预检阶段停止，Staging 当前为 mock；[ADR-021](decisions/ADR-021-oci-https-submit-authorization-verification.md) 已被驳回，不作为权限验证或切换门禁。不得将清单视为可直接执行的真实发信部署命令。旧 SMTP 占位不参与现行 Compose 或 OCI HTTPS 路径。
+#141–#143 的 OCI IAM、Email Domain 日志/告警及受控单封准备见 [OCI Staging 准入清单](oci-mail-staging-readiness.md)。2026-10-11 至 10-14 的记录覆盖发件域、DKIM、approved sender、单实例 IAM、容器身份及 #142 日志和告警。10 月 11 日在 mock 下观察到应用指标和合成告警送达。10 月 14 日将指标 IAM 限为 `request.permission='METRIC_WRITE'`，当时从目标容器读取指标返回 404。当前 IAM、指标采集、心跳及通知链路待按当次环境核验。
+
+指标采集按仓库配置仅在 `APP_ENV=staging` 且 `OCI_MAIL_APP_ALERTS_ENABLED=true` 时启用，还需 `OCI_MONITORING_REGION` 和 `OCI_MONITORING_COMPARTMENT_ID`。Staging Compose overlay 默认启用采集，可在 `.env` 中设 `OCI_MAIL_APP_ALERTS_ENABLED=false` 关闭。真实发送使用独立开关。
+
+#145 在 2026-10-14 的预检窗口停止，2026-10-16 在独立批准窗口完成受控单封并在当次回滚 `mock/false`。#141 的非目标身份和非目标 sender 拒绝效果仍待验证。执行前按 [Staging 执行卡](oci-mail-staging-operator-runbook.md) 核对目标环境生效的 provider 和开关，并按 ADR-019、ADR-020 取得当次批准。
 
 平台三个 Secret 必须彼此独立且不同于 tenant JWT/refresh Secret。缺失时平台认证与开通 API
 fail closed，但 tenant 工作台继续运行。`PLATFORM_SYNTHETIC_*` 仅用于显式 opt-in 的
@@ -169,8 +173,7 @@ Local/CI/Staging 合成验证，Production 会拒绝执行。
 
 - 使用独立数据库与邮件沙箱配置
 - cloud-init 只负责安装 Docker/Compose、配置主机用户/目录和基础防火墙，不部署应用
-- 当前由人工批准后，操作者或 Agent 通过 SSH 执行 Compose 部署命令；部署后执行 smoke test
-- 已接受的目标方案是把命令链收敛为幂等部署脚本，触发仍保留人工审批；详见 ADR-005
+- 人工批准主机、合成数据库、完整 SHA 与维护窗口后，操作者或 Agent 通过 SSH 在已准备的 checkout 运行 [Staging 部署脚本](../deploy/staging/deploy.py)。先用 `release.py prepare` 准备候选的镜像对并单独记录清单摘要。脚本在完成数据库、邮件模式预检后，从归档按 ID 启动并复核运行版本。参数、分步接管与旧格式回滚见 [Staging 手册第 3 章](staging-manual.md)。
 - 验证订阅、权限、扫码链路
 - Staging 已采用与 Local 相同的容器组基线部署到 OCI 服务器，并通过 override 增加 Caddy HTTPS reverse proxy。
 - Staging 域名和证书由 ADR-012 / Issue #107 落地；备份策略、集中监控与正式 secrets store 仍由独立 Issue 跟进，当前 secrets 位于 VM 的仓库外 `.env`。
@@ -194,41 +197,32 @@ APP_PORT=127.0.0.1:3001
 FRONTEND_PORT=127.0.0.1:3000
 POSTGRES_PORT=127.0.0.1:5432
 API_BASE_URL=https://app.poolducktest.com
-NEXT_PUBLIC_API_BASE_URL=https://app.poolducktest.com
+NEXT_PUBLIC_API_BASE_URL=/
 CORS_ORIGIN=https://app.poolducktest.com
 MAIL_PROVIDER=mock
 MAIL_MOCK_SEND_RESULT=success
+REAL_MAIL_SEND_ENABLED=false
 STAGING_TENANT_DELETE_ENABLED=true
 TENANT_CONTEXT_ENFORCED=true
 ```
 
-`POSTGRES_PASSWORD`, `DATABASE_URL`, `JWT_SECRET`, `REFRESH_TOKEN_SECRET`, and
-`AUTH_IDENTITY_HASH_SECRET` must be generated on the Staging host or another approved secret store. Do not
-commit or paste those values into docs, issues, or PR descriptions.
+Set `POSTGRES_DB` and `POSTGRES_USER` explicitly. Provision the matching DB password and URL,
+tenant and platform access/refresh secrets, identity hash secret and provisioning secret through
+the approved Staging secret source. The complete required inputs are in section 3.3 of the manual.
 
-Current approved deployment and recovery commands (to be wrapped by the future deployment script):
-
-```bash
-cd /opt/poolduck-mail/app
-git fetch origin
-git checkout main
-git pull --ff-only origin main
-docker compose -f docker-compose.yml -f docker-compose.staging.yml up -d --build
-docker compose -f docker-compose.yml -f docker-compose.staging.yml exec -T backend npm run staging:seed
-docker compose -f docker-compose.yml -f docker-compose.staging.yml exec -T -e API_BASE_URL=http://reverse-proxy backend npm run smoke:api
-```
+For the current manual release, follow [Staging steps 3.2–3.8](staging-manual.md#32-准备应用目录). Select the CI-tested commit, build the application pair once on the target architecture, and retain its release manifest and image archive. Restore or roll back by verifying that manifest and loading the same two images.
 
 Before `up`, back up the Staging database and validate both the Compose model and Caddyfile. After `up`, verify the HTTPS certificate, HTTP redirect, security headers, `/healthz`, `/health`, API smoke, browser login, and that public ports `3000`, `3001`, and `5432` remain unreachable. Do not run `docker compose down -v`: the Caddy data volume contains the certificate private key and ACME state.
 
 `npm run staging:seed` writes only synthetic `.example.local` data and is idempotent. It prepares fixed active, suspended, and expired tenants for Staging verification:
 
-| Subscription | Tenant code | Operator | Password | Location ID | Scan code |
-|---|---|---|---|---|---|
-| active | `5A6E000001` | `staging-active-operator` | `PoolduckStaging123!` | `5A6E0001` | `01K0ABC20001` |
-| suspended | `5A6E000002` | `staging-suspended-operator` | `PoolduckStaging123!` | `5A6E0002` | `01K0ABC20002` |
-| expired | `5A6E000003` | `staging-expired-operator` | `PoolduckStaging123!` | `5A6E0003` | `01K0ABC20003` |
+| Subscription | Tenant code | Operator | Location ID | Scan code |
+|---|---|---|---|---|
+| active | `5A6E000001` | `staging-active-operator` | `5A6E0001` | `01K0ABC20001` |
+| suspended | `5A6E000002` | `staging-suspended-operator` | `5A6E0002` | `01K0ABC20002` |
+| expired | `5A6E000003` | `staging-expired-operator` | `5A6E0003` | `01K0ABC20003` |
 
-The Staging seed must not be run against Production or any database containing real customer data.
+Use the private, per-account credential file described in [the Staging manual](staging-manual.md). Repeated seeds preserve existing authentication state. The Staging seed must not be run against Production or any database containing real customer data.
 
 Issue #91 tenant-code cutover and rollback:
 
@@ -240,7 +234,7 @@ Issue #91 tenant-code cutover and rollback:
    `backend/prisma/rollback/20260728010000_add_tenant_codes.sql`。不得先删除仍被当前应用依赖的列。
 5. 恢复完成后将兼容开关重置为 `false`；不得长期保留双读。
 
-For sandbox/mock failure-path verification, temporarily set `MAIL_MOCK_SEND_RESULT=failure`, recreate Backend, run the smoke test with `API_SMOKE_EXPECT_SEND_STATUS=failed`, then restore `MAIL_MOCK_SEND_RESULT=success`.
+For deployment failure and takeover verification, the local rehearsal interrupts the seed in its own synthetic database and repeats the deployment after removing the interruption.
 
 Issue #58 deployment result for 2026-07-07 is recorded in `docs/testing/staging-smoke-2026-07-07.md`.
 
@@ -294,6 +288,8 @@ terraform -chdir=infrastructure\oci-staging apply tfplan
 terraform -chdir=infrastructure\oci-staging output compute_public_ip
 ```
 
+For a healthy Staging stack, [locate the running checkout, Compose project and release pair](staging-manual.md#定位现行发布). If services have stopped or disappeared, use the [read-only rollback checks](staging-manual.md#回退前只读核对). The `/opt/poolduck-mail/app` clone and configuration-copy examples below are for a newly provisioned VM with no running stack.
+
 After the new host is reachable:
 
 ```bash
@@ -302,21 +298,9 @@ docker --version
 docker compose version
 cd /opt/poolduck-mail/app
 if [ ! -d .git ]; then git clone https://github.com/omajilmanbo/poolduck-mail.git .; fi
-git fetch origin
-git checkout main
-git pull --ff-only origin main
-docker compose -f docker-compose.yml -f docker-compose.staging.yml up -d --build
-docker compose -f docker-compose.yml -f docker-compose.staging.yml exec -T backend npm run staging:seed
-docker compose -f docker-compose.yml -f docker-compose.staging.yml exec -T \
-  -e API_BASE_URL=http://reverse-proxy \
-  -e API_SMOKE_TENANT_CODE=5A6E000001 \
-  -e API_SMOKE_IDENTIFIER=staging-active-operator \
-  -e API_SMOKE_PASSWORD=PoolduckStaging123! \
-  -e API_SMOKE_LOCATION_ID=5A6E0001 \
-  -e 'API_SMOKE_SCAN_CODE=E01K0ABC20001' \
-  -e 'API_SMOKE_UNMAPPED_SCAN_CODE=E01K0ABC29999' \
-  backend npm run smoke:api
 ```
+
+Restore the approved Staging environment and database backup. Retrieve the last verified release archive and its independently recorded manifest digest, then follow sections 3.2–3.6 of the [Staging manual](staging-manual.md) starting with checkout and `verify`.
 
 On OCI Ubuntu 22.04 arm64, cloud-init installs `docker.io` and `docker-compose-v2`. If an older host has Docker but `docker compose version` returns `unknown command`, repair it with:
 
@@ -356,10 +340,11 @@ AUTH_LOGIN_MAX_PER_TENANT=100
 AUTH_LOGIN_MAX_PER_IDENTIFIER=10
 AUTH_LOGIN_MAX_PER_COMPOSITE=8
 API_BASE_URL=https://app.poolducktest.com
-NEXT_PUBLIC_API_BASE_URL=https://app.poolducktest.com
+NEXT_PUBLIC_API_BASE_URL=/
 CORS_ORIGIN=https://app.poolducktest.com
 MAIL_PROVIDER=mock
 MAIL_MOCK_SEND_RESULT=success
+REAL_MAIL_SEND_ENABLED=false
 LOG_LEVEL=info
 TENANT_CONTEXT_ENFORCED=true
 ```
@@ -367,6 +352,8 @@ TENANT_CONTEXT_ENFORCED=true
 If `docker compose` still reports Docker socket permission errors immediately after cloud-init, either open a new SSH session so the `ubuntu` group membership is refreshed, or use `sudo docker compose ...` for that deployment session.
 
 ## 8. Staging deployment design (Issue #37, historical baseline)
+
+For the active HTTPS configuration and release procedure, use sections 3.2–3.8 of the [Staging manual](staging-manual.md).
 
 This section preserves the design baseline accepted in Issue #37. The current executable deployment entry is section 5 and `docs/staging-manual.md`; where commands or URLs differ, use those current sources. This historical section does not authorize cloud resource changes, GitHub secrets, DNS records, or production automation.
 
@@ -487,6 +474,8 @@ Agents must stop and report blockers instead of guessing when any of the followi
 ## 9. Database migration operations (Issue #21)
 
 Backend database migrations are managed with Prisma.
+
+After a migration, restore to the current schema, or synthetic seed, run the manual integrity check on the offline database before accepting the result. See the [operations guide for the command, exit codes and failure procedure](operation.md#offline-integrity).
 
 Local development flow:
 

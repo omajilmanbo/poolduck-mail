@@ -18,6 +18,7 @@ ADR-006/ADR-013 已 Accepted；运行时已由 #110–#112 在本地实现。pla
   创建平台账号，不得提交默认凭据
 - 人工创建 tenant 时显式填写 name、首个 tenant_manager 邮箱、trial/active 时间区间和
   正整数 location_limit；tenant_code 和一次性临时密码由服务端生成
+- 开通遇到 500 或网络中断时，保留该次请求标识，请运维核对结果。控制台再次提交表单会生成新幂等键，请先确认原请求的结果。[开通失败排查](operation.md#31-平台租户开通失败)
 - 临时密码只显示一次；可在该区域一键下载包含初始 tenant name、`tenant_code`、
   首个 tenant_manager 邮箱和临时密码的 UTF-8 CSV。CSV 包含明文凭据，必须安全保存、
   通过批准的安全渠道交付，并在交付后删除；首次登录仍强制改密
@@ -30,7 +31,8 @@ ADR-006/ADR-013 已 Accepted；运行时已由 #110–#112 在本地实现。pla
 - platform_admin 只能查看 tenant/subscription/额度/脱敏 manager 摘要，不读取人员、扫码、
   邮件正文、收件邮箱、租户审计或 impersonate 租户用户
 - 平台控制台的“平台审计”入口可按时间、管理员内部 ID、action、result 和目标租户内部 ID 查询平台操作，每页 25 条，支持前后翻页。详情只显示安全元数据；已清理的 Staging 租户不显示原客户资料。页面不能查询租户业务审计，也不能导出或修改记录。平台 Session 过期后需重新登录
-- 平台控制台只读显示当前后端邮件提交模式：“模拟发信（mock）”“真实发信（OCI）”或请求失败时的“状态未知”；这不是单封邮件的最终投递状态。租户管理员和 operator 界面不显示此项，也不能通过租户接口读取
+- 平台控制台只读显示当前后端邮件提交模式：“模拟发信（mock）”“真实发信（OCI）”或请求失败时的“状态未知”。单封邮件的最终投递状态需另行核对。租户管理员和 operator 界面不显示此项，也不能通过租户接口读取。
+- `APP_ENV=local` 时，控制台的服务端环境显示“环境未知”，并提示当前环境未开放租户删除。
 - platform_admin 不受 tenant subscription 到期/暂停影响，但其账号和 Session 仍可过期、禁用和
   全量撤销。MVP 延后 TOTP，使用单 active 账号、高熵密码、限流、有限 Session、独立 audience、
   审计和异常告警作为补偿控制；TOTP 见 #114
@@ -41,6 +43,21 @@ ADR-006/ADR-013 已 Accepted；运行时已由 #110–#112 在本地实现。pla
 - `npm.cmd run platform:admin -- rotate`：轮换密码、增加 identity version、撤销全部 Session
 - `npm.cmd run platform:admin -- disable`：禁用并撤销全部 Session
 - `npm.cmd run platform:admin -- recover`：仅在没有其他 active 账号时恢复并轮换密码
+
+成功提交后，CLI 会在结果行末尾输出 `request_id=<UUID>`。在运维执行记录中保存该标识和操作时间。标识由 CLI 为每次执行随机生成，与邮箱、密码和命令输入无关。拒绝或事务失败时，命令返回非零退出码，没有成功结果行或成功审计。
+
+核对合成执行记录时，从成功结果行复制 UUID。具有既有数据库只读权限的运维人员可在对应数据库的 `psql` 会话中按完整值查找：
+
+```sql
+\set cli_request_id '<从成功结果行复制的 UUID>'
+SELECT id, action, result, created_at
+FROM platform_audit_logs
+WHERE request_id = :'cli_request_id'
+  AND resource_type = 'platform_admin'
+  AND result = 'success';
+```
+
+预期返回一行，`action` 与执行的 `platform.admin.bootstrap`、`platform.admin.rotate`、`platform.admin.disable` 或 `platform.admin.recover` 对应。旧审计的 `request_id` 可能为空，可按动作、执行时间和平台管理员内部 ID 核对。
 
 Local/CI/Staging 合成账号另用显式 opt-in 的 `platform:seed`；Production 会拒绝该 seed。平台
 控制台地址为 `/platform/login`，账号恢复不提供 UI。
@@ -69,15 +86,25 @@ Local/CI/Staging 合成账号另用显式 opt-in 的 `platform:seed`；Productio
 - location 额度统计 active、inactive 和 pending deletion，ADR-011 终结清理为 purged 后释放
 - 达到额度时禁止创建新地点；提高额度立即允许后续创建；降低额度不得低于当前计数，也不会隐式
   停用、删除或冻结既有地点
+- 调额返回 409 时，按目标租户内部 ID、时间、操作 `platform.location_limit.update` 和结果 `denied`
+  筛选平台审计，查看固定原因 `PLATFORM_VERSION_CONFLICT` 或 `LOCATION_LIMIT_BELOW_CURRENT_USAGE`。
+  版本冲突时刷新后核对版本，低于用量时先核对尚未终结清理的地点数。逐请求对账与缺失审计的处理见
+  [运维与故障排查手册](operation.md#9-平台地点调额拒绝)。
 - 人工额度不包含价格、付款、账单、proration 或自动扩容；商业化仍由 #102 Future 决策
 
 ## 5. 审计与合规
 
-- `tenant_manager` 可在审计页面按时间、动作查询当前租户日志并导出 CSV；单次导出时间范围不超过 31 天
+- 租户管理员可从工作台进入“操作记录”，页面会自动加载本租户最近七天的记录。起止时间和列表时间使用浏览器时区。可按“开始时间”“结束时间”“操作类型”和“结果”查询，操作类型和结果以中文显示。例如选择“登录”或“发送邮件”后，可再按结果缩小范围。
+- 展开“更多筛选”，可按“我（管理员）”或本租户的操作员用户名精确筛选。已停用的账号会标注“已停用”。若账号列表暂时不可用，仍可查看全部记录或按自己筛选。历史记录里的未知操作、无法识别的账号和未记录操作者仍可在“全部”选项下查看。
+- 点击“查询”会从第一页显示新结果。每页最多 25 条，使用“上一页”或“下一页”继续查看已提交条件的结果。
+- 审计页面支持导出 CSV；单次导出时间范围不超过 31 天
 - 扫描与邮件历史也可按当前地点导出 CSV；邮箱仅以 `a***z@example.com` 形式部分脱敏
+- 核对扫码 CSV 时，`action` 显示原始动作，末列 `effective_action` 显示当前有效动作。已取消行的末列为空，有效的旧记录动作无法确认时显示 `unknown`。
 - 审计与导出不得包含邮件正文、密码、token 或 provider secret。ADR-024 规定 Production 租户业务审计和平台审计各按自身创建时间保留一个日历年；日常清理默认关闭，启用后才执行到期销毁。待删除租户的业务审计和关联平台操作审计在流程结束前冻结。
 
 ## 6. 地点与人员停用
+
+地点和人员均以数据库实际写入恢复结果的时间为准。请在 14 天截止前完成恢复。即使在截止前点击“恢复”，写入时已到截止时间也会收到期限已结束的提示，包括后台尚未清理对象的情况。
 
 - tenant_manager 新建地点时只填写名称；8 位地点 ID 由服务端生成，类型固定为 `location`，页面不再要求代码或 office/school 分类
 - “停用”只暂停人员业务使用；“删除”进入 14 天恢复期。恢复入口紧邻删除状态并显示剩余天数，

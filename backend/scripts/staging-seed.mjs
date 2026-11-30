@@ -1,53 +1,32 @@
 import { PrismaClient } from "@prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
 import argon2 from "argon2";
+import { activeTenant } from "./staging-fixture.mjs";
+import { readStagingCredentials } from "./staging-credentials.mjs";
 import { config } from "dotenv";
+import { seedSyntheticSubscription } from "./synthetic-subscriptions.mjs";
 
 config({ path: "../.env", quiet: true });
 config({ path: ".env", quiet: true });
 config({ path: ".env.local", override: true, quiet: true });
 
-const DATABASE_URL =
-  process.env.DATABASE_URL ??
-  "postgresql://poolduck_local:poolduck_local_password@localhost:5432/poolduck_mail";
+const DATABASE_URL = process.env.DATABASE_URL;
+if (!DATABASE_URL || !["test", "staging"].includes(process.env.APP_ENV) ||
+    (process.env.APP_ENV === "staging" && (process.env.MAIL_PROVIDER !== "mock" || process.env.REAL_MAIL_SEND_ENABLED !== "false"))) {
+  throw new Error("Staging seed requires an explicit test database or mock Staging database.");
+}
+const passwords = readStagingCredentials(true);
 
 const adapter = new PrismaPg({ connectionString: DATABASE_URL });
 const prisma = new PrismaClient({ adapter });
 
-const password = "PoolduckStaging123!";
 const activeStartAt = new Date("2026-01-01T00:00:00.000Z");
-const activeEndAt = new Date("2027-01-01T00:00:00.000Z");
+const suspendedEndAt = new Date("2027-01-01T00:00:00.000Z");
 const expiredStartAt = new Date("2025-01-01T00:00:00.000Z");
 const expiredEndAt = new Date("2025-12-31T23:59:59.000Z");
 
 const tenants = [
-  {
-    id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-    tenantCode: "5A6E000001",
-    name: "Poolduck Staging Active Tenant",
-    subscriptionStatus: "active",
-    operator: {
-      id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-      username: "staging-active-operator",
-      email: "staging-active-operator@example.local",
-    },
-    tenantManager: {
-      id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-      email: "staging-active-tenant-manager@example.local",
-    },
-    location: {
-      id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
-      code: "5A6E0001",
-      name: "Staging Active Office",
-      type: "location",
-    },
-    mapping: {
-      id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
-      scanCode: "01K0ABC20001",
-      personName: "Staging Active Recipient",
-      email: "staging-active-recipient@example.local",
-    },
-  },
+  activeTenant,
   {
     id: "11111112-1112-4112-8112-111111111112",
     tenantCode: "5A6E000002",
@@ -104,45 +83,16 @@ const tenants = [
   },
 ];
 
-async function upsertUser({ id, tenantId, username = null, email, passwordHash, role }) {
-  const existingByIdentity = await prisma.user.findUnique({
-    where: username
-      ? { tenantId_username: { tenantId, username } }
-      : { tenantId_email: { tenantId, email } },
-    select: { id: true },
+async function ensureFixtureUser({ id, tenantId, username = null, email, password, role }) {
+  const user = await prisma.user.upsert({
+    where: { id },
+    update: {},
+    create: { id, tenantId, username, email, role, status: "active", passwordHash: await argon2.hash(password, { type: argon2.argon2id }) },
+    select: { tenantId: true, username: true, email: true, role: true },
   });
-  const existing =
-    existingByIdentity ??
-    (await prisma.user.findUnique({
-      where: { id },
-      select: { id: true },
-    }));
-
-  if (existing) {
-    return prisma.user.update({
-      where: { id: existing.id },
-      data: {
-        tenantId,
-        username,
-        email,
-        passwordHash,
-        role,
-        status: "active",
-      },
-    });
+  if (user.tenantId !== tenantId || user.role !== role || user.username !== username || user.email !== email) {
+    throw new Error("Existing identity does not match the expected synthetic user.");
   }
-
-  return prisma.user.create({
-    data: {
-      id,
-      tenantId,
-      username,
-      email,
-      passwordHash,
-      role,
-      status: "active",
-    },
-  });
 }
 
 async function upsertLocation({ id, tenantId, code, name, type }) {
@@ -238,11 +188,11 @@ function subscriptionDates(status) {
 
   return {
     startAt: activeStartAt,
-    endAt: activeEndAt,
+    endAt: status === "suspended" ? suspendedEndAt : undefined,
   };
 }
 
-async function seedTenant(tenant, passwordHash) {
+async function seedTenant(tenant, now) {
   const countedLocations = await prisma.location.count({
     where: { tenantId: tenant.id, status: { not: "purged" } },
   });
@@ -264,32 +214,24 @@ async function seedTenant(tenant, passwordHash) {
     },
   });
 
-  await prisma.subscription.upsert({
-    where: { tenantId: tenant.id },
-    update: {
-      plan: "mvp-staging",
-      status: tenant.subscriptionStatus,
-      ...subscriptionDates(tenant.subscriptionStatus),
-    },
-    create: {
-      tenantId: tenant.id,
-      plan: "mvp-staging",
-      status: tenant.subscriptionStatus,
-      ...subscriptionDates(tenant.subscriptionStatus),
-    },
-  });
+  await seedSyntheticSubscription(prisma, {
+    tenantId: tenant.id,
+    plan: "mvp-staging",
+    status: tenant.subscriptionStatus,
+    ...subscriptionDates(tenant.subscriptionStatus),
+  }, now);
 
-  await upsertUser({
+  await ensureFixtureUser({
     ...tenant.tenantManager,
     tenantId: tenant.id,
-    passwordHash,
+    password: passwords[tenant.subscriptionStatus + ".tenant_manager"],
     role: "tenant_manager",
   });
 
-  await upsertUser({
+  await ensureFixtureUser({
     ...tenant.operator,
     tenantId: tenant.id,
-    passwordHash,
+    password: passwords[tenant.subscriptionStatus + ".operator"],
     role: "operator",
   });
 
@@ -322,38 +264,19 @@ async function seedTenant(tenant, passwordHash) {
 }
 
 async function main() {
-  const passwordHash = await argon2.hash(password);
-
+  const now = Date.now();
   for (const tenant of tenants) {
-    await seedTenant(tenant, passwordHash);
+    await seedTenant(tenant, now);
   }
 
-  console.log("Staging seed data is ready.");
-  console.log(
-    JSON.stringify(
-      {
-        password,
-        tenants: tenants.map((tenant) => ({
-          tenant_code: tenant.tenantCode,
-          subscription_status: tenant.subscriptionStatus,
-          operator_username: tenant.operator.username,
-          operator_email: tenant.operator.email,
-          tenant_manager_email: tenant.tenantManager.email,
-          location_id: tenant.location.id,
-          scan_code: tenant.mapping.scanCode,
-        })),
-      },
-      null,
-      2,
-    ),
-  );
+  console.log("Staging synthetic seed completed (3 tenants).");
 }
 
 main()
   .finally(async () => {
     await prisma.$disconnect();
   })
-  .catch((error) => {
-    console.error(error);
+  .catch(() => {
+    console.error("Staging fixture seed failed; check the private input and expected identities.");
     process.exitCode = 1;
   });
