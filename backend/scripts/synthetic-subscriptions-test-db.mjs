@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 
-export function syntheticSeedDatabaseUrls(source) {
+export function localPostgresUrl(source) {
   assert(URL.canParse(source), 'DATABASE_URL must be a valid PostgreSQL URL');
   const input = new URL(source);
   assert(['postgres:', 'postgresql:'].includes(input.protocol), 'PostgreSQL URL required');
@@ -11,12 +11,17 @@ export function syntheticSeedDatabaseUrls(source) {
   assert(parameters.size === 0 || (parameters.size === 1 && parameters.get('schema') === 'public'),
     'DATABASE_URL accepts only the optional schema=public parameter');
 
-  // Rebuild both targets without importing options or the source database name.
-  const adminUrl = new URL('postgresql://127.0.0.1:5432/postgres');
-  adminUrl.port = input.port || '5432';
-  adminUrl.username = input.username;
-  adminUrl.password = input.password;
+  const local = new URL('postgresql://127.0.0.1:5432');
+  local.port = input.port || '5432';
+  local.username = input.username;
+  local.password = input.password;
+  local.pathname = input.pathname;
+  return local;
+}
 
+export function syntheticSeedDatabaseUrls(source) {
+  const adminUrl = localPostgresUrl(source);
+  adminUrl.pathname = '/postgres';
   const databaseName = `poolduck_seed_test_${randomUUID().replaceAll('-', '')}`;
   const databaseUrl = new URL(adminUrl);
   databaseUrl.pathname = `/${databaseName}`;

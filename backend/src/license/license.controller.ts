@@ -5,6 +5,7 @@ import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { AuthenticatedUserResponse } from '../auth/auth.types';
 import { LicenseService } from './license.service';
+import { isBulkMailMockEnabled } from '../bulk-mail/bulk-mail-mode';
 
 @Controller('api/license')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -14,6 +15,7 @@ export class LicenseController {
 
   @Get('check')
   async check(@CurrentUser() user: AuthenticatedUserResponse) {
-    return this.licenseService.checkTenantLicense(user.tenant_id);
+    const license = await this.licenseService.checkTenantLicense(user.tenant_id);
+    return { ...license, bulk_mail_available: isBulkMailMockEnabled() };
   }
 }

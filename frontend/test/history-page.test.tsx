@@ -20,6 +20,25 @@ describe('history workspace', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each(['operator', 'tenant_manager'] as const)('opens bulk mail independently of the scan location for %s', async (role) => {
+    vi.stubGlobal('fetch', createWorkspaceFetch({ items: [], next_cursor: null }, {
+      role, getLicense: () => jsonResponse({ status: 'trial', can_send: true, bulk_mail_available: true }),
+    }));
+    render(<HomePage />);
+    const entry = await screen.findByRole('link', { name: '群发邮件' });
+    expect(entry.getAttribute('href')).toBe('/bulk-mail');
+    expect(entry.previousElementSibling?.getAttribute('href')).toBe('/people');
+  });
+
+  it.each([false, undefined])('hides the bulk entry when availability is %s', async (available) => {
+    vi.stubGlobal('fetch', createWorkspaceFetch({ items: [], next_cursor: null }, {
+      getLicense: () => jsonResponse({ status: 'active', can_send: true, bulk_mail_available: available }),
+    }));
+    render(<HomePage />);
+    await waitFor(() => expect(screen.getByTestId('license-status').textContent).toBe('active'));
+    expect(screen.queryByRole('link', { name: '群发邮件' })).toBeNull();
+  });
+
   it.each([
     ['expired', 'operator', '订阅已过期', '租户管理员'],
     ['expired', 'tenant_manager', '订阅已过期', '平台运营'],

@@ -27,6 +27,7 @@ export type LicenseCheck = {
   expired_at: string;
   grace_period: null | string;
   can_send: boolean;
+  bulk_mail_available?: boolean;
 };
 
 export type LocationItem = {
@@ -72,6 +73,18 @@ export type AuditLogItem = {
   created_at: string;
 };
 export type AuditLogResponse = { items: AuditLogItem[]; next_cursor: string | null };
+
+export type BulkPerson = { id: string; name: string };
+export type BulkLocation<P = BulkPerson> = { id: string; name: string; people: P[] };
+export type BulkRecordPerson = BulkPerson & { email_masked: string; shared: boolean };
+export type BulkMailContent = { subject: string; body: string };
+export type BulkMailPreview = BulkMailContent & {
+  preview_id: string;
+  locations: { id: string; name: string; count: number }[];
+  person_count: number;
+  address_count: number;
+};
+export type BulkRecords = { records: { id: string; created_at: string }[]; next_cursor: string | null };
 
 type SameActionWarning = {
   previous_scan_event_id: string;
@@ -282,6 +295,7 @@ export type UpdateOperatorInput = {
 };
 
 type RequestOptions = {
+  cache?: RequestCache;
   token?: string;
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
@@ -390,6 +404,7 @@ export function createApiClient(config: ApiClientConfig = {}) {
         headers,
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
         credentials: 'include',
+        cache: options.cache,
       });
     } catch {
       throw new ApiNetworkError(baseUrl);
@@ -456,7 +471,7 @@ export function createApiClient(config: ApiClientConfig = {}) {
         method: 'POST',
         body,
       }),
-    getLicense: (token: string) => request<LicenseCheck>('/api/license/check', { token }),
+    getLicense: (token: string) => request<LicenseCheck>('/api/license/check', { token, cache: 'no-store' }),
     getLocations: (token: string, includeDeleted = false) =>
       request<LocationItem[]>(
         `/api/locations${includeDeleted ? '?include_deleted=true' : ''}`,
@@ -515,7 +530,20 @@ export function createApiClient(config: ApiClientConfig = {}) {
       ),
     refresh: () => request<LoginResponse>('/api/auth/refresh', { method: 'POST', retry: false }),
     logout: () => request<{ status: string }>('/api/auth/logout', { method: 'POST', retry: false }),
-    getMe: () => request<MeResponse>('/api/auth/me'),
+    getMe: () => request<MeResponse>('/api/auth/me', { cache: 'no-store' }),
+    getBulkRecipients: () => request<{ locations: BulkLocation[] }>('/api/bulk-mail/recipients', { cache: 'no-store' }),
+    previewBulkMail: (body: BulkMailContent & { person_ids: string[] }) =>
+      request<BulkMailPreview>('/api/bulk-mail/preview', { method: 'POST', body }),
+    confirmBulkMail: (previewId: string) =>
+      request<{ id: string }>('/api/bulk-mail/confirm', { method: 'POST', body: { preview_id: previewId } }),
+    stopBulkMail: (id: string) =>
+      request<{ id: string }>(`/api/bulk-mail/records/${encodeURIComponent(id)}/stop`, { method: 'POST' }),
+    getBulkRecords: (cursor?: string) =>
+      request<BulkRecords>(`/api/bulk-mail/records${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`, { cache: 'no-store' }),
+    getBulkRecordRecipients: (id: string) =>
+      request<{ locations: BulkLocation<BulkRecordPerson>[] }>(`/api/bulk-mail/records/${encodeURIComponent(id)}/recipients`, { cache: 'no-store' }),
+    getBulkRecordContent: (id: string) =>
+      request<BulkMailContent>(`/api/bulk-mail/records/${encodeURIComponent(id)}/content`, { cache: 'no-store' }),
     changeInitialPassword: (newPassword: string) =>
       request<{ status: string; reauthentication_required: boolean }>(
         '/api/auth/change-initial-password',

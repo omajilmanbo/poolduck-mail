@@ -33,6 +33,8 @@ model Tenant {
   operatorLocationAssignments   OperatorLocationAssignment[]
   platformAuditLogs             PlatformAuditLog[]
   platformIdempotencies         PlatformTenantIdempotency[]
+  bulkMailOptOuts               BulkMailOptOut[]
+  bulkMailEligibilityFence      BulkMailEligibilityFence?
 
   @@index([purgeAfter, status])
   @@map("tenants")
@@ -56,6 +58,8 @@ model User {
   auditLogs                   AuditLog[]
   sessions                    Session[]
   operatorLocationAssignments OperatorLocationAssignment[]
+
+  bulkMailBatches BulkMailBatch[]
 
   @@unique([tenantId, username])
   @@unique([tenantId, email])
@@ -170,6 +174,9 @@ model PersonMapping {
   scanEvents        ScanEvent[]
   mailJobs          MailJob[]
 
+  bulkMailConsents BulkMailConsent[]
+
+  @@unique([tenantId, id])
   @@unique([tenantId, locationId, scanCode])
   @@index([tenantId, locationId, status, updatedAt])
   @@index([purgeAfter, status])
@@ -409,4 +416,119 @@ model PlatformTenantIdempotency {
 
   @@index([expiresAt])
   @@map("platform_tenant_idempotency")
+}
+
+model BulkMailConsent {
+  tenantId   String        @map("tenant_id") @db.Uuid
+  personId   String        @map("person_id") @db.Uuid
+  locationId String        @map("location_id") @db.Uuid
+  email      String        @db.VarChar(255)
+  createdAt  DateTime      @default(now()) @map("created_at")
+  person     PersonMapping @relation(fields: [tenantId, personId], references: [tenantId, id], onDelete: Cascade)
+
+  @@id([tenantId, personId])
+  @@map("bulk_mail_consents")
+}
+
+model BulkMailOptOut {
+  tenantId  String   @map("tenant_id") @db.Uuid
+  email     String   @db.VarChar(255)
+  createdAt DateTime @default(now()) @map("created_at")
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@id([tenantId, email])
+  @@map("bulk_mail_opt_outs")
+}
+
+model BulkMailBatch {
+  id         String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId   String              @map("tenant_id") @db.Uuid
+  actorId    String              @map("actor_id") @db.Uuid
+  subject    String              @db.VarChar(255)
+  body       String
+  createdAt  DateTime            @default(dbgenerated("(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')")) @map("created_at")
+  stoppedAt  DateTime?           @map("stopped_at")
+  eligibilityLossReason String?  @map("eligibility_loss_reason") @db.VarChar(32)
+  actor      User                @relation(fields: [tenantId, actorId], references: [tenantId, id], onDelete: Restrict)
+  recipients BulkMailRecipient[]
+  groups     BulkMailGroup[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, createdAt, id])
+  @@map("bulk_mail_batches")
+}
+
+model BulkMailEligibilityFence {
+  tenantId String @id @map("tenant_id") @db.Uuid
+  version  BigInt
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("bulk_mail_eligibility_fences")
+}
+
+model BulkMailGroup {
+  id          String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String              @map("tenant_id") @db.Uuid
+  batchId     String              @map("batch_id") @db.Uuid
+  position    Int
+  status      String              @default("queued") @db.VarChar(32)
+  retryCount  Int                 @default(0) @map("retry_count")
+  scheduledAt DateTime?           @map("scheduled_at")
+  claimedAt   DateTime?           @map("claimed_at")
+  batch       BulkMailBatch       @relation(fields: [tenantId, batchId], references: [tenantId, id], onDelete: Cascade)
+  recipients  BulkMailRecipient[]
+  attempts    BulkMailAttempt[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, batchId, id])
+  @@unique([batchId, position])
+  @@index([status, scheduledAt])
+  @@map("bulk_mail_groups")
+}
+
+model BulkMailRecipient {
+  id           String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String        @map("tenant_id") @db.Uuid
+  batchId      String        @map("batch_id") @db.Uuid
+  groupId      String        @map("group_id") @db.Uuid
+  locationId   String        @map("location_id") @db.Uuid
+  locationName String        @map("location_name") @db.VarChar(255)
+  personId     String        @map("person_id") @db.Uuid
+  personName   String        @map("person_name") @db.VarChar(255)
+  email        String        @db.VarChar(255)
+  batch        BulkMailBatch @relation(fields: [tenantId, batchId], references: [tenantId, id], onDelete: Cascade)
+  group        BulkMailGroup @relation(fields: [tenantId, batchId, groupId], references: [tenantId, batchId, id], onDelete: Cascade)
+
+  @@unique([batchId, personId])
+  @@index([tenantId, groupId])
+  @@map("bulk_mail_recipients")
+}
+
+model BulkMailAttempt {
+  id                   String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId             String        @map("tenant_id") @db.Uuid
+  groupId              String        @map("group_id") @db.Uuid
+  status               String        @db.VarChar(32)
+  createdAt            DateTime      @default(now()) @map("created_at")
+  completedAt          DateTime?     @map("completed_at")
+  providerCallClosedAt DateTime?     @map("provider_call_closed_at")
+  quotaReservedAt      DateTime?     @map("quota_reserved_at")
+  targetCount          Int           @map("target_count")
+  acceptedCount        Int           @default(0) @map("accepted_count")
+  suppressedCount      Int           @default(0) @map("suppressed_count")
+  results              Json?
+  group                BulkMailGroup @relation(fields: [tenantId, groupId], references: [tenantId, id], onDelete: Cascade)
+
+  @@index([tenantId, groupId])
+  @@index([quotaReservedAt])
+  @@map("bulk_mail_attempts")
+}
+
+model MockMailQuota {
+  id                 Int @id
+  requestsPerMinute  Int @map("requests_per_minute")
+  addressesPerMinute Int @map("addresses_per_minute")
+  addressesPerDay    Int @map("addresses_per_day")
+
+  @@map("mock_mail_quotas")
 }

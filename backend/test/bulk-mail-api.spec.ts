@@ -1,0 +1,310 @@
+import { ForbiddenException, ValidationPipe } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import { Prisma } from '@prisma/client';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import { randomUUID } from 'node:crypto';
+import { inflateRawSync } from 'node:zlib';
+import request from 'supertest';
+import { AuditModule } from '../src/audit/audit.module';
+import { AuthModule } from '../src/auth/auth.module';
+import { BulkMailController } from '../src/bulk-mail/bulk-mail.controller';
+import { BulkMailService } from '../src/bulk-mail/bulk-mail.service';
+import { BulkMailConfirmDto, BulkMailPreviewDto } from '../src/bulk-mail/dto';
+import { LocationAccessService } from '../src/location-access/location-access.service';
+import { LocationAccessModule } from '../src/location-access/location-access.module';
+import { PrismaModule } from '../src/prisma.module';
+import { PrismaService } from '../src/prisma.service';
+
+const user = {
+  tenant_id: randomUUID(), user_id: randomUUID(), role: 'operator', username: 'test', email: null,
+};
+const sites = [{ id: randomUUID(), name: 'East' }, { id: randomUUID(), name: 'West' }];
+const people = [0, 0, 1].map((site, index) => ({
+  id: randomUUID(), personName: 'Person ' + index, locationId: sites[site].id,
+  location: sites[site], email: (index === 0 ? 'other' : 'shared') + '@example.test',
+}));
+const draft = { subject: 'Friday hours', body: 'First line\nSecond line', person_ids: people.map(p => p.id) };
+
+function setup() {
+  const db = {
+    $transaction: jest.fn(), $queryRaw: jest.fn().mockResolvedValue([]),
+    user: { findFirst: jest.fn().mockResolvedValue({ id: user.user_id }) },
+    subscription: { findFirst: jest.fn().mockResolvedValue({ tenantId: user.tenant_id }) },
+    personMapping: { findMany: jest.fn().mockResolvedValue(people) },
+    location: { findMany: jest.fn().mockResolvedValue([]) },
+    bulkMailConsent: { findMany: jest.fn().mockResolvedValue(people.map(p => ({
+      personId: p.id, email: p.email, locationId: p.locationId,
+    }))) },
+    bulkMailOptOut: { findFirst: jest.fn().mockResolvedValue(null) },
+    bulkMailBatch: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]),
+      create: jest.fn(), updateMany: jest.fn() },
+    bulkMailRecipient: { createMany: jest.fn() },
+    bulkMailGroup: { createMany: jest.fn(), updateMany: jest.fn() },
+    auditLog: { create: jest.fn() },
+  };
+  db.$transaction.mockImplementation(fn => fn(db));
+  const prisma = db as unknown as PrismaService;
+  return { db, service: new BulkMailService(prisma, new LocationAccessService(prisma, {} as never)) };
+}
+
+describe('bulk mail preview, confirmation and records', () => {
+  const env = process.env;
+  beforeEach(() => {
+    process.env = { ...env, APP_ENV: 'test', MAIL_PROVIDER: 'mock', REAL_MAIL_SEND_ENABLED: 'false' };
+  });
+  afterEach(() => { process.env = env; });
+
+  it('applies tenant JWT, role and input allowlists to the HTTP endpoints', async () => {
+    const { db } = setup();
+    const fixture = await Test.createTestingModule({
+      imports: [AuthModule, AuditModule, LocationAccessModule, PrismaModule],
+      controllers: [BulkMailController], providers: [BulkMailService],
+    }).overrideProvider(PrismaService).useValue(db).compile();
+    const app = fixture.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+    await app.init();
+    try {
+      const http = request(app.getHttpServer());
+      await http.get('/api/bulk-mail/recipients').expect(401);
+      const token = fixture.get(JwtService).sign({ sub: user.user_id, user_id: user.user_id,
+        tenant_id: user.tenant_id, role: user.role });
+      const auth = 'Bearer ' + token;
+      const current = { id: user.user_id, role: user.role, tenantId: user.tenant_id, status: 'active',
+        username: 'test', tenant: { tenantCode: 'TEST123456', status: 'active' } };
+      db.user.findFirst.mockResolvedValue({ ...current, role: 'platform_admin' });
+      await http.get('/api/bulk-mail/records').set('Authorization', auth).expect(403);
+      db.user.findFirst.mockResolvedValue(current);
+      await http.get('/api/bulk-mail/recipients').set('Authorization', auth).expect(200, { locations: [] });
+      await http.post('/api/bulk-mail/preview').set('Authorization', auth)
+        .send({ ...draft, tenant_id: randomUUID() }).expect(400);
+      await http.post('/api/bulk-mail/confirm').set('Authorization', auth)
+        .send({ preview_id: 'sample', subject: 'different' }).expect(400);
+      await http.get('/api/bulk-mail/records/invalid/content').set('Authorization', auth).expect(400);
+      expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+
+  it('shows two distinct addresses for three people, writes only on final confirmation, and replays the same batch', async () => {
+    const { db, service } = setup();
+    const preview = await service.preview(user, draft);
+    expect(preview).toMatchObject({ person_count: 3, address_count: 2, subject: draft.subject, body: draft.body,
+      locations: expect.arrayContaining([{ ...sites[0], count: 2 }, { ...sites[1], count: 1 }]) });
+    expect(JSON.stringify(preview)).not.toContain('@example.test');
+    const signedFields = JSON.parse(inflateRawSync(Buffer.from(preview.preview_id.split('.')[0], 'base64url')).toString());
+    expect(JSON.stringify(signedFields)).not.toMatch(/@example.test|Person 0|East/);
+    expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
+    const result = await service.confirm(user, preview.preview_id);
+    expect(db.bulkMailGroup.createMany.mock.calls[0][0].data).toHaveLength(1);
+    expect(db.bulkMailRecipient.createMany.mock.calls[0][0].data).toHaveLength(3);
+    expect(db.subscription.findFirst.mock.calls[0][0].where).toMatchObject({
+      tenantId: user.tenant_id, status: { in: ['trial', 'active'] },
+      startAt: { lte: expect.any(Date) }, endAt: { gt: expect.any(Date) },
+    });
+    db.bulkMailBatch.findFirst.mockResolvedValue(result);
+    expect(await service.confirm(user, preview.preview_id)).toEqual(result);
+    expect(db.bulkMailBatch.create).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(db.auditLog.create.mock.calls)).not.toMatch(/@example.test|Friday hours|First line/);
+  });
+
+  it.each(['scope', 'changed address', 'consent', 'opt-out', 'subscription', 'actor'])(
+    'requires a fresh eligible selection on confirm after a change in %s', async reason => {
+      const { db, service } = setup();
+      const { preview_id } = await service.preview(user, draft);
+      if (reason === 'scope') db.personMapping.findMany.mockResolvedValue(people.slice(1));
+      if (reason === 'changed address') {
+        const updated = people.map(p => ({ ...p, email: 'new@example.test' }));
+        db.personMapping.findMany.mockResolvedValue(updated);
+        db.bulkMailConsent.findMany.mockResolvedValue(updated.map(p => ({ personId: p.id, ...p })));
+      }
+      if (reason === 'consent') db.bulkMailConsent.findMany.mockResolvedValue([]);
+      if (reason === 'opt-out') db.bulkMailOptOut.findFirst.mockResolvedValue({ email: people[0].email });
+      if (reason === 'subscription') db.subscription.findFirst.mockResolvedValue(null);
+      if (reason === 'actor') db.user.findFirst.mockResolvedValue(null);
+      await expect(service.confirm(user, preview_id)).rejects.toThrow();
+      expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
+    });
+
+  it('rejects tampered, cross-actor, and cross-tenant previews before any writes', async () => {
+    const { db, service } = setup();
+    const { preview_id } = await service.preview(user, draft);
+    for (const other of [{ ...user, tenant_id: randomUUID() }, { ...user, user_id: randomUUID() },
+      { ...user, role: 'tenant_manager' }]) {
+      await expect(service.confirm(other, preview_id)).rejects.toThrow();
+    }
+    await expect(service.confirm(user, preview_id + 'x')).rejects.toThrow();
+    expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects message headers, address overrides, duplicate people, and editable fields on confirmation', async () => {
+    const validation = { whitelist: true, forbidNonWhitelisted: true };
+    const { db, service } = setup();
+    for (const values of [{ tenant_id: randomUUID() }, { role: 'tenant_manager' }, { email: 'extra@example.test' },
+      { subject: 'subject\r\nBcc: bad' }, { subject: 'x'.repeat(256) }, { body: ' \n  ' },
+      { person_ids: [] }, { person_ids: [people[0].id, people[0].id] }, { person_ids: ['no-uuid'] }]) {
+      const dto = plainToInstance(BulkMailPreviewDto, { ...draft, ...values });
+      expect((await validate(dto, validation)).length).toBeGreaterThan(0);
+    }
+    const changed = plainToInstance(BulkMailConfirmDto, { preview_id: 'sample', body: 'different' });
+    expect(await validate(changed, validation)).toHaveLength(1);
+    await expect(service.preview(user, { ...draft, body: 'contains\0null' })).rejects.toThrow();
+    expect(db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('scopes the selection tree to active tenant locations, authorized assignments and active people', async () => {
+    const { db, service } = setup();
+    db.location.findMany.mockResolvedValue([{ ...sites[0], personMappings: [people[0]] }]);
+    const tree = await service.recipients(user);
+    expect(tree.locations[0].people).toEqual([{ id: people[0].id, name: people[0].personName }]);
+    const treeQuery = db.location.findMany.mock.calls[0][0];
+    expect(treeQuery.where).toMatchObject({ tenantId: user.tenant_id, status: 'active', deletedAt: null,
+      operatorLocationAssignments: { some: { tenantId: user.tenant_id, operatorId: user.user_id } } });
+    expect(treeQuery.select.personMappings).toMatchObject({
+      where: { tenantId: user.tenant_id, status: 'active', deletedAt: null }, select: { id: true, personName: true },
+    });
+    await service.recipients({ ...user, role: 'tenant_manager' });
+    expect(db.location.findMany.mock.calls[1][0].where).not.toHaveProperty('operatorLocationAssignments');
+    db.personMapping.findMany.mockResolvedValue([]);
+    await expect(service.preview(user, draft)).rejects.toThrow();
+    expect(db.personMapping.findMany.mock.calls[0][0].where).toMatchObject({
+      tenantId: user.tenant_id, status: 'active', deletedAt: null, location: { is: treeQuery.where },
+    });
+  });
+
+  it('recovers the winning batch when another confirmation commits the same preview', async () => {
+    const { db, service } = setup();
+    const { preview_id } = await service.preview(user, draft);
+    const winner = { id: JSON.parse(inflateRawSync(Buffer.from(preview_id.split('.')[0], 'base64url')).toString()).id };
+    db.bulkMailBatch.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(winner);
+    db.bulkMailBatch.create.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError('concurrent insert', { code: 'P2002', clientVersion: 'test' }));
+    await expect(service.confirm(user, preview_id)).resolves.toEqual(winner);
+    expect(db.bulkMailBatch.create).toHaveBeenCalledTimes(1);
+    expect(db.bulkMailGroup.createMany).not.toHaveBeenCalled();
+  });
+
+  it('splits 51 distinct addresses into stable, disjoint groups of 50 and 1', async () => {
+    const { db, service } = setup();
+    const rows = Array.from({ length: 51 }, (_, i) => ({ ...people[0], id: randomUUID(),
+      email: String(i).padStart(2, '0') + '@example.test' }));
+    rows.push({ ...rows[50], id: randomUUID() });
+    db.personMapping.findMany.mockResolvedValue(rows);
+    db.bulkMailConsent.findMany.mockResolvedValue(rows.map(p => ({ ...p, personId: p.id })));
+    const preview = await service.preview(user, { ...draft, person_ids: rows.map(p => p.id) });
+    expect(preview).toMatchObject({ person_count: 52, address_count: 51 });
+    await service.confirm(user, preview.preview_id);
+    const groups = db.bulkMailGroup.createMany.mock.calls[0][0].data;
+    const snapshots: { groupId: string; email: string }[] = db.bulkMailRecipient.createMany.mock.calls[0][0].data;
+    const addresses = groups.map((group: { id: string }) => new Set(snapshots.filter(p => p.groupId === group.id).map(p => p.email)));
+    expect(addresses[0].size).toBe(50);
+    expect([...addresses[1]]).toEqual([rows[50].email]);
+    expect(addresses[0].has(rows[50].email)).toBe(false);
+  });
+
+  it('returns a safe retryable error when storage is unavailable without leaking driver arguments', async () => {
+    const { db, service } = setup();
+    db.bulkMailOptOut.findFirst.mockRejectedValue(new Error('driver failed selecting other@example.test'));
+    await expect(service.preview(user, draft)).rejects.toMatchObject({ status: 503 });
+    await expect(service.preview(user, draft)).rejects.not.toThrow(/@example.test/);
+    expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
+  });
+
+  it('expires an unsubmitted preview while allowing an authorized replay of a confirmed preview', async () => {
+    const { db, service } = setup();
+    jest.useFakeTimers();
+    try {
+      const { preview_id } = await service.preview(user, draft);
+      jest.advanceTimersByTime(15 * 60 * 1000);
+      await expect(service.confirm(user, preview_id)).rejects.toThrow();
+      expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
+      const existing = { id: randomUUID() };
+      db.bulkMailBatch.findFirst.mockResolvedValue(existing);
+      await expect(service.confirm(user, preview_id)).resolves.toEqual(existing);
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('deselects unauthorized records in SQL for the list and both independent details', async () => {
+    const { db, service } = setup();
+    const id = randomUUID();
+    await expect(service.records(user)).resolves.toEqual({ records: [], next_cursor: null });
+    await expect(service.content(user, id)).rejects.toThrow();
+    await expect(service.recipientsDetail(user, id)).rejects.toThrow();
+    const scope = { tenantId: user.tenant_id, actorId: user.user_id,
+      recipients: { every: { locationId: { in: [] } } } };
+    expect(db.bulkMailBatch.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining(scope) }));
+    for (const [args] of db.bulkMailBatch.findFirst.mock.calls) {
+      expect(args.where).toMatchObject({ ...scope, id });
+    }
+  });
+
+  it('excludes staging, real-mail environments and platform administrators', async () => {
+    const { db, service } = setup();
+    await expect(service.recipients({ ...user, role: 'platform_admin' })).rejects.toThrow(ForbiddenException);
+    for (const settings of [{ APP_ENV: 'staging' }, { APP_ENV: 'production' },
+      { APP_ENV: 'local', MAIL_PROVIDER: 'oci_email_delivery_https' },
+      { APP_ENV: 'local', MAIL_PROVIDER: 'mock', REAL_MAIL_SEND_ENABLED: 'true' }]) {
+      Object.assign(process.env, settings);
+      await expect(service.records(user)).rejects.toThrow();
+      await expect(service.preview(user, draft)).rejects.toThrow();
+      await expect(service.confirm(user, 'invalid')).rejects.toThrow();
+    }
+    expect(db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('paginates records by time and UUID, returning only record IDs and timestamps', async () => {
+    const { db, service } = setup();
+    const manager = { ...user, role: 'tenant_manager' };
+    const createdAt = new Date();
+    const rows = Array.from({length: 26}, () => ({ id: randomUUID(), createdAt }));
+    db.bulkMailBatch.findMany.mockResolvedValueOnce(rows).mockResolvedValueOnce(rows.slice(25));
+    const first = await service.records(manager);
+    const last = rows[24];
+    expect(first.records).toHaveLength(25);
+    expect(first.records[0]).toEqual({ id: rows[0].id, created_at: createdAt.toISOString() });
+    const second = await service.records(manager, first.next_cursor!);
+    expect(second.records).toHaveLength(1);
+    expect(second.next_cursor).toBeNull();
+    const query = db.bulkMailBatch.findMany.mock.calls[1][0];
+    expect(query.where).toEqual({ tenantId: user.tenant_id, OR: [{ createdAt: { lt: createdAt } },
+      { createdAt, id: { lt: last.id } }] });
+    expect(query.select).toEqual({ id: true, createdAt: true });
+    await expect(service.records(manager, 'bad')).rejects.toThrow();
+  });
+
+  it('groups confirmed snapshots by their historical location, marks shared addresses across locations and masks every address', async () => {
+    const { db, service } = setup();
+    const id = randomUUID();
+    db.bulkMailBatch.findFirst.mockResolvedValueOnce({ recipients: people.map(p => ({
+      personId: p.id, personName: p.personName, email: p.email, locationId: p.locationId, locationName: p.location.name,
+    })) }).mockResolvedValueOnce({ subject: draft.subject, body: draft.body });
+    const { locations } = await service.recipientsDetail(user, id);
+    expect(locations).toHaveLength(2);
+    expect(locations[0].people.map(p => [p.email_masked, p.shared])).toEqual([
+      ['o***r@example.test', false], ['s***d@example.test', true],
+    ]);
+    expect(locations[1].people[0].shared).toBe(true);
+    expect(await service.content(user, id)).toEqual({ subject: draft.subject, body: draft.body });
+    expect(db.personMapping.findMany).not.toHaveBeenCalled();
+    expect(db.bulkMailBatch.findFirst.mock.calls[1][0].select).toEqual({ subject: true, body: true });
+  });
+
+  it('stops queued groups once while a subscription is suspended, leaving in-flight attempts to settle', async () => {
+    const { db, service } = setup();
+    const id = randomUUID();
+    db.bulkMailBatch.findFirst.mockResolvedValue({ id });
+    db.subscription.findFirst.mockResolvedValue(null);
+    db.bulkMailBatch.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    await expect(service.stop(user, id)).resolves.toEqual({ id });
+    await expect(service.stop(user, id)).resolves.toEqual({ id });
+    expect(db.bulkMailGroup.updateMany).toHaveBeenCalledTimes(1);
+    expect(db.bulkMailGroup.updateMany).toHaveBeenCalledWith({
+      where: { tenantId: user.tenant_id, batchId: id, status: 'queued' }, data: { status: 'canceled', scheduledAt: null },
+    });
+    expect(db.subscription.findFirst).not.toHaveBeenCalled();
+    expect(db.auditLog.create).toHaveBeenCalledTimes(1);
+    db.bulkMailBatch.findFirst.mockResolvedValue(null);
+    await expect(service.stop(user, id)).rejects.toThrow();
+    expect(db.bulkMailBatch.updateMany).toHaveBeenCalledTimes(2);
+  });
+});

@@ -650,6 +650,9 @@ export default function HomePage() {
             <a href="/people" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">
               人员管理
             </a>
+            {license?.bulk_mail_available === true && (user?.role === 'tenant_manager' || user?.role === 'operator') && (
+              <a href="/bulk-mail" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">群发邮件</a>
+            )}
             {user?.role === 'tenant_manager' ? (
               <>
                 <a href="/users" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">用户管理</a>

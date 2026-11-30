@@ -214,7 +214,7 @@ flowchart TD
     CD --> CD4[发送记录 · 分别展开收件人和内容]
 ```
 
-群发流程允许 operator 使用已授权地点。一次确认保存一个批次，共用发信通道，按组处理多个地址。发送记录按批展示日期、收件人和邮件内容。MVP 先验证 mock 流程，验收条件见 [ADR-031（Accepted）](decisions/ADR-031-location-bulk-notice.md)。
+群发流程允许 operator 使用已授权地点。预览与租户、发起人和收件快照绑定，最终确认创建一个可幂等重放的批次。独立处理器对去重后的地址分组，每组向 mock 提交一次。发送记录按批展示日期、收件人和邮件内容。群发入口在 Local、测试及 CI 的 mock 模式开放，扫码沿用固定模板。设计和浏览器验收见 [ADR-031](decisions/ADR-031-location-bulk-notice.md) 与 [Q01](testing/business-requirements-matrix.md#Q01)。
 
 ## 11. 扫码邮件固定模板（MVP）
 
