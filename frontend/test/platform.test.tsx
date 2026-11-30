@@ -126,11 +126,46 @@ describe('platform login UI', () => {
   });
 });
 
-describe('platform mail mode', () => {
+describe('platform console', () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('reuses the opening key after a lost response and rotates it after success', async () => {
+    const keys: string[] = [];
+    const requestIds: string[] = [];
+    const read = mockPlatformDeletion('production');
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (!url.endsWith('/api/platform/tenants') || init?.method !== 'POST') return read(url, init);
+      const headers = new Headers(init.headers);
+      keys.push(headers.get('Idempotency-Key') ?? '');
+      requestIds.push(headers.get('X-Request-Id') ?? '');
+      if (keys.length === 1) throw new TypeError('synthetic lost response');
+      return Response.json({ ...deletionTenant, temporary_password: 'synthetic', idempotency_replayed: keys.length === 2 });
+    });
+    render(<PlatformPage />);
+    const submit = await screen.findByRole('button', { name: '确认并创建' });
+    const fill = () => {
+      fireEvent.change(screen.getByLabelText('租户名称'), { target: { value: 'Synthetic' } });
+      fireEvent.change(screen.getByLabelText('首个 tenant_manager 邮箱'), { target: { value: 'manager@example.local' } });
+    };
+    fill();
+    fireEvent.click(submit);
+    await screen.findByText('开通结果尚未确认。请保留本页和原表单资料，再次提交以核对结果。');
+    fireEvent.click(submit);
+    await screen.findByTestId('temporary-password');
+    await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    fill();
+    fireEvent.click(submit);
+    await waitFor(() => expect(keys).toHaveLength(3));
+    expect(keys[2]).not.toBe(keys[1]);
+    expect(requestIds.every(Boolean)).toBe(true);
+    expect(new Set(requestIds).size).toBe(3);
   });
 
   it.each([

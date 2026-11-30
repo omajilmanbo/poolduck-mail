@@ -858,15 +858,38 @@ describe('Platform control plane', () => {
       });
       await expect(create('unknown-commit')).rejects.toMatchObject({ status: 500 });
       expect(prisma.tenant.create).toHaveBeenCalledTimes(1);
-      expect(prisma.platformAuditLog.create).not.toHaveBeenCalled();
+      expect(prisma.platformAuditLog.create.mock.calls.map(([{ data }]: any) =>
+        [data.requestId, data.result])).toEqual([['unknown-commit', 'success']]);
     });
 
-    it('returns the committed result when the success audit store is unavailable', async () => {
+    it('rejects a new operation when its required audit fails', async () => {
       prisma.platformAuditLog.create.mockRejectedValue(new Error('audit unavailable'));
-      await expect(create('committed-audit-unavailable')).resolves.toMatchObject({ idempotency_replayed: false });
+      await expect(create('first-audit-unavailable')).rejects.toMatchObject({ status: 500 });
       expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-      expect(prisma.platformAuditLog.create).toHaveBeenCalledTimes(1);
-      expect(prisma.platformAuditLog.create.mock.calls[0][0].data.result).toBe('success');
+      expect(prisma.platformAuditLog.create.mock.calls.map(([{ data }]: any) => data.result))
+        .toEqual(['success', 'failure']);
+    });
+
+    it('recovers an existing key after its initial subscription end, including during an audit outage', async () => {
+      const original = { ...body,
+        start_at: new Date(Date.now() - 120_000).toISOString(),
+        end_at: new Date(Date.now() - 60_000).toISOString(),
+      };
+      const fingerprint = createHash('sha256').update(JSON.stringify(original)).digest('hex');
+      const existing = {
+        requestFingerprint: fingerprint, platformAdminId: adminId, tenant: tenantRow,
+        expiresAt: new Date(Date.now() + 60_000),
+      };
+      const service = app.get(PlatformTenantsService);
+      prisma.platformAuditLog.create.mockRejectedValue(new Error('audit unavailable'));
+      prisma.platformTenantIdempotency.findUnique.mockResolvedValueOnce(existing);
+      await expect(service.createTenant(actor, key, original)).resolves.toMatchObject({ idempotency_replayed: true });
+      prisma.platformTenantIdempotency.findUnique.mockResolvedValueOnce({ ...existing, platformAdminId: 'another-admin' });
+      await expect(service.createTenant(actor, key, original)).rejects.toMatchObject({ status: 409 });
+      prisma.platformTenantIdempotency.findUnique.mockResolvedValueOnce({ ...existing, expiresAt: new Date(0) });
+      await expect(service.createTenant(actor, key, original)).rejects.toMatchObject({ status: 400 });
+      await expect(service.createTenant(actor, 'fresh-key', original)).rejects.toMatchObject({ status: 400 });
+      expect(prisma.tenant.create).not.toHaveBeenCalled();
     });
 
     it('does not retry or record a rollback for a post-commit presentation error', async () => {
