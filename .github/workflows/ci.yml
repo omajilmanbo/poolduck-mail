@@ -137,6 +137,23 @@ jobs:
           REAL_MAIL_SEND_ENABLED: 'false'
         run: npm --prefix backend run test:bulk-mail-groups
 
+      - name: Check out pinned application for the bulk retention rollback test
+        uses: actions/checkout@v4
+        with:
+          ref: 8ac799aababae5847c82190a0cfc612b6f1a5287
+          path: bulk-retention-baseline
+          persist-credentials: false
+
+      - name: Verify ADR-031 bulk retention and application rollback on synthetic PG16
+        env:
+          MAIL_PROVIDER: mock
+          REAL_MAIL_SEND_ENABLED: 'false'
+          BULK_RETENTION_BASELINE_DIST: ${{ github.workspace }}/bulk-retention-baseline/backend/dist
+        run: |
+          npm --prefix bulk-retention-baseline/backend ci
+          npm --prefix bulk-retention-baseline/backend run build
+          npm --prefix backend run test:bulk-mail-retention
+
   e2e:
     name: Critical E2E (${{ matrix.mail_result }})
     runs-on: ubuntu-latest

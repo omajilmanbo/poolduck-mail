@@ -16,6 +16,7 @@ import {
   randomUUID,
 } from 'node:crypto';
 import { PrismaService } from '../prisma.service';
+import { purgeTenantBulkMail } from '../retention/bulk-mail-retention';
 import {
   generateTenantCode,
   TENANT_CODE_MAX_ATTEMPTS,
@@ -571,6 +572,7 @@ export class PlatformTenantsService {
       if (locked[0].status !== 'staging_deleting') throw new Error('STAGING_PURGE_INVALID_STATE');
 
       const counts = {
+        ...await purgeTenantBulkMail(tx, tenantId),
         scan_idempotencies: (await tx.scanRequestIdempotency.deleteMany({ where: { tenantId } })).count,
         attempts: (await tx.mailDeliveryAttempt.deleteMany({ where: { tenantId } })).count,
         mail_jobs: (await tx.mailJob.deleteMany({ where: { tenantId } })).count,

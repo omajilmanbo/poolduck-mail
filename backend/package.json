@@ -48,6 +48,7 @@
     "test:tenant-deletion-acceptance": "npm run build && node scripts/tenant-deletion-acceptance-test.mjs",
     "test:tenant-deletion-rollback": "node scripts/tenant-deletion-rollback-test.mjs",
     "test:record-retention": "npm run build && node scripts/record-retention-transaction-test.mjs",
+    "test:bulk-mail-retention": "npm run build && node scripts/bulk-mail-retention-test.mjs",
     "test:tenant-retention-large": "npm run build && node scripts/tenant-retention-large-test.mjs",
     "retention:counts": "node scripts/record-retention-counts.mjs",
     "integrity:check": "node scripts/offline-integrity.mjs",

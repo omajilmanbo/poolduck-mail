@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
+import { BulkMailCleanupBlocked, purgeTenantBulkMail } from '../retention/bulk-mail-retention';
 import { PlatformAuditService } from './platform-audit.service';
 
 export type TenantPurgeResult = {
@@ -79,6 +80,7 @@ export class PlatformTenantPurgeService {
         // tombstones. FK children go first; counts and the status update commit
         // atomically, so failure leaves the tenant pending and recoverable only
         // according to the original deadline.
+        const bulkCounts = await purgeTenantBulkMail(tx, tenantId);
         const scanIdempotencies = await tx.scanRequestIdempotency.deleteMany({ where: { tenantId } });
         const attempts = await tx.mailDeliveryAttempt.deleteMany({ where: { tenantId } });
         const mailJobs = await tx.mailJob.deleteMany({ where: { tenantId } });
@@ -136,6 +138,7 @@ export class PlatformTenantPurgeService {
         if (updated !== 1) throw new Error('TENANT_PURGE_STATE_CHANGED');
 
         const counts = {
+          ...bulkCounts,
           users, devices, people, locations,
           assignments: assignments.count, legacy_identifiers: legacyIdentifiers.count,
           sessions: sessions.count, scan_idempotencies: scanIdempotencies.count,
@@ -159,7 +162,8 @@ export class PlatformTenantPurgeService {
       await this.audit.record({
         targetTenantId: tenantId, action: 'platform.tenant.purge',
         resourceType: 'tenant', resourceId: tenantId, result: 'failure',
-        metadata: { environment: 'production', reason: 'TRANSACTION_FAILED' },
+        metadata: { environment: 'production', reason: error instanceof BulkMailCleanupBlocked
+          ? 'TENANT_PURGE_BULK_MAIL_UNSAFE' : 'TRANSACTION_FAILED' },
       });
       throw error;
     }

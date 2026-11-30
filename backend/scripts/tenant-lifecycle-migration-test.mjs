@@ -5,6 +5,7 @@ import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "pg";
+import { applySyntheticMigrations } from "./synthetic-migrations.mjs";
 
 const source = process.env.DATABASE_URL;
 assert(source, "DATABASE_URL is required");
@@ -34,7 +35,17 @@ try {
       stdio: "pipe",
     });
   }
-  await testEmptyRollback(deployUrl);
+  // The current schema depends on the lifecycle columns. Preserve the
+  // original empty rollback check on the schema version that rollback belongs to.
+  const current = new Client({ connectionString: deployUrl.toString() });
+  await current.connect();
+  try {
+    await assert.rejects(current.query(rollback), err => err.code === '2BP01' && err.detail.includes('capture_bulk_inactive_tenant'));
+    await current.query('ROLLBACK');
+  } finally {
+    await current.end();
+  }
+  await testEmptyRollback(await createTemporaryDatabase("empty"));
   console.log("Tenant lifecycle migration, rollback guard, and repeat deploy passed.");
 } finally {
   for (const name of databaseNames.reverse()) {
@@ -156,6 +167,7 @@ async function testEmptyRollback(url) {
   const client = new Client({ connectionString: url.toString() });
   await client.connect();
   try {
+    await applySyntheticMigrations(client, { through: migrationName });
     await client.query(rollback);
     const columns = await client.query(
       `SELECT column_name FROM information_schema.columns WHERE table_name = 'tenants' AND column_name = 'deleted_at'`,
