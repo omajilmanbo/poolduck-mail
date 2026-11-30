@@ -213,7 +213,11 @@ export class BulkMailService {
         return await this.prisma.$transaction(operation, { isolationLevel });
       } catch (error) {
         if (error instanceof HttpException) throw error;
-        if (!(error instanceof Prisma.PrismaClientKnownRequestError) || !['P2034', 'P2002'].includes(error.code)) {
+        const known = error instanceof Prisma.PrismaClientKnownRequestError ? error : undefined;
+        const adapter = known?.meta?.driverAdapterError as { cause?: { originalCode?: string } } | undefined;
+        // PrismaPg wraps PostgreSQL serialization failures from raw row locks in P2010.
+        const lockConflict = known?.code === 'P2010' && adapter?.cause?.originalCode === '40001';
+        if (!lockConflict && (!known || !['P2034', 'P2002'].includes(known.code))) {
           // Driver diagnostics may contain query arguments (addresses or message text).
           throw new ServiceUnavailableException('无法读取或保存群发数据，请稍后重试。');
         }
@@ -296,10 +300,15 @@ export class BulkMailService {
       if (!row) throw recordMissing();
       const tenantId = user.tenant_id;
       await tx.$queryRaw`SELECT id FROM bulk_mail_batches WHERE id = ${id}::uuid AND tenant_id = ${tenantId}::uuid FOR UPDATE`;
+      // The serializable authorization snapshot may have seen a processing group
+      // before the worker committed a retry. Lock any group seen in-flight so a
+      // changed row forces a fresh snapshot and a new permission check.
+      await tx.$queryRaw`SELECT id FROM bulk_mail_groups WHERE batch_id = ${id}::uuid
+        AND tenant_id = ${tenantId}::uuid AND status = 'processing' FOR UPDATE`;
       const changed = await tx.bulkMailBatch.updateMany({ where: { id, tenantId, stoppedAt: null }, data: { stoppedAt: new Date() } });
+      await tx.bulkMailGroup.updateMany({ where: { tenantId, batchId: id, status: 'queued' },
+        data: { status: 'canceled', scheduledAt: null } });
       if (changed.count) {
-        await tx.bulkMailGroup.updateMany({ where: { tenantId, batchId: id, status: 'queued' },
-          data: { status: 'canceled', scheduledAt: null } });
         await tx.auditLog.create({ data: { tenantId, actorUserId: user.user_id, action: 'bulk_mail.stop',
           resourceType: 'bulk_mail_batch', resourceId: id, result: 'success' } });
       }
