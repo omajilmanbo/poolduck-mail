@@ -55,7 +55,11 @@
 
 复验已有数据升级及旧应用回退时，在独立检出中构建 [#263 固定提交](https://github.com/omajilmanbo/poolduck-mail/commit/8ac799aababae5847c82190a0cfc612b6f1a5287) 的后端，设置 `BULK_RETENTION_BASELINE_DIST` 为其 `backend/dist` 绝对路径，再运行同一命令。CI 的 PG16 作业也构建该版本，用它创建首轮批次及退订。在 `test:bulk-mail-groups` 中用 `52630b8` 引入的重分组流程生成真实 mock 拒绝和后续组，另验旧组缺少闭合证据时保留，闭合后可整批清理。旧版 Staging 删除应因批次引用创建人的外键回滚，目标保留 `staging_deleting` 与暂停订阅。旧版 Production 终结应在群发数据尚存时回滚。恢复候选应用后，经原平台入口重试。
 
+对 [#263 审阅版](https://github.com/omajilmanbo/poolduck-mail/commit/3d3dab74ac7897d42093da552c9d981f594e999c) 重复升级和应用回退时，将同一变量指向该版的编译目录，在 `backend` 运行 `node scripts/bulk-mail-retention-test.mjs --review-baseline`。该模式从含地址规范化的旧库结构创建样本。CI 分别编译并验证两个固定版本。
+
 验收包括闰日毫秒边界、跨闰年的 366 天、冻结及恢复、等待批次锁后的复检、未知调用闭合、注入错误后整批回滚、重跑、审计独立到期和退订继续阻止预览。Staging 经登录、验密和 HTTP 删除重放后，甲的七类群发记录均为零，乙各类保留。清理期间群发 mock、扫码 mock 和真实发信入口调用均为零。
+
+同一脚本另经两个真实 mock 处理器生成预约。甲的一次双地址群发和一次扫码用满两次请求、三个地址的额度。注入整租户删除失败后保留原预约，删除成功及重放后仅留匿名分钟合计。乙在同一分钟受请求和地址上限约束，跨分钟仍受当日上限约束，跨 UTC 日后可恢复扫码。同一平台 Session 查询 `/api/platform/audit-logs`，核对仅销毁一个群发批次的执行记录和其他类型的零计数。
 
 ### 通用检查
 

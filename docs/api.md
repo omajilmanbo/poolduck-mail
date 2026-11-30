@@ -424,6 +424,7 @@ tenant 查询。响应只包含 tenant/subscription/额度/脱敏 manager 摘要
 - `limit` 默认 25、最大 100；按 `created_at DESC, id DESC` 稳定分页，响应为 `{ items, next_cursor }`。游标绑定筛选条件；无效或混用筛选条件返回 `INVALID_CURSOR`
 - 每行仅含 `audit_id`、管理员内部 ID、目标租户内部 ID 与可用的平台租户摘要、action、result、资源类型/安全 ID、经白名单复核的元数据及创建时间。Staging 租户已清理时摘要为 `null`，仍可显示安全清理结果。不返回邮箱、邮件正文、人员、扫码、租户 `audit_logs`、token 或任意原始元数据
 - 每次成功查询写一条最小 `platform.audit.query` 审计，仅记录管理员内部 ID 和返回数量；审计写入失败时查询失败，不提供导出或修改接口
+- 筛选 `action=platform.record_retention.run` 可在新执行记录的 `metadata.counts` 读取 `bulk_families`（本轮销毁的批次数）、`bulk_backlog`（仍逾期的批次数）和 `unsafe_bulk_families`（其中调用或状态尚不安全的批次数）。`scan_families`、`business_audits` 和 `platform_audits` 分别给出另三类清理量。
 
 ### PATCH `/api/platform/tenants/{tenant_code}/subscription`
 

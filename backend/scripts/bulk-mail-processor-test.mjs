@@ -319,6 +319,7 @@ async function exercise(db, otherDb) {
     // Age previous reservations in this private fixture instead of waiting for UTC rollover.
     await db.bulkMailAttempt.updateMany({ where: { quotaReservedAt: { not: null } }, data: { quotaReservedAt: new Date(0) } });
     await db.mailDeliveryAttempt.updateMany({ where: { providerInvokedAt: { not: null } }, data: { providerInvokedAt: new Date(0) } });
+    await db.mockMailRetiredUsage.deleteMany();
     await db.mockMailQuota.update({ where: { id: 1 }, data: { requestsPerMinute, addressesPerMinute, addressesPerDay } });
     const [{ now }] = await db.$queryRaw`SELECT statement_timestamp() AT TIME ZONE 'UTC' AS now`;
     if (now.getUTCSeconds() >= 58) await new Promise(done => setTimeout(done, 60_020 - now.getTime() % 60_000));

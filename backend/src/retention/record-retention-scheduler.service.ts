@@ -161,7 +161,21 @@ export class RecordRetentionSchedulerService implements OnModuleInit, OnModuleDe
       if (summary.scanFamilies + summary.bulkFamilies + summary.businessAudits + summary.platformAudits > 0 || summary.failed > 0) {
         const recorded = await this.audit.record({ action: 'platform.record_retention.run', resourceType: 'retention',
           resourceId: 'production', result: summary.failed > 0 ? 'failure' : 'success',
-          metadata: { counts: summary },
+          metadata: { counts: {
+            scan_families: summary.scanFamilies,
+            bulk_families: summary.bulkFamilies,
+            business_audits: summary.businessAudits,
+            platform_audits: summary.platformAudits,
+            blocked: summary.blocked,
+            unsafe_due_families: summary.unsafeDueFamilies,
+            scan_backlog: summary.scanBacklog,
+            bulk_backlog: summary.bulkBacklog,
+            unsafe_bulk_families: summary.unsafeBulkFamilies,
+            business_audit_backlog: summary.businessAuditBacklog,
+            platform_audit_backlog: summary.platformAuditBacklog,
+            oldest_overdue_seconds: summary.oldestOverdueSeconds,
+            failed: summary.failed,
+          } },
         });
         if (!recorded) this.alert('AUDIT_WRITE_FAILED');
       }

@@ -13,6 +13,10 @@ import { PlatformTenantPurgeService } from '../dist/platform/platform-tenant-pur
 import { RecordRetentionSchedulerService } from '../dist/retention/record-retention-scheduler.service.js';
 import { RecordRetentionService } from '../dist/retention/record-retention.service.js';
 import { BulkMailService } from '../dist/bulk-mail/bulk-mail.service.js';
+import { BulkMailProcessor } from '../dist/bulk-mail/bulk-mail-processor.service.js';
+import { MailJobsService } from '../dist/mail-jobs/mail-jobs.service.js';
+import { LicenseService } from '../dist/license/license.service.js';
+import { checkMockMailQuota } from '../dist/mail-jobs/mock-mail-quota.js';
 import { LocationAccessService } from '../dist/location-access/location-access.service.js';
 import { AuditService } from '../dist/audit/audit.service.js';
 import { MockBulkMailProvider } from '../dist/bulk-mail/mock-bulk-mail.provider.js';
@@ -36,6 +40,8 @@ for (const key of ['TENANT_PURGE_PROCESSOR_ENABLED', 'RECORD_RETENTION_PROCESSOR
   process.env[key] = 'false';
 }
 const calls = { bulk: 0, scan: 0, real: 0 };
+const submitMock = MockBulkMailProvider.prototype.submit;
+const sendMock = SandboxMailProvider.prototype.send;
 function forbid(key) {
   return () => { calls[key]++; throw new Error('Unexpected provider invocation'); };
 }
@@ -59,6 +65,8 @@ const retention = new RecordRetentionService(db);
 const scheduler = new RecordRetentionSchedulerService(db, retention, audit);
 const bulk = new BulkMailService(db, new LocationAccessService(db, new AuditService(db)));
 const legacyDist = process.env.BULK_RETENTION_BASELINE_DIST;
+const reviewBaseline = process.argv.includes('--review-baseline');
+if (reviewBaseline) assert(legacyDist, 'Set BULK_RETENTION_BASELINE_DIST to the compiled review baseline');
 async function legacy(name, symbol) {
   const module = await import(pathToFileURL(path.resolve(legacyDist, 'platform', name + '.js')));
   return new module[symbol](db, audit);
@@ -66,7 +74,7 @@ async function legacy(name, symbol) {
 async function counts(tenantId) {
   return Promise.all(models.map(model => db[model].count({ where: { tenantId } })));
 }
-async function fixture(confirmation = bulk) {
+async function fixture(confirmation = bulk, queuedAddresses = 0) {
   process.env.APP_ENV = 'test';
   const tenant = await db.tenant.create({ data: { name: 'Synthetic tenant', tenantCode: code(5), locationLimit: 1,
     subscription: { create: { plan: 'synthetic', status: 'trial', startAt: new Date(0), endAt: new Date('2099-01-01') } } } });
@@ -78,10 +86,19 @@ async function fixture(confirmation = bulk) {
   const person = await db.personMapping.create({ data: { tenantId, locationId: site.id, personCode, scanCode: personCode,
     personName: 'Synthetic recipient', email: 'shared@example.invalid' } });
   await db.bulkMailConsent.create({ data: { tenantId, locationId: site.id, personId: person.id, email: person.email } });
-  const draft = { person_ids: [person.id], subject: 'Synthetic notice', body: 'Synthetic message' };
+  const people = [person.id];
+  for (let i = 1; i < queuedAddresses; i++) {
+    const nextCode = code(6);
+    const next = await db.personMapping.create({ data: { tenantId, locationId: site.id, personCode: nextCode,
+      scanCode: nextCode, personName: 'Synthetic second', email: 'second@example.invalid' } });
+    await db.bulkMailConsent.create({ data: { tenantId, locationId: site.id, personId: next.id, email: next.email } });
+    people.push(next.id);
+  }
+  const draft = { person_ids: people, subject: 'Synthetic notice', body: 'Synthetic message' };
   const preview = await confirmation.preview(user, draft);
   const batch = await confirmation.confirm(user, preview.preview_id);
   const group = await db.bulkMailGroup.findFirstOrThrow({ where: { tenantId, batchId: batch.id } });
+  if (queuedAddresses) return { tenantId, code: tenant.tenantCode, person, group: group.id };
   await db.bulkMailGroup.update({ where: { id: group.id }, data: { status: 'accepted' } });
   const attempt = await db.bulkMailAttempt.create({ data: { tenantId, groupId: group.id, status: 'accepted',
     completedAt: new Date(), providerCallClosedAt: new Date(), targetCount: 1, acceptedCount: 1 } });
@@ -93,7 +110,7 @@ async function run() {
   const version = Number((await sql.query('SHOW server_version_num')).rows[0].server_version_num);
   assert.equal(Math.floor(version / 10000), 16);
   // Build the fixtures with the application that understands that schema.
-  const sourceSchema = legacyDist ? baselineSchema : '20261130040000_bulk_mail_opt_out_address_key';
+  const sourceSchema = legacyDist && !reviewBaseline ? baselineSchema : '20261130040000_bulk_mail_opt_out_address_key';
   await applySyntheticMigrations(sql, { through: sourceSchema });
   let confirmation = bulk;
   if (legacyDist) {
@@ -104,6 +121,13 @@ async function run() {
   const other = await fixture(confirmation);
   const full = [1, 1, 1, 1, 1, 1, 1];
   await applySyntheticMigrations(sql, { after: sourceSchema });
+  await sql.query("CREATE TABLE synthetic_clock (at timestamptz NOT NULL)");
+  await sql.query(`INSERT INTO synthetic_clock VALUES
+    ((date_trunc('day', pg_catalog.clock_timestamp() AT TIME ZONE 'UTC') + interval '12 hours') AT TIME ZONE 'UTC')`);
+  await sql.query("CREATE FUNCTION public.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE AS 'SELECT at FROM public.synthetic_clock'");
+  await sql.query("CREATE FUNCTION public.statement_timestamp() RETURNS timestamptz LANGUAGE sql STABLE AS 'SELECT at FROM public.synthetic_clock'");
+  await sql.query('ALTER DATABASE "' + databaseName + '" SET search_path TO public, pg_catalog');
+  await db.$disconnect();
   assert.deepEqual(await counts(target.tenantId), full);
   const account = await db.platformAdmin.create({ data: { email: 'platform@example.invalid', passwordHash: await argon2.hash(password) } });
   const session = await db.platformSession.create({ data: { platformAdminId: account.id, identityVersionSnapshot: account.identityVersion,
@@ -151,16 +175,17 @@ async function run() {
     assert.equal(deleted.body.status, 'deleted');
     const replay = await agent.post(route).send({ password }).expect(201);
     assert.equal(replay.body.idempotency_replayed, true);
+    assert.deepEqual(await counts(target.tenantId), full.map(() => 0));
+    assert.deepEqual(await counts(other.tenantId), full);
+    const receipt = await db.platformAuditLog.findFirstOrThrow({ where: { resourceId: target.tenantId, action: 'platform.tenant.staging_deleted' } });
+    assert.equal(receipt.metadataJson.counts.bulk_attempts, 1);
+    assert.equal(receipt.metadataJson.counts.bulk_opt_outs, 1);
+    console.log('Staging HTTP deletion and replay: processing and unclosed unknown held; closed unknown retried, A removed, B preserved.');
+    await quotaAfterDeletion(agent);
+    await production(actor, other, full, agent);
   } finally {
     await app.close();
   }
-  assert.deepEqual(await counts(target.tenantId), full.map(() => 0));
-  assert.deepEqual(await counts(other.tenantId), full);
-  const receipt = await db.platformAuditLog.findFirstOrThrow({ where: { resourceId: target.tenantId, action: 'platform.tenant.staging_deleted' } });
-  assert.equal(receipt.metadataJson.counts.bulk_attempts, 1);
-  assert.equal(receipt.metadataJson.counts.bulk_opt_outs, 1);
-  console.log('Staging HTTP deletion and replay: processing and unclosed unknown held; closed unknown retried, A removed, B preserved.');
-  await production(actor, other, full);
   assert.deepEqual(calls, { bulk: 0, scan: 0, real: 0 });
   console.log('Provider calls during cleanup: bulk mock 0, scan mock 0, real 0.');
 }
@@ -188,15 +213,74 @@ async function verifyLockedRecheck(a) {
   }
 }
 
-async function production(actor, other, full) {
+async function quotaAfterDeletion(agent) {
+  const setBudget = (requestsPerMinute, addressesPerMinute, addressesPerDay) =>
+    db.mockMailQuota.update({ where: { id: 1 }, data: { requestsPerMinute, addressesPerMinute, addressesPerDay } });
+  const next = () => db.$transaction(tx => checkMockMailQuota(tx, 1));
+  const submitted = { scan: 0, bulk: 0 };
+  const processor = new BulkMailProcessor(db, { submit(input) { submitted.bulk++; return submitMock(input); } });
+  const scanAudit = new AuditService(db);
+  const scans = new MailJobsService(db, new LicenseService(db), {
+    send(input) { submitted.scan++; return sendMock(input); },
+  }, scanAudit, new LocationAccessService(db, scanAudit), { kind: 'mock' });
+  async function scanJob({ tenantId, person }) {
+    const keys = { tenantId, locationId: person.locationId, personMappingId: person.id };
+    const scan = await db.scanEvent.create({ data: { ...keys, scanCode: person.scanCode,
+      scanType: 'entry', rawPayload: 'synthetic', receivedAt: new Date() } });
+    return db.mailJob.create({ data: { ...keys, scanEventId: scan.id, toEmail: person.email,
+      tenantNameSnapshot: 'Synthetic', locationNameSnapshot: 'Synthetic', personNameSnapshot: person.personName,
+      personCodeSnapshot: person.personCode, subject: 'Synthetic', body: 'Synthetic', templateKey: 'synthetic',
+      status: 'queued', scheduledAt: new Date(0), createdAt: new Date(0), cancelUntil: new Date(0), sendNotBefore: new Date(0) } });
+  }
+  await setBudget(2, 3, 8);
+  const a = await fixture(bulk, 2);
+  const first = await scanJob(a);
+  await processor.processDueGroups(1);
+  await scans.processQueuedMailJob(a.tenantId, first.id, null);
+  assert.deepEqual(submitted, { scan: 1, bulk: 1 });
+  assert.equal((await db.bulkMailAttempt.findFirstOrThrow({ where: { tenantId: a.tenantId } })).targetCount, 2);
+  assert.equal((await next()).reason, 'mock_request_limit');
+  const b = await fixture(bulk, 1);
+  const second = await scanJob(b);
+  const route = '/api/platform/tenants/' + a.code + '/delete';
+  process.env.APP_ENV = 'staging';
+  await sql.query('CREATE TRIGGER fail_quota BEFORE DELETE ON users FOR EACH ROW EXECUTE FUNCTION fail_bulk_test()');
+  await agent.post(route).send({ password }).expect(500);
+  assert.equal(await db.mockMailRetiredUsage.count(), 0);
+  assert.equal((await next()).reason, 'mock_request_limit');
+  await sql.query('DROP TRIGGER fail_quota ON users');
+  await agent.post(route).send({ password }).expect(201);
+  assert.equal((await agent.post(route).send({ password }).expect(201)).body.idempotency_replayed, true);
+  const [usage] = await db.mockMailRetiredUsage.findMany();
+  assert.deepEqual(Object.keys(usage).sort(), ['addresses', 'minuteUtc', 'requests']);
+  assert.equal(usage.requests, 2n);
+  assert.equal(usage.addresses, 3n);
+  assert.equal((await next()).reason, 'mock_request_limit');
+  await processor.processDueGroups(1);
+  await scans.processQueuedMailJob(b.tenantId, second.id, null);
+  assert.deepEqual(submitted, { scan: 1, bulk: 1 });
+  await setBudget(8, 3, 8);
+  assert.equal((await next()).reason, 'mock_address_limit');
+  await sql.query("UPDATE synthetic_clock SET at = at + interval '1 minute'");
+  await setBudget(8, 3, 3);
+  assert.equal((await next()).reason, 'mock_daily_address_limit');
+  await setBudget(8, 3, 4);
+  // Exactly 3 addresses, even after rollback and replay. The fourth can go through.
+  await processor.processDueGroups(1);
+  assert.deepEqual(submitted, { scan: 1, bulk: 2 });
+  assert.equal((await next()).reason, 'mock_daily_address_limit');
+  await sql.query("UPDATE synthetic_clock SET at = at + interval '1 day'");
+  await db.mailJob.update({ where: { id: second.id }, data: { scheduledAt: new Date(0) } });
+  await scans.processQueuedMailJob(b.tenantId, second.id, null);
+  assert.deepEqual(submitted, { scan: 2, bulk: 2 });
+  assert.equal(await db.mockMailRetiredUsage.count(), 0);
+  console.log('Staging quota: actual bulk (2 addresses) + scan (1) survived A deletion, rollback and replay. B released at UTC minute/day boundaries.');
+}
+
+async function production(actor, other, full, agent) {
   const a = await fixture();
   process.env.APP_ENV = 'production';
-  // Only this throwaway database shadows the clock, including for new Prisma connections.
-  await sql.query("CREATE TABLE synthetic_clock (at timestamptz NOT NULL)");
-  await sql.query("INSERT INTO synthetic_clock VALUES ('2025-02-28 11:59:59.999Z')");
-  await sql.query("CREATE FUNCTION public.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE AS 'SELECT at FROM public.synthetic_clock'");
-  await sql.query('ALTER DATABASE "' + databaseName + '" SET search_path TO public, pg_catalog');
-  await db.$disconnect();
+  await sql.query("UPDATE synthetic_clock SET at = '2025-02-28 11:59:59.999Z'");
   await sql.query("UPDATE bulk_mail_batches SET created_at = '2024-02-29 12:00:00' WHERE id = $1", [a.batch]);
   const clock = at => sql.query('UPDATE synthetic_clock SET at = $1', [at]);
   assert.equal(await retention.purgeBulkFamily(a.tenantId, a.batch), 'not_due');
@@ -246,6 +330,14 @@ async function production(actor, other, full) {
   assert.deepEqual(await counts(a.tenantId), [1, 1, 1, 2, 1, 1, 1]);
   await sql.query('DROP TRIGGER fail_bulk ON bulk_mail_attempts');
   assert.equal((await scheduler.runOnce()).bulkFamilies, 1);
+  const response = await agent.get('/api/platform/audit-logs')
+    .query({ action: 'platform.record_retention.run', result: 'success' }).expect(200);
+  const counters = response.body.items[0].metadata.counts;
+  assert.equal(counters.bulk_families, 1);
+  assert.equal(counters.scan_families, 0);
+  assert.equal(counters.business_audits + counters.platform_audits, 0);
+  assert.equal(counters.bulk_backlog + counters.unsafe_bulk_families, 0);
+  assert(Object.keys(counters).every(key => /^[a-z][a-z0-9_]*$/.test(key)));
   assert.equal(await retention.purgeBulkFamily(a.tenantId, a.batch), 'not_due');
   assert.deepEqual(await counts(a.tenantId), [0, 0, 0, 0, 1, 1, 1]);
   assert.deepEqual(await counts(other.tenantId), full);

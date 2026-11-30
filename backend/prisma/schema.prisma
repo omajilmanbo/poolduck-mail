@@ -532,3 +532,11 @@ model MockMailQuota {
 
   @@map("mock_mail_quotas")
 }
+
+model MockMailRetiredUsage {
+  minuteUtc DateTime @id @map("minute_utc") @db.Timestamp(0)
+  requests  BigInt
+  addresses BigInt
+
+  @@map("mock_mail_retired_usage")
+}
