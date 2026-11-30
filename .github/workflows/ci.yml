@@ -131,12 +131,6 @@ jobs:
       - name: Verify scan warnings through the authorized history API
         run: npm --prefix backend run test:scan-action-history
 
-      - name: Verify ADR-031 grouped mock dispatch and recovery
-        env:
-          MAIL_PROVIDER: mock
-          REAL_MAIL_SEND_ENABLED: 'false'
-        run: npm --prefix backend run test:bulk-mail-groups
-
       - name: Check out pinned application for the bulk retention rollback test
         uses: actions/checkout@v4
         with:
@@ -153,6 +147,12 @@ jobs:
           npm --prefix bulk-retention-baseline/backend ci
           npm --prefix bulk-retention-baseline/backend run build
           npm --prefix backend run test:bulk-mail-retention
+
+      - name: Verify ADR-031 grouped mock dispatch and recovery
+        env:
+          MAIL_PROVIDER: mock
+          REAL_MAIL_SEND_ENABLED: 'false'
+        run: npm --prefix backend run test:bulk-mail-groups
 
   e2e:
     name: Critical E2E (${{ matrix.mail_result }})
