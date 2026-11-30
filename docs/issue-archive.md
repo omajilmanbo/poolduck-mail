@@ -90,6 +90,7 @@ GitHub Issue 是 Scope、状态、验收标准和讨论记录的权威来源；�
 | [#183](https://github.com/omajilmanbo/poolduck-mail/issues/183) | 在授权历史中展示修正依据、有效动作并提供管理员操作入口 | 依赖 #182 的契约 | 现行角色边界已确认 |
 | #195 | 修复本地跨端口平台控制台读取邮件模式与环境失败 | 本地实现；实时状态见 GitHub | 否，沿用现有只读接口与权限 |
 | #231 | 修复租户登录页首次加载时已输入的租户码被清空 | 实时状态见 GitHub | 否 |
+| [#205](https://github.com/omajilmanbo/poolduck-mail/issues/205) | 操作记录 CSV 沿用当前表单筛选，按所选操作者精确导出 | D11 已选 A。实时状态见 GitHub | 选择已确认 |
 | [#240](https://github.com/omajilmanbo/poolduck-mail/issues/240) | 租户操作记录默认显示最近七天，可按中文操作类型、结果和本租户可见账号筛选 | 实时状态见 GitHub | 否 |
 
 后续所有产品能力、用户体验和业务流程改进 Issue 均追加到本节。
