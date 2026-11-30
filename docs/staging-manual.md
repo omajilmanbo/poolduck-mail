@@ -399,9 +399,11 @@ approval=(--approved-synthetic-staging --commit "$CANDIDATE" --database "$STAGIN
 python3 deploy/staging/deploy.py "${approval[@]}" --check
 : "${RELEASE:?select the prepared artifact directory}" "${LOCK_SHA256:?set the digest from the selected release record}"
 pair=(--release "$RELEASE" --lock-sha256 "$LOCK_SHA256")
-python3 deploy/staging/deploy.py "${approval[@]}" "${pair[@]}"
-# 仅在需要初始化或修复合成夹具时，给上一条命令追加 --seed。
+python3 deploy/staging/deploy.py "${approval[@]}" "${pair[@]}" --fixture-credentials "${FIXTURE_FILE:?private fixture file required}"
+# 首次创建三组合成夹具时追加 --seed，并使用六账号专用的私有文件。
 ```
+
+凭据文件由操作者在 checkout 外的受限目录从私有保管处准备，Unix 权限 0600。文件内容为 UTF-8 JSON 对象；键由订阅场景 `active`、`suspended`、`expired` 与角色 `operator`、`tenant_manager` 用点连接。每个账号使用独立随机值，例如分别生成 32 个随机字节并编码为 hex。脚本接受 24–128 个可打印、无空格的 ASCII 字符。常规发布文件只需 `active.operator`，首次播种需要六个键。凭据通过标准输入交给一次性子进程。浏览器验收从私有保管处分角色取用。重复播种保留既有账号的密码、角色和停用状态；既有账号的轮换或停用由负责人另行决定。
 
 `--check` 只读检查源码与基础 Compose 模型。实际部署先做同一预检，再验证并载入发布归档。预检拒绝脏 checkout、缺项、示例密钥、Shell 的 Compose/应用覆盖和非本机 Docker endpoint。脚本在内存中核对 Compose 展开后的 backend、postgres 环境与批准的数据库，检查 mock、关闭真实投递、内部端口、后端 API/CORS origin 和前端同源路径 `/`。最终模型只允许用清单里的两个镜像 ID 取代构建定义；启动使用 `--no-build --pull never`，随后核对运行容器的 ID 和 Node 补丁版本。它无法从库名判断数据来源，数据与窗口仍由操作者确认。整个窗口固定 checkout 和 `.env`，只使用这一份目录；并行脚本会因目录锁返回非零。
 
@@ -460,7 +462,7 @@ done
 
 ```bash
 dc exec -T backend npm run db:deploy
-dc exec -T backend npm run staging:seed
+dc exec -T backend npm run staging:seed < "${SEED_FIXTURE_FILE:?private six-account file required}"
 ```
 
 `staging:seed` 仅写入 synthetic `.example.local` 测试数据，并准备 active、suspended、expired 三类订阅状态用于 Staging 验证。
@@ -470,10 +472,10 @@ dc exec -T backend npm run staging:seed
 脚本逐个检查四项服务的健康状态、Caddy 到 `/health` 与 `/healthz` 的路由，再在 backend 内通过回环地址调用现有 API smoke。人工接管可执行：
 
 ```bash
-dc exec -T backend npm run smoke:api -- --staging >/dev/null 2>&1
+dc exec -T backend npm run smoke:api -- --staging < "${SMOKE_FIXTURE_FILE:?private operator file required}" >/dev/null 2>&1
 ```
 
-成功的主动冒烟会登录合成 operator，产生新的 session、审计和幂等记录，以及 2 条扫码、2 个邮件任务（取消和 mock 成功各 1 个）、1 次 mock 调用。迁移重跑不新增已完成迁移，seed 按固定身份更新，可能刷新时间戳和密码哈希。失败或中断的 smoke 可能已写入部分记录，重跑前先核对；不要删除已有历史。仅需检查服务状态时使用 `dc ps` 和健康端点。
+成功的主动冒烟会登录合成 operator，产生新的 session、审计和幂等记录，以及 2 条扫码、2 个邮件任务（取消和 mock 成功各 1 个）、1 次 mock 调用。迁移重跑不新增已完成迁移，seed 保留既有账号的认证状态，其他合成记录可能刷新时间戳。失败或中断的 smoke 可能已写入部分记录，重跑前先核对；不要删除已有历史。仅需检查服务状态时使用 `dc ps` 和健康端点。
 
 另在批准的真实 Staging 窗口完成人工入口检查：
 
@@ -487,14 +489,10 @@ echo | openssl s_client -connect app.poolducktest.com:443 -servername app.pooldu
 
 业务检查按 `docs/testing.md` 的 Staging smoke 清单执行；部署记录保存在 `docs/testing/staging-smoke-<date>.md`。同时确认响应包含已批准的安全头、登录 Cookie 带 `Secure`，并从外部验证 `3000`、`3001`、`5432` 不可访问。若后续清单新增尚未实现的 API，记录为“实现未完成”，不要改用真实数据绕过。
 
-在已确认使用 mock 的 Staging 栈中，用 3.5 写入的 active 合成账号执行 API 冒烟。脚本从容器的 `API_BASE_URL` 经过 HTTPS 代理访问应用，并从同一数据库核对任务与发送尝试。合成账号密码见测试手册第 5 节。
+使用 active 场景的专用 operator。容器内冒烟访问其回环 API，并在同一数据库核对取消任务和 mock 调用；公网 HTTPS 的验证见本节前述健康检查。
 
 ```bash
-: "${API_SMOKE_PASSWORD:?set the synthetic Staging seed password}"
-dc exec -T -e API_SMOKE_TENANT_CODE=5A6E000001 \
-  -e API_SMOKE_IDENTIFIER=staging-active-operator -e API_SMOKE_PASSWORD="$API_SMOKE_PASSWORD" \
-  -e API_SMOKE_LOCATION_ID=5A6E0001 -e API_SMOKE_SCAN_CODE=E01K0ABC20001 \
-  -e API_SMOKE_UNMAPPED_SCAN_CODE=E01K0ABC29999 backend npm run smoke:api
+dc exec -T backend npm run smoke:api -- --staging < "${SMOKE_FIXTURE_FILE:?private operator file required}"
 ```
 
 ### 3.7 HTTPS 回滚

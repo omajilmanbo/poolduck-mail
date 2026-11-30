@@ -43,6 +43,23 @@ def command(args, *, stdin=None, capture=False, env=None):
     return result.stdout
 
 
+def fixture_credentials(path, seed):
+    require(path and path.is_file() and not path.is_symlink()
+            and ROOT not in path.resolve().parents, "private fixture file outside checkout required")
+    require(os.name == "nt" or path.stat().st_mode & 0o077 == 0, "restrict fixture file permissions")
+    keys = {f"{state}.{role}" for state in ("active", "suspended", "expired")
+            for role in ("operator", "tenant_manager")}
+    try:
+        values = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        raise Stopped("invalid private fixture file") from None
+    require(isinstance(values, dict) and set(values) <= keys and "active.operator" in values
+            and (not seed or set(values) == keys)
+            and all(isinstance(v, str) and re.fullmatch(r"[!-~]{24,128}", v) for v in values.values())
+            and len(set(values.values())) == len(values), "invalid or shared private fixture credentials")
+    return values if seed else {"active.operator": values["active.operator"]}
+
+
 def checkout(commit):
     require(Path.cwd().resolve() == ROOT, "run from approved checkout root")
     require(not any(k in os.environ for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")),
@@ -277,6 +294,9 @@ class Deployment:
         self.step("checkout", lambda: checkout(args.commit))
         print(f"commit={args.commit}", flush=True)
         self.step("config", self.config)
+        if args.fixture_credentials or not args.check:
+            self.stage = "config"
+            self.credentials = fixture_credentials(args.fixture_credentials, args.seed)
         if not args.check:
             with deployment_lock():
                 self.deploy()
@@ -290,12 +310,23 @@ class Deployment:
             self.run_compose("exec", "-T", "backend", "npm", "run", *args)
 
         self.step("migration", lambda: npm("db:deploy"))
+        def fixture_npm(credentials, *args):
+            # Compose uses stdin for the verified overlay. Resolve its container first,
+            # then deliver only the requested role credentials on the exec process's stdin.
+            cid = self.run_compose("ps", "-q", "backend", capture=True).strip()
+            require(re.fullmatch("[0-9a-f]{12,64}", cid), "expected one backend container")
+            image = command([*self.docker, "inspect", "--format", "{{.Image}}", cid], capture=True).strip()
+            require(image == self.images["backend"], "fixture backend image mismatch")
+            command([*self.docker, "exec", "-i", cid, "npm", "run", *args],
+                    stdin=json.dumps(credentials))
+
         if self.args.seed:
-            self.step("seed", lambda: npm("staging:seed"))
+            self.step("seed", lambda: fixture_npm(self.credentials, "staging:seed"))
         else:
             print("stage=seed result=skipped")
         self.step("health", self.health)
-        self.step("smoke", lambda: npm("smoke:api", "--", "--staging"))
+        self.step("smoke", lambda: fixture_npm({"active.operator": self.credentials["active.operator"]},
+                                               "smoke:api", "--", "--staging"))
 
 
 class Arguments(argparse.ArgumentParser):
@@ -308,6 +339,7 @@ def main():
     parser.add_argument("--approved-synthetic-staging", action="store_true")
     parser.add_argument("--commit", required=True, help="approved full Git SHA")
     parser.add_argument("--database", required=True, help="approved Compose PostgreSQL database name")
+    parser.add_argument("--fixture-credentials", type=Path, help="private synthetic credential JSON outside checkout")
     parser.add_argument("--seed", action="store_true", help="upsert the three synthetic tenant fixtures")
     parser.add_argument("--check", action="store_true", help="validate checkout and effective config only")
     parser.add_argument("--release", type=Path, help="selected release.py artifact directory")

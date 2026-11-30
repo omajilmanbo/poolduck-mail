@@ -1,7 +1,8 @@
 import { PrismaClient } from "@prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
 import argon2 from "argon2";
-import { activeTenant, stagingPassword } from "./staging-fixture.mjs";
+import { activeTenant } from "./staging-fixture.mjs";
+import { readStagingCredentials } from "./staging-credentials.mjs";
 import { config } from "dotenv";
 import { seedSyntheticSubscription } from "./synthetic-subscriptions.mjs";
 
@@ -9,9 +10,12 @@ config({ path: "../.env", quiet: true });
 config({ path: ".env", quiet: true });
 config({ path: ".env.local", override: true, quiet: true });
 
-const DATABASE_URL =
-  process.env.DATABASE_URL ??
-  "postgresql://poolduck_local:poolduck_local_password@localhost:5432/poolduck_mail";
+const DATABASE_URL = process.env.DATABASE_URL;
+if (!DATABASE_URL || !["test", "staging"].includes(process.env.APP_ENV) ||
+    (process.env.APP_ENV === "staging" && (process.env.MAIL_PROVIDER !== "mock" || process.env.REAL_MAIL_SEND_ENABLED !== "false"))) {
+  throw new Error("Staging seed requires an explicit test database or mock Staging database.");
+}
+const passwords = readStagingCredentials(true);
 
 const adapter = new PrismaPg({ connectionString: DATABASE_URL });
 const prisma = new PrismaClient({ adapter });
@@ -79,45 +83,16 @@ const tenants = [
   },
 ];
 
-async function upsertUser({ id, tenantId, username = null, email, passwordHash, role }) {
-  const existingByIdentity = await prisma.user.findUnique({
-    where: username
-      ? { tenantId_username: { tenantId, username } }
-      : { tenantId_email: { tenantId, email } },
-    select: { id: true },
+async function ensureFixtureUser({ id, tenantId, username = null, email, password, role }) {
+  const user = await prisma.user.upsert({
+    where: { id },
+    update: {},
+    create: { id, tenantId, username, email, role, status: "active", passwordHash: await argon2.hash(password, { type: argon2.argon2id }) },
+    select: { tenantId: true, username: true, email: true, role: true },
   });
-  const existing =
-    existingByIdentity ??
-    (await prisma.user.findUnique({
-      where: { id },
-      select: { id: true },
-    }));
-
-  if (existing) {
-    return prisma.user.update({
-      where: { id: existing.id },
-      data: {
-        tenantId,
-        username,
-        email,
-        passwordHash,
-        role,
-        status: "active",
-      },
-    });
+  if (user.tenantId !== tenantId || user.role !== role || user.username !== username || user.email !== email) {
+    throw new Error("Existing identity does not match the expected synthetic user.");
   }
-
-  return prisma.user.create({
-    data: {
-      id,
-      tenantId,
-      username,
-      email,
-      passwordHash,
-      role,
-      status: "active",
-    },
-  });
 }
 
 async function upsertLocation({ id, tenantId, code, name, type }) {
@@ -217,7 +192,7 @@ function subscriptionDates(status) {
   };
 }
 
-async function seedTenant(tenant, passwordHash, now) {
+async function seedTenant(tenant, now) {
   const countedLocations = await prisma.location.count({
     where: { tenantId: tenant.id, status: { not: "purged" } },
   });
@@ -246,17 +221,17 @@ async function seedTenant(tenant, passwordHash, now) {
     ...subscriptionDates(tenant.subscriptionStatus),
   }, now);
 
-  await upsertUser({
+  await ensureFixtureUser({
     ...tenant.tenantManager,
     tenantId: tenant.id,
-    passwordHash,
+    password: passwords[tenant.subscriptionStatus + ".tenant_manager"],
     role: "tenant_manager",
   });
 
-  await upsertUser({
+  await ensureFixtureUser({
     ...tenant.operator,
     tenantId: tenant.id,
-    passwordHash,
+    password: passwords[tenant.subscriptionStatus + ".operator"],
     role: "operator",
   });
 
@@ -289,11 +264,9 @@ async function seedTenant(tenant, passwordHash, now) {
 }
 
 async function main() {
-  const passwordHash = await argon2.hash(stagingPassword);
-
   const now = Date.now();
   for (const tenant of tenants) {
-    await seedTenant(tenant, passwordHash, now);
+    await seedTenant(tenant, now);
   }
 
   console.log("Staging synthetic seed completed (3 tenants).");
@@ -303,7 +276,7 @@ main()
   .finally(async () => {
     await prisma.$disconnect();
   })
-  .catch((error) => {
-    console.error(error);
+  .catch(() => {
+    console.error("Staging fixture seed failed; check the private input and expected identities.");
     process.exitCode = 1;
   });

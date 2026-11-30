@@ -428,10 +428,10 @@ migration、运行生产取消/领取 SQL 与两个真实 worker 实例、演练
 
 ## 5. Staging seed data
 
-Staging verification uses `npm run staging:seed` from `backend/`, or the container equivalent:
+For first-time setup, run the following shell command from the checkout using the private file described in [the Staging manual](staging-manual.md).
 
-```powershell
-docker compose -f docker-compose.yml -f docker-compose.staging.yml exec -T backend npm run staging:seed
+```bash
+docker compose -p poolduck-mail-staging -f docker-compose.yml -f docker-compose.staging.yml exec -T backend npm run staging:seed < "${SEED_FIXTURE_FILE:?required}"
 ```
 
 The command is idempotent and writes only synthetic `.example.local` data. It prepares these fixed accounts:
@@ -439,8 +439,7 @@ The command is idempotent and writes only synthetic `.example.local` data. It pr
 每个表中列出的 staging operator 都只被显式分配到同一行的合成 Location ID；seed 不会为任何其他 operator 自动授权全部地点。
 
 登录页使用 `tenant_code + identifier + password`。`tenant_manager` 没有 username，`identifier`
-必须填写邮箱；operator 优先使用 username，也可以使用同一行的可选邮箱。所有 Staging 合成账号的密码均为
-`PoolduckStaging123!`。
+必须填写邮箱；operator 优先使用 username，也可以使用同一行的可选邮箱。每个账号从私有保管处取得独立凭据。
 
 | Subscription | tenant_code | tenant_manager identifier（email） | operator identifier（username） | operator 可选 email |
 |---|---|---|---|---|
