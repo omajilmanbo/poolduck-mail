@@ -10,7 +10,13 @@ async function mockWorkspace(page: Page, role = 'tenant_manager') {
     const path = new URL(route.request().url()).pathname;
     switch (path) {
       case '/api/auth/me':
-        return route.fulfill({ json: { user: { role, email: 'synthetic@example.local' } } });
+        return route.fulfill({ json: { user: {
+          user_id: '33333333-3333-4333-8333-333333333333',
+          tenant_code: '10CA000001',
+          username: null,
+          role,
+          email: 'synthetic@example.local',
+        } } });
       case '/api/license/check':
         return route.fulfill({ json: { status: 'active', plan: 'mvp', can_send: true } });
       case '/api/locations':
@@ -24,6 +30,7 @@ async function mockWorkspace(page: Page, role = 'tenant_manager') {
         return route.fulfill({ json: emptyHistory });
       case '/api/locations/' + firstLocation + '/people':
       case '/api/locations/' + exportLocation + '/people':
+      case '/api/users':
         return route.fulfill({ json: [] });
       default:
         return route.abort();
