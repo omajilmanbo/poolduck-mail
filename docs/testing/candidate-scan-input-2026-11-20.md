@@ -19,13 +19,13 @@
 
 **Windows 布局证据与浏览器证据相互独立。** 在 Windows build 26300 只读查询系统布局 DLL 的扫描码、虚拟键和字符表。按相应国家键位、Caps Lock 关闭、直接输入 ASCII 的条件，US QWERTY（`kbdus`）、日本 106（`kbd106`）、法国传统 AZERTY（`kbdfr`）、德国 QWERTZ（`kbdgr`）均逐字符还原上表 E/X 两串及全部 32 个合法人员码字符。例如法式主键区的数字 1 需 Shift，其他三种不需；将 US 键位套入法式表的负对照未能还原原码。未切换系统布局或输入法。软件解码、布局表和浏览器模拟键入**不等于**实物扫码枪、USB HID 报文、打印件或现场 IME 验证；不据此设型号白名单。
 
-## Q05 / D16 待产品负责人裁定
+## Q05 / D16 已裁定：采用 A
 
 - **载荷。** [ADR-015](../decisions/ADR-015-scanner-compatible-action-code-payload.md) 允许完整载荷无后缀，也允许单个 CR、LF 或 CRLF；[ADR-022](../decisions/ADR-022-short-entry-exit-action-code.md) 与 [#150 的批准](https://github.com/omajilmanbo/poolduck-mail/issues/150#issuecomment-6211840761)将载荷确定为 13 位 E/X 加人员码，不双读旧 V2。[候选解析器](../../backend/src/scan-events/scan-events.service.ts#L732-L749)处理的是请求里已有的字符串。允许字面换行后缀，不代表设备发出的 CR 或 LF 一定在浏览器中成为 Enter 按键事件。[#117 的批准记录](https://github.com/omajilmanbo/poolduck-mail/issues/117#issuecomment-5199790819)明确 #118–#120 的双读、迁移和发布计划已关闭为 not planned，不能作为实测或新的交互决定。
-- **提交。** [现场需求 §3.3.3](../requirements.md)写的是「扫码枪输入后自动发送，或回车触发发送，无需人工点击」。这句出自 [#7 的需求修订](https://github.com/omajilmanbo/poolduck-mail/commit/dbfb5a540e52d40e140c4d8484e8b5264782c158)，并未定义无终止键时以第 13 个字符为提交信号。
+- **提交。** [现场需求 §3.3.3](../requirements.md)现已明确：推荐设备在完整动作码后追加 Enter；没有结束后缀时由操作员按回车或点击提交，第 13 个字符本身不是提交信号。[#7 的旧需求修订](https://github.com/omajilmanbo/poolduck-mail/commit/dbfb5a540e52d40e140c4d8484e8b5264782c158)曾把扫码输入后的自动发送与回车触发并列，但没有定义无终止键时以第 13 个字符为提交信号。
 - **队列。** [#61 的人工决定](https://github.com/omajilmanbo/poolduck-mail/issues/61#issuecomment-5053228826)取消的是扫码事务完成后的人工「发送」按钮。[ADR-017](../decisions/ADR-017-scan-send-cancellation-grace-period.md)将首次发送改为成功提交后进入 10 秒可取消等待期，未取消才由 worker 到期领取。两者均未规定前端何时认定输入结束。
 
-**D16 等待产品负责人决定无后缀输入的提交时点。**
+**2026-11-30，产品负责人决定采用 A。**
 
-- **A（建议）** 现场配置扫码枪在完整动作码后输出一个浏览器可识别的 Enter。无后缀时由操作员手动按回车或点「提交扫码」。候选已有这两条路径。
-- **B** 增加识别完整无后缀动作码后自动提交一次。若采用，需要同时明确手输、粘贴、随后的 Enter 和连续扫码的处理方式，避免多发或漏发。
+- **采用 A。** 现场配置扫码枪在完整动作码后输出一个浏览器可识别的 Enter。无后缀时由操作员手动按回车或点「提交扫码」。候选已有这两条路径，录入第 13 个字符时不自动触发。
+- **不采用 B。** 不增加识别完整无后缀动作码后自动提交的逻辑，避免手输、粘贴、随后的 Enter 或连续扫码引发多发或漏发。
