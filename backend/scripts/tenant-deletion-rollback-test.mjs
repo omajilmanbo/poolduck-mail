@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { applySyntheticMigrations } from './synthetic-migrations.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -23,12 +23,11 @@ try {
   await admin.query(`CREATE DATABASE "${name}"`);
   const testUrl = new URL(sourceUrl);
   testUrl.pathname = `/${name}`;
-  execFileSync(process.execPath, [path.join(root, 'node_modules', 'prisma', 'build', 'index.js'), 'migrate', 'deploy'], {
-    cwd: root, env: { ...process.env, DATABASE_URL: testUrl.toString() }, stdio: 'pipe',
-  });
   const db = new Client({ connectionString: testUrl.toString() });
   await db.connect();
   try {
+    // Exercise the original down scripts against the ADR-023 schema they reverse.
+    await applySyntheticMigrations(db, { through: '20261020030000_index_tenant_staging_purge_foreign_keys' });
     const tenantId = randomUUID();
     await db.query(`INSERT INTO tenants (id, tenant_code, name, status, location_limit, updated_at)
       VALUES ($1, '10PDRBK001', 'Synthetic', 'staging_deleting', 1, CURRENT_TIMESTAMP)`, [tenantId]);

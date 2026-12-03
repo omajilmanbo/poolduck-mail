@@ -131,6 +131,40 @@ jobs:
       - name: Verify scan warnings through the authorized history API
         run: npm --prefix backend run test:scan-action-history
 
+      - name: Check out pinned application for the bulk retention rollback test
+        uses: actions/checkout@v4
+        with:
+          ref: 8ac799aababae5847c82190a0cfc612b6f1a5287
+          path: bulk-retention-baseline
+          persist-credentials: false
+
+      - name: Verify ADR-031 bulk retention and application rollback on synthetic PG16
+        env:
+          MAIL_PROVIDER: mock
+          REAL_MAIL_SEND_ENABLED: 'false'
+          BULK_RETENTION_BASELINE_DIST: ${{ github.workspace }}/bulk-retention-baseline/backend/dist
+        run: |
+          npm --prefix bulk-retention-baseline/backend ci
+          npm --prefix bulk-retention-baseline/backend run build
+          npm --prefix backend run test:bulk-mail-retention
+
+      - name: Check out the reviewed mock application with regrouping and concurrent stop
+        uses: actions/checkout@v4
+        with:
+          ref: 3d3dab74ac7897d42093da552c9d981f594e999c
+          path: bulk-retention-review
+          persist-credentials: false
+
+      - name: Verify upgrade and rollback from the reviewed mock application
+        env:
+          MAIL_PROVIDER: mock
+          REAL_MAIL_SEND_ENABLED: 'false'
+          BULK_RETENTION_BASELINE_DIST: ${{ github.workspace }}/bulk-retention-review/backend/dist
+        run: |
+          npm --prefix bulk-retention-review/backend ci
+          npm --prefix bulk-retention-review/backend run build
+          node backend/scripts/bulk-mail-retention-test.mjs --review-baseline
+
       - name: Verify ADR-031 grouped mock dispatch and recovery
         env:
           MAIL_PROVIDER: mock
