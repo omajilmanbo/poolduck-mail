@@ -100,7 +100,7 @@ CAPACITY_MONITOR_SAMPLES=420 deploy/staging/capacity-monitor.sh \
   /opt/poolduck-mail/metrics/capacity/<run-id>-host.tsv
 ```
 
-负载机同步记录本机 CPU、可用内存与时段（Windows 见 6.2）。按场景设置 `CAPACITY_SCENARIO`、`CAPACITY_STEPS`、`CAPACITY_STEP_SECONDS` 后运行
+负载机同步记录本机 CPU、可用内存与时段（Windows 见 6.2）。若权限不足，在报告填“负载机余量未知”。按场景设置 `CAPACITY_SCENARIO`、`CAPACITY_STEPS`、`CAPACITY_STEP_SECONDS` 后运行
 `npm run capacity:run`。保存 JSON 输出时权限设为 `0600`；先人工扫描敏感信息，再决定是否提交聚合摘要。
 
 测试结束后把负载输出中的 `run_started_at/run_finished_at` 传给 backend 容器：
