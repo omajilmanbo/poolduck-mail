@@ -437,6 +437,7 @@ tenant 查询。响应只包含 tenant/subscription/额度/脱敏 manager 摘要
 - `limit` 默认 25、最大 100；按 `created_at DESC, id DESC` 稳定分页，响应为 `{ items, next_cursor }`。游标绑定筛选条件；无效或混用筛选条件返回 `INVALID_CURSOR`
 - 每行仅含 `audit_id`、管理员内部 ID、目标租户内部 ID 与可用的平台租户摘要、action、result、资源类型/安全 ID、经白名单复核的元数据及创建时间。Staging 租户已清理时摘要为 `null`，仍可显示安全清理结果。不返回邮箱、邮件正文、人员、扫码、租户 `audit_logs`、token 或任意原始元数据
 - 每次成功查询写一条最小 `platform.audit.query` 审计，仅记录管理员内部 ID 和返回数量；审计写入失败时查询失败，不提供导出或修改接口
+- 筛选 `action=platform.record_retention.run` 可在新执行记录的 `metadata.counts` 读取 `bulk_families`（本轮销毁的批次数）、`bulk_backlog`（仍逾期的批次数）和 `unsafe_bulk_families`（其中调用或状态尚不安全的批次数）。`scan_families`、`business_audits` 和 `platform_audits` 分别给出另三类清理量。
 
 ### PATCH `/api/platform/tenants/{tenant_code}/subscription`
 
@@ -453,7 +454,8 @@ tenant 查询。响应只包含 tenant/subscription/额度/脱敏 manager 摘要
 - `APP_ENV=production`：以数据库时间原子设置 tenant `status=pending_delete`、`deleted_at`、`purge_after=deleted_at + interval '1 year'` 及删除前 tenant/订阅状态快照，同时将订阅改为 `suspended`
 - 目标 `subscription.status=active` 时返回 `409 PLATFORM_TENANT_ACTIVE_SUBSCRIPTION`，不修改 tenant 或订阅；`trial`、`expired`、`suspended` 可继续删除。检查与删除写入位于同一租户锁定事务中
 - Production 返回 `{ tenant_code, status: "pending_delete", deleted_at, purge_after, idempotency_replayed }`；重复删除不重置期限或重复修改订阅
-- Production 待删除窗口内，现存扫码/邮件家族与租户业务审计暂停日常一年到期清理；到期终结时销毁在线记录，仅保留基本对象非 PII 墓碑。平台审计按自身一年期限处理，未结束的删除流程关联记录暂缓清理。数据库备份生命周期另行决定
+- Production 待删除窗口内，现存扫码/邮件家族、群发批次与租户业务审计暂停日常一年到期清理；到期终结时销毁在线记录，仅保留基本对象非 PII 墓碑。平台审计按自身一年期限处理，未结束的删除流程关联记录暂缓清理。数据库备份生命周期另行决定
+- Staging 清理遇到群发在途、未闭合或缺少完整证据时返回 `409 TENANT_PURGE_BULK_MAIL_UNSAFE`，租户保持 `staging_deleting`。条件满足后可用同一删除入口重新验密并重试。
 - `APP_ENV=staging` 且 `STAGING_TENANT_DELETE_ENABLED=true`：先持久化 `staging_deleting` 和订阅 `suspended`，再事务性删除目标当前对象及全部历史。成功返回 `{ tenant_code, status: "deleted", deleted_at: null, purge_after: null, idempotency_replayed }`；相同租户重复请求仍须重新验密后安全重放。失败时保留阻断状态供重新验密重试；无恢复接口
 - Staging 未启用开关或其他环境返回 `PLATFORM_TENANT_DELETE_ENV_UNAVAILABLE`；该接口不接受客户端选择环境
 - 错误密码返回 `PLATFORM_DELETE_PASSWORD_INVALID`，请求期间失效的 Session 返回 `PLATFORM_DELETE_SESSION_INVALID`；未知 tenant 返回 `PLATFORM_TENANT_NOT_FOUND`，已终结 tenant 返回 `PLATFORM_TENANT_PENDING_DELETE`

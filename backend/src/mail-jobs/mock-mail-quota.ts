@@ -39,16 +39,23 @@ export async function checkMockMailQuota(tx: Prisma.TransactionClient, requested
     if (!policy) throw new Error('Missing mock quota');
     const addressCount = groupMaximum === undefined ? requested
       : Math.min(requested, groupCapacity(groupMaximum, policy.addresses, policy.daily));
+    await tx.$executeRaw`DELETE FROM mock_mail_retired_usage
+      WHERE minute_utc < date_trunc('day', statement_timestamp() AT TIME ZONE 'UTC')`;
+    // Read both sources in one snapshot: a concurrent cleanup transfers a
+    // reservation from its attempt to the minute total in one transaction.
     const [usage] = await tx.$queryRaw<Array<{ now: Date; requests: number; addresses: number; daily: number }>>`
       WITH usage AS (
-        SELECT provider_invoked_at AS at, 1 AS addresses FROM mail_delivery_attempts
+        SELECT provider_invoked_at AS at, 1 AS requests, 1 AS addresses FROM mail_delivery_attempts
         WHERE rfc_message_id IS NULL AND provider_invoked_at >= date_trunc('day', statement_timestamp() AT TIME ZONE 'UTC')
         UNION ALL
-        SELECT quota_reserved_at, target_count FROM bulk_mail_attempts
+        SELECT quota_reserved_at, 1, target_count FROM bulk_mail_attempts
         WHERE quota_reserved_at >= date_trunc('day', statement_timestamp() AT TIME ZONE 'UTC')
+        UNION ALL
+        SELECT minute_utc, requests, addresses FROM mock_mail_retired_usage
+        WHERE minute_utc >= date_trunc('day', statement_timestamp() AT TIME ZONE 'UTC')
       )
       SELECT statement_timestamp() AT TIME ZONE 'UTC' AS now,
-        COUNT(*) FILTER (WHERE at >= date_trunc('minute', statement_timestamp() AT TIME ZONE 'UTC'))::float8 AS requests,
+        COALESCE(SUM(requests) FILTER (WHERE at >= date_trunc('minute', statement_timestamp() AT TIME ZONE 'UTC')), 0)::float8 AS requests,
         COALESCE(SUM(addresses) FILTER (WHERE at >= date_trunc('minute', statement_timestamp() AT TIME ZONE 'UTC')), 0)::float8 AS addresses,
         COALESCE(SUM(addresses), 0)::float8 AS daily
       FROM usage`;

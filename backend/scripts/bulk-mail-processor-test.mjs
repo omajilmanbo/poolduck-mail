@@ -7,6 +7,7 @@ import { PrismaService } from '../dist/prisma.service.js';
 import { BulkMailService } from '../dist/bulk-mail/bulk-mail.service.js';
 import { BulkMailProcessor } from '../dist/bulk-mail/bulk-mail-processor.service.js';
 import { MockBulkMailProvider } from '../dist/bulk-mail/mock-bulk-mail.provider.js';
+import { RecordRetentionService } from '../dist/retention/record-retention.service.js';
 import { AuditService } from '../dist/audit/audit.service.js';
 import { LocationAccessService } from '../dist/location-access/location-access.service.js';
 import { LicenseService } from '../dist/license/license.service.js';
@@ -318,6 +319,7 @@ async function exercise(db, otherDb) {
     // Age previous reservations in this private fixture instead of waiting for UTC rollover.
     await db.bulkMailAttempt.updateMany({ where: { quotaReservedAt: { not: null } }, data: { quotaReservedAt: new Date(0) } });
     await db.mailDeliveryAttempt.updateMany({ where: { providerInvokedAt: { not: null } }, data: { providerInvokedAt: new Date(0) } });
+    await db.mockMailRetiredUsage.deleteMany();
     await db.mockMailQuota.update({ where: { id: 1 }, data: { requestsPerMinute, addressesPerMinute, addressesPerDay } });
     const [{ now }] = await db.$queryRaw`SELECT statement_timestamp() AT TIME ZONE 'UTC' AS now`;
     if (now.getUTCSeconds() >= 58) await new Promise(done => setTimeout(done, 60_020 - now.getTime() % 60_000));
@@ -392,6 +394,22 @@ async function exercise(db, otherDb) {
   await forceDue(afterReject[2]);
   await second.processDueGroups();
   assert.deepEqual(calls.map(c => c.bcc.length), [1]);
+
+  // This completed batch includes an empty original group whose three target
+  // snapshots moved to the replacement groups after a closed 429.
+  const retention = new RecordRetentionService(db);
+  await db.bulkMailBatch.update({ where: { id: retrySplit.id }, data: { createdAt: new Date('2000-01-01') } });
+  process.env.APP_ENV = 'production';
+  try {
+    await db.bulkMailAttempt.update({ where: { id: rejectedEvidence.id }, data: { providerCallClosedAt: null } });
+    assert.equal(await retention.purgeBulkFamily(retrySplit.tenantId, retrySplit.id), 'blocked');
+    await db.bulkMailAttempt.update({ where: { id: rejectedEvidence.id }, data: { providerCallClosedAt: rejectedEvidence.providerCallClosedAt } });
+    assert.equal(await retention.purgeBulkFamily(retrySplit.tenantId, retrySplit.id), 'deleted');
+    assert.equal(await db.bulkMailAttempt.count({ where: { tenantId: retrySplit.tenantId } }), 0);
+    assert.deepEqual(calls.map(c => c.bcc.length), [1]);
+  } finally {
+    process.env.APP_ENV = 'test';
+  }
 
   await budget(10, 0, 100);
   const zero = await batch(3);
