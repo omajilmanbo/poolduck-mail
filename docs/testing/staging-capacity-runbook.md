@@ -100,7 +100,7 @@ CAPACITY_MONITOR_SAMPLES=420 deploy/staging/capacity-monitor.sh \
   /opt/poolduck-mail/metrics/capacity/<run-id>-host.tsv
 ```
 
-负载机同步记录本机 CPU、可用内存与时段。若权限不足，在报告填“负载机余量未知”。按场景设置 `CAPACITY_SCENARIO`、`CAPACITY_STEPS`、`CAPACITY_STEP_SECONDS` 后运行
+负载机同步记录本机 CPU、可用内存与时段（Windows 见 6.2）。若权限不足，在报告填“负载机余量未知”。按场景设置 `CAPACITY_SCENARIO`、`CAPACITY_STEPS`、`CAPACITY_STEP_SECONDS` 后运行
 `npm run capacity:run`。保存 JSON 输出时权限设为 `0600`；先人工扫描敏感信息，再决定是否提交聚合摘要。
 
 测试结束后把负载输出中的 `run_started_at/run_finished_at` 传给 backend 容器：
@@ -124,6 +124,42 @@ npm run --silent capacity:io -- "$TSV" "$START_UTC" "$END_UTC" 10
 - 每个 Compose 容器分别输出 `block_read`、`block_write`、`network_rx`、`network_tx`。Docker 的 B/kB/MB 等使用十进制，KiB/MiB 等使用二进制，展示值本身经过舍入。
 - `observed_bytes` 是有效采样区间的估算增量，`covered_ms` 是这些区间时长之和。没有有效区间时字节数为 `null`。两端及中间区间全部覆盖时才给出 `window_bytes`，其余填“未知”，保留可用的部分观测。
 - TSV 使用每轮执行 Docker stats 前的 UTC 秒级标签。窗口覆盖按标签计算，实际读取计数的时刻受采集耗时影响。根盘使用率来自 `df`，容器 Block I/O 读写字节来自 Docker。卷 IOPS、I/O 延迟和饱和度需独立证据。
+
+### 6.2 Windows 外部负载机采样
+
+在负载机的普通 PowerShell 中粘贴以下命令。末尾的 `3` 表示约每秒采一次，共三次，可直接空载预检。正式窗口获批后，在独立终端提前启动采样，将次数调到足以覆盖该场景，结束时可按 Ctrl+C。
+
+```powershell
+@'
+import { cpus, freemem } from 'node:os';
+import { setTimeout as wait } from 'node:timers/promises';
+function read() {
+  const cores = cpus();
+  let idle = 0, total = 0;
+  for (const { times } of cores) {
+    idle += times.idle;
+    total += times.user + times.sys + times.idle;
+  }
+  return { utc: new Date().toISOString(), ms: performance.now(), n: cores.length, idle, total };
+}
+let prev = read();
+for (let i = 0; i < Number(process.argv[2]); i++) {
+  await wait(1000);
+  const next = read(), total = next.total - prev.total, idle = next.idle - prev.idle;
+  const valid = next.utc > prev.utc && next.n > 0 && next.n === prev.n && total > 0 && idle >= 0 && idle <= total;
+  const available = freemem();
+  console.log(JSON.stringify({ start_utc: prev.utc, end_utc: next.utc,
+    elapsed_ms: Math.round(next.ms - prev.ms),
+    cpu_busy_pct: valid ? Number((100 * (total - idle) / total).toFixed(1)) : null,
+    available_mib: available > 0 ? Math.floor(available / 1048576) : null }));
+  prev = next;
+}
+'@ | node --input-type=module - 3
+```
+
+每行只输出整机汇总。Windows 上 CPU 总时间取所有逻辑核的 user、sys、idle 之和，中断时间已计入内核时间。可用内存取区间末的读数（MiB）。要留档，可在命令末尾追加 `| Out-File -Encoding utf8 -FilePath "$env:TEMP\loadgen-run01.jsonl"`，每次使用新的文件名。[Node 24.16.0 的 Windows 计时实现](https://github.com/nodejs/node/blob/v24.16.0/deps/uv/src/win/util.c#L621-L627)
+
+按 API 与队列报告的同一 UTC 窗口，选起止均在窗内的完整行，记录实际覆盖时段、有效样本的 CPU 峰值和最低可用内存。中断时保留已输出的完整行，缺口与 `null` 记为未知。窗内没有有效样本时填“负载机余量未知”。空载预检只证明可以采样，9 月 24 日的负载机余量仍未知。
 
 ## 7. 恢复与结果模板
 
