@@ -167,6 +167,12 @@ Local/CI/Staging 合成验证，Production 会拒绝执行。
 
 ## 5. Staging 部署
 
+### #247 首次改密会话失效的发布与回退
+
+- 本项没有数据库迁移、环境变量或新 Secret；现有 `sessions` 表必须可读写。发布前备份，并在仅使用合成账号的本机数据库完成双会话、并发和撤销失败回滚验收。共享 Staging 的发布由 #225 统一执行，本节不是单独启用指令。
+- 新版本会以数据库 Session 状态拒绝旧 access；旧版本仍可能在 token 未到期时接受已撤销 access。切换时避免新旧 Backend 同时服务认证入口；若无法保证，先停止该入口的请求，再完成版本切换并恢复。
+- 如需回退旧版本，先隔离认证入口并等待当时配置的 access token 最长期限流逝，或实施经审核的等效全局失效措施，然后才恢复入口。只回滚镜像会重新开放已撤销但未到期的 access；不得这样操作。数据库中的已撤销 Session 保留，不能为回退而清除撤销时间。
+
 #116 的 A1 免费规格、2 OCPU / 12 GB / 100 GB 扩容结果及回退边界见
 [OCI Staging 参数说明](../infrastructure/oci-staging/README.md)；容量测试方法见
 [`docs/testing/staging-capacity-runbook.md`](testing/staging-capacity-runbook.md)。

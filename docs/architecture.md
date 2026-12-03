@@ -84,7 +84,7 @@
   username 为空。身份字段不能改变数据库记录中的角色
 - tenant_code 不存在、身份不存在、账号停用或密码错误统一返回 `LOGIN_FAILED`；不存在身份仍执行伪 Argon2
   校验。登录尝试按 IP、tenant hash、identifier hash 及组合维度限流，日志不记录原始身份
-- token 中包含 user_id / tenant_id / role
+- token 中包含 user_id / tenant_id / role / session_id；每次租户 access 认证以服务端当前 Session、用户和 tenant 状态判定，不接受无可关联 Session 的旧令牌
 - 后端通过 `JwtAuthGuard` 解析 token，并在请求上下文注入 `tenant_id`、`user_id`、`role`
 - Controller 使用统一的 `@CurrentUser()` 获取认证上下文，业务层不得从 body/query/path 中信任前端传入的 `tenant_id`
 - MVP 提供最小角色判断能力：`@Roles('tenant_manager', 'operator')` + `RolesGuard`
@@ -98,7 +98,7 @@
   禁用或重置同步撤销活动会话，且不允许把任何账号提升为或修改 `tenant_manager`
 - 登录成功后，tenant scope 以后端会话/token 中的 `tenant_id` 为准，业务接口不允许越权切换 tenant
 - 浏览器认证使用 `HttpOnly + SameSite=Lax` Cookie；Production 同时启用 `Secure`。access token 为 15 分钟，refresh token 为 7 天并逐次轮换，数据库仅保存 refresh token 的 SHA-256 哈希，允许多设备独立会话
-- 2026-12-03 已接受 [ADR-013 第 9 节](decisions/ADR-013-platform-admin-control-plane-and-manual-tenant-provisioning.md) 的首次改密会话失效规则：改密提交后租户经理的旧 access/refresh 均立即拒绝，其他用户会话保持有效。运行时代码由 #247 实施；在其合并部署前不得将该规则视为已生效。
+- [ADR-013 第 9 节](decisions/ADR-013-platform-admin-control-plane-and-manual-tenant-provisioning.md) 的 #247 实现：首次改密事务提交后，目标租户经理的旧 access/refresh 均被拒绝，其他用户会话保持有效；登录创建 Session 与改密通过同一用户行写锁排序，refresh 轮换以仍有效的旧哈希为条件。共享 Staging 是否已部署仍以 #225 的发布记录为准。
 - platform_admin 不受任何 tenant subscription 门禁，但账号与 Session 仍有有限 TTL、可禁用和
   全量撤销。MVP 只允许一个 active 平台账号，由 CLI/Runbook 初始化和恢复；TOTP 延后到 #114，
   当前不得创建伪 MFA 标记

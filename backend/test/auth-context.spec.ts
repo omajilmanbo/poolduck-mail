@@ -20,6 +20,7 @@ describe('Auth tenant context', () => {
   const tenantId = '11111111-1111-4111-8111-111111111111';
   const otherTenantId = '22222222-2222-4222-8222-222222222222';
   const userId = '33333333-3333-4333-8333-333333333333';
+  const sessionId = '44444444-4444-4444-8444-444444444444';
   const email = 'operator@example.local';
   const endAt = new Date('2026-12-31T23:59:59.000Z');
 
@@ -108,8 +109,10 @@ describe('Auth tenant context', () => {
     expect(prisma.user.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
-          id: userId,
-          tenantId,
+          id: userId, tenantId,
+          sessions: { some: expect.objectContaining({
+            id: sessionId, tenantId, userId, revokedAt: null,
+          }) },
         },
       }),
     );
@@ -126,6 +129,8 @@ describe('Auth tenant context', () => {
       user_id: userId,
       tenant_id: tenantId,
       role,
+      session_id: sessionId,
+      token_type: 'access',
     });
   }
 

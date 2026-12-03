@@ -247,6 +247,8 @@ describe('Locations API', () => {
       user_id: userId,
       tenant_id: tenantId,
       role: 'operator',
+      session_id: '44444444-4444-4444-8444-444444444444',
+      token_type: 'access',
     });
   }
 

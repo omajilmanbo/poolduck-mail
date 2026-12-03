@@ -51,6 +51,7 @@
   passwordHash
 - 登录身份：10 位 tenant_code 回填与大小写规范化、UUID tenant_id 拒绝、username/email 双模式、无邮箱 operator、tenant_manager email-only、统一
   `LOGIN_FAILED`、伪哈希路径、限流与旧 `email` 请求字段兼容
+- #247 首次改密：双独立会话的旧 access/refresh 在提交后返回 401；旧密码登录、登录/刷新与改密并发、重复改密及撤销失败回滚；无 `session_id` 旧令牌、跨租户会话错配拒绝；同租户其他用户及另一租户会话保持可用。合成数据还要覆盖 `trial`、`active`、`expired`、`suspended` 下认证状态不误变，并采样会话关联查询开销
 - platform 身份：独立邮箱/密码登录、单 active 账号、有限 Session、refresh 轮换/重放、即时撤销、
   tenant/platform token audience 双向拒绝；MVP 不宣称启用 TOTP
 - platform 控制面：tenant 原子创建/幂等、一次性临时密码、subscription/额度乐观并发、

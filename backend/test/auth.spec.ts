@@ -13,7 +13,7 @@ describe('Auth API', () => {
   let app: INestApplication;
   let prisma: {
     tenant: { findUnique: jest.Mock };
-    user: { findFirst: jest.Mock; update: jest.Mock };
+    user: { findFirst: jest.Mock; update: jest.Mock; updateMany: jest.Mock };
     auditLog: { create: jest.Mock };
     session: {
       create: jest.Mock;
@@ -21,12 +21,14 @@ describe('Auth API', () => {
       update: jest.Mock;
       updateMany: jest.Mock;
     };
+    $transaction: jest.Mock;
   };
 
   const tenantId = '11111111-1111-4111-8111-111111111111';
   const tenantCode = '10CA000001';
   const otherTenantId = '22222222-2222-4222-8222-222222222222';
   const userId = '33333333-3333-4333-8333-333333333333';
+  const sessionId = '44444444-4444-4444-8444-444444444444';
   const username = 'local-operator';
   const email = 'operator@example.local';
   const password = 'correct-password';
@@ -48,6 +50,7 @@ describe('Auth API', () => {
       user: {
         findFirst: jest.fn(),
         update: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       auditLog: { create: jest.fn().mockResolvedValue(undefined) },
       session: {
@@ -56,7 +59,9 @@ describe('Auth API', () => {
         update: jest.fn().mockResolvedValue(undefined),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      $transaction: jest.fn(),
     };
+    prisma.$transaction.mockImplementation(async (callback) => callback(prisma));
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
@@ -115,9 +120,12 @@ describe('Auth API', () => {
         where: { tenantId, username, role: 'operator' },
       }),
     );
-    expect(prisma.user.update).toHaveBeenCalledWith(
+    expect(prisma.user.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: userId },
+        where: {
+          id: userId, tenantId, passwordHash,
+          mustChangePassword: false, status: 'active', username, role: 'operator',
+        },
         data: { lastLoginAt: expect.any(Date) },
       }),
     );
@@ -358,7 +366,12 @@ describe('Auth API', () => {
 
     expect(prisma.user.findFirst).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        where: { id: userId, tenantId },
+        where: {
+          id: userId, tenantId,
+          sessions: { some: expect.objectContaining({
+            tenantId, userId, revokedAt: null,
+          }) },
+        },
       }),
     );
   });
@@ -394,6 +407,32 @@ describe('Auth API', () => {
       });
   });
 
+  it('rejects a signed legacy access token without a session id', async () => {
+    prisma.user.findFirst.mockResolvedValue(managerUser());
+    const token = moduleToken({ userId, tenantId, role: 'tenant_manager', includeSession: false });
+
+    await request(app.getHttpServer())
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(401)
+      .expect(({ body }) => expect(body).toMatchObject({ code: 'UNAUTHORIZED' }));
+
+    expect(prisma.user.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('rejects a revoked session access token even while its user remains active', async () => {
+    prisma.user.findFirst.mockImplementation(async ({ where }) =>
+      where.sessions ? null : managerUser({ mustChangePassword: false }),
+    );
+    const token = moduleToken({ userId, tenantId, role: 'tenant_manager' });
+
+    await request(app.getHttpServer())
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(401)
+      .expect(({ body }) => expect(body).toMatchObject({ code: 'UNAUTHORIZED' }));
+  });
+
   it('rotates the refresh token and revokes only the current session on logout', async () => {
     const passwordHash = await argon2.hash(password);
     prisma.tenant.findUnique.mockResolvedValue({ id: tenantId, tenantCode });
@@ -415,8 +454,12 @@ describe('Auth API', () => {
     expect(refreshResponse.headers['set-cookie']).toEqual(
       expect.arrayContaining([expect.stringMatching(/^poolduck_refresh=/)]),
     );
-    expect(prisma.session.update).toHaveBeenCalledWith({
-      where: { id: created.id },
+    expect(prisma.session.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: created.id, tenantId, userId,
+        refreshTokenHash: created.refreshTokenHash,
+        revokedAt: null, expiresAt: { gt: expect.any(Date) },
+      },
       data: {
         refreshTokenHash: expect.not.stringMatching(
           `^${created.refreshTokenHash}$`,
@@ -445,6 +488,7 @@ describe('Auth API', () => {
       passwordHash: DUMMY_TEST_HASH,
       role: 'operator',
       status: 'active',
+      mustChangePassword: false,
       tenant: { tenantCode, status: 'active' },
       ...overrides,
     };
@@ -459,6 +503,7 @@ describe('Auth API', () => {
       passwordHash: DUMMY_TEST_HASH,
       role: 'tenant_manager',
       status: 'active',
+      mustChangePassword: false,
       tenant: { tenantCode, status: 'active' },
       ...overrides,
     };
@@ -468,6 +513,7 @@ describe('Auth API', () => {
     userId: string;
     tenantId: string;
     role: string;
+    includeSession?: boolean;
   }) {
     const jwtService = app.get(JwtService);
     return jwtService.sign({
@@ -475,6 +521,8 @@ describe('Auth API', () => {
       user_id: input.userId,
       tenant_id: input.tenantId,
       role: input.role,
+      token_type: 'access',
+      ...(input.includeSession === false ? {} : { session_id: sessionId }),
     });
   }
 });

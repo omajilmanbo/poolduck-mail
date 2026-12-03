@@ -70,7 +70,8 @@ describe('bulk mail preview, confirmation and records', () => {
       await http.get('/api/bulk-mail/recipients').expect(401);
       await http.get('/api/bulk-mail/availability').expect(401);
       const token = fixture.get(JwtService).sign({ sub: user.user_id, user_id: user.user_id,
-        tenant_id: user.tenant_id, role: user.role });
+        tenant_id: user.tenant_id, role: user.role,
+        session_id: '44444444-4444-4444-8444-444444444444', token_type: 'access' });
       const auth = 'Bearer ' + token;
       const current = { id: user.user_id, role: user.role, tenantId: user.tenant_id, status: 'active',
         username: 'test', tenant: { tenantCode: 'TEST123456', status: 'active' } };

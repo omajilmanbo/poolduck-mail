@@ -377,6 +377,8 @@ describe('Tenant operator lifecycle API', () => {
       user_id: managerId,
       tenant_id: tenantId,
       role,
+      session_id: '44444444-4444-4444-8444-444444444444',
+      token_type: 'access',
     });
   }
 });

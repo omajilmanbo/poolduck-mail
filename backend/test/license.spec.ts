@@ -146,7 +146,11 @@ describe('License API', () => {
       } else {
         expect(response.body).toMatchObject({ status: 'active', plan: 'own-tenant-plan', can_send: true });
       }
-      expect(prisma.user.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: userId, tenantId } }));
+      expect(prisma.user.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: userId, tenantId, sessions: { some: expect.objectContaining({
+          tenantId, userId, revokedAt: null,
+        }) } },
+      }));
       expect(prisma.subscription.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { tenantId } }));
     },
   );
@@ -165,6 +169,8 @@ describe('License API', () => {
       user_id: userId,
       tenant_id: tenantId,
       role,
+      session_id: '44444444-4444-4444-8444-444444444444',
+      token_type: 'access',
     });
   }
 

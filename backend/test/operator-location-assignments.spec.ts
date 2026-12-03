@@ -308,6 +308,8 @@ describe('Operator location assignment API', () => {
       user_id: userId,
       tenant_id: tenantId,
       role,
+      session_id: '44444444-4444-4444-8444-444444444444',
+      token_type: 'access',
     });
   }
 

@@ -30,6 +30,7 @@ import { normalizeTenantCode } from '../tenants/tenant-code.generator';
 
 const DUMMY_PASSWORD_HASH =
   '$argon2id$v=19$m=65536,t=3,p=4$UgDSqK4u6aW1VlnypZuvDw$+J8Xad+ShD8yU2FVCBeeihzR1/yM57cWIt76pnfF8Wk';
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 @Injectable()
 export class AuthService {
@@ -148,20 +149,36 @@ export class AuthService {
 
     const sessionId = randomUUID();
     const tokens = await this.issueTokens(user, sessionId);
-    await this.prisma.session.create({
-      data: {
-        id: sessionId,
-        tenantId: user.tenantId,
-        userId: user.id,
-        refreshTokenHash: this.hashToken(tokens.refreshToken),
-        expiresAt: new Date(Date.now() + this.refreshTtlSeconds() * 1000),
-      },
+    const sessionCreated = await this.prisma.$transaction(async (tx) => {
+      const locked = await tx.user.updateMany({
+        where: {
+          id: user.id,
+          tenantId: user.tenantId,
+          passwordHash: user.passwordHash,
+          mustChangePassword: user.mustChangePassword,
+          status: 'active',
+          role: user.role,
+          ...(identity.kind === 'email'
+            ? { email: identity.value }
+            : { username: identity.value }),
+        },
+        data: { lastLoginAt: new Date() },
+      });
+      if (locked.count !== 1) return false;
+      await tx.session.create({
+        data: {
+          id: sessionId,
+          tenantId: user.tenantId,
+          userId: user.id,
+          refreshTokenHash: this.hashToken(tokens.refreshToken),
+          expiresAt: new Date(Date.now() + this.refreshTtlSeconds() * 1000),
+        },
+      });
+      return true;
     });
-
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: { lastLoginAt: new Date() },
-    });
+    if (!sessionCreated) {
+      return this.failLogin(tenantLookupKey, rawIdentifier, 'CREDENTIAL_CHANGED_DURING_LOGIN');
+    }
 
     await this.audit.record({
       tenantId: user.tenantId,
@@ -226,10 +243,21 @@ export class AuthService {
     }
 
     const tokens = await this.issueTokens(session.user, session.id);
-    await this.prisma.session.update({
-      where: { id: session.id },
+    const rotated = await this.prisma.session.updateMany({
+      where: {
+        id: session.id,
+        tenantId: payload.tenant_id,
+        userId: payload.user_id,
+        refreshTokenHash: this.hashToken(refreshToken),
+        revokedAt: null,
+        expiresAt: { gt: new Date() },
+      },
       data: { refreshTokenHash: this.hashToken(tokens.refreshToken), lastUsedAt: new Date() },
     });
+    if (rotated.count !== 1) {
+      await this.audit.record({ tenantId: payload.tenant_id, actorUserId: payload.user_id, action: 'auth.refresh', resourceType: 'session', resourceId: session.id, result: 'failure', metadata: { reason: 'REVOKED_OR_REPLAYED' } });
+      throw this.invalidToken();
+    }
     await this.audit.record({ tenantId: payload.tenant_id, actorUserId: payload.user_id, action: 'auth.refresh', resourceType: 'session', resourceId: session.id, result: 'success' });
     return {
       ...tokens,
@@ -282,20 +310,26 @@ export class AuthService {
     const passwordHash = await argon2.hash(newPassword, {
       type: argon2.argon2id,
     });
-    await this.prisma.$transaction([
-      this.prisma.user.update({
-        where: { id: user.user_id },
+    await this.prisma.$transaction(async (tx) => {
+      const changed = await tx.user.updateMany({
+        where: { id: user.user_id, tenantId: user.tenant_id, mustChangePassword: true },
         data: { passwordHash, mustChangePassword: false },
-      }),
-      this.prisma.session.updateMany({
+      });
+      if (changed.count !== 1) {
+        throw new HttpException(
+          { code: 'INITIAL_PASSWORD_CHANGE_NOT_REQUIRED', message: '当前账号不需要首次改密' },
+          HttpStatus.CONFLICT,
+        );
+      }
+      await tx.session.updateMany({
         where: {
           tenantId: user.tenant_id,
           userId: user.user_id,
           revokedAt: null,
         },
         data: { revokedAt: new Date() },
-      }),
-    ]);
+      });
+    });
     await this.audit.record({
       tenantId: user.tenant_id,
       actorUserId: user.user_id,
@@ -319,6 +353,15 @@ export class AuthService {
       where: {
         id: payload.user_id,
         tenantId: payload.tenant_id,
+        sessions: {
+          some: {
+            id: payload.session_id,
+            tenantId: payload.tenant_id,
+            userId: payload.user_id,
+            revokedAt: null,
+            expiresAt: { gt: new Date() },
+          },
+        },
       },
       select: {
         id: true,
@@ -374,7 +417,9 @@ export class AuthService {
     try {
       const payload = await this.jwtService.verifyAsync<AuthTokenPayload>(token);
 
-      if (!payload.user_id || !payload.tenant_id || !payload.role || payload.token_type === 'refresh') {
+      if (!payload.user_id || !payload.tenant_id || !payload.role ||
+          payload.token_type === 'refresh' || !payload.session_id ||
+          !UUID_PATTERN.test(payload.session_id)) {
         throw this.invalidToken();
       }
 
