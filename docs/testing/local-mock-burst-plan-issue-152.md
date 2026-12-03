@@ -275,7 +275,7 @@ steady/mixed 使用默认 1,000 ms，burst 使用默认 0 ms。切换 failure �
 
 ## 指标、对账与验收边界
 
-在第二会话执行 `start_queue_watch`，粘贴以下只读查询。每秒刷新，`new_jobs_5s` 为滚动窗口，`backlog` 与 `oldest_due_seconds` 用于判停。该专用库内只有测试流量，只读结果仅含时间和聚合计数。监控窗口运行中可以按 `Ctrl+C` 结束采样，输入 `\q` 后执行停机。也可用相同的两个值在另一个 Bash 中提前备好停机命令。
+在第二会话执行 `start_queue_watch`，粘贴以下只读查询。每秒刷新，`new_jobs_5s` 为滚动窗口，`backlog` 与 `oldest_due_seconds` 用于判停。该专用库内只有测试流量，只读结果仅含时间和聚合计数。监控窗口运行中可以按 `Ctrl+C` 结束采样，输入 `\q` 后执行停机。也可在另一个 Bash 会话复用准备会话的 `TEST_CONTEXT`、`RUN_ID` 和引擎 ID，通过上述核验后提前备好停机命令。
 
 ```sql
 WITH sample AS (SELECT clock_timestamp() AT TIME ZONE 'UTC' AS utc_now),
