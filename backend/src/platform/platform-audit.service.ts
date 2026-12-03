@@ -23,24 +23,31 @@ export class PlatformAuditService {
 
   async record(event: PlatformAuditEvent): Promise<boolean> {
     try {
-      await this.prisma.platformAuditLog.create({
-        data: {
-          platformAdminId: event.platformAdminId ?? null,
-          targetTenantId: event.targetTenantId ?? null,
-          requestId: event.requestId ?? null,
-          action: event.action,
-          resourceType: event.resourceType,
-          resourceId: event.resourceId,
-          result: event.result,
-          metadataJson: this.sanitize(
-            event.metadata ?? {},
-          ) as Prisma.InputJsonValue,
-        },
-      });
+      await this.write(this.prisma, event);
       return true;
     } catch {
       return false;
     }
+  }
+
+  async write(
+    client: Pick<Prisma.TransactionClient, 'platformAuditLog'>,
+    event: PlatformAuditEvent,
+  ): Promise<void> {
+    await client.platformAuditLog.create({
+      data: {
+        platformAdminId: event.platformAdminId ?? null,
+        targetTenantId: event.targetTenantId ?? null,
+        requestId: event.requestId ?? null,
+        action: event.action,
+        resourceType: event.resourceType,
+        resourceId: event.resourceId,
+        result: event.result,
+        metadataJson: this.sanitize(
+          event.metadata ?? {},
+        ) as Prisma.InputJsonValue,
+      },
+    });
   }
 
   sanitize(value: unknown): unknown {

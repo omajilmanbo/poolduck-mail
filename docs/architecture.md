@@ -145,6 +145,7 @@ OCI 真实邮件链路按边界拆为两张主题图：
   终结清理的 location 数量，不是价格、账单、付款或 proration
 - active、inactive、pending deletion location 均占额度，ADR-011 终结清理为 purged 后才释放；
   创建路径使用并发安全门禁，达到上限返回 `LOCATION_LIMIT_REACHED`
+- 平台首次开通将租户、订阅、首位经理、幂等记录和成功审计放在同一数据库事务中。调额在持有租户额度锁的事务内写入新额度、版本和成功审计。已提交开通的同键重放只读取既有业务结果，另行尝试记录该次重放。
 - platform_admin 可提高额度；降低额度不得低于当前计数，否则返回
   `LOCATION_LIMIT_BELOW_CURRENT_USAGE`，且不隐式停用或删除既有地点
 - 未来商业计费由 P3/Future Issue #102 独立规划；除价格展示、收费、支付、发票和结算外，

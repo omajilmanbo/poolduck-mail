@@ -408,7 +408,8 @@ tenant 查询。响应只包含 tenant/subscription/额度/脱敏 manager 摘要
   不接收客户端 UUID/tenant_code
 - 临时密码只在该逻辑操作的成功响应/安全重放中返回；数据库只保存 Argon2 哈希并要求首次登录改密，
   UI 关闭一次性凭据区域后清除
-- 相同 key/请求安全重放原结果；相同 key/不同请求返回 `IDEMPOTENCY_KEY_CONFLICT`
+- 首次开通与 `platform.tenant.create / success`（`replayed: false`）一同提交。数据库拒写成功审计时返回 500，租户、订阅、经理和幂等记录均回滚。
+- 原管理员使用相同 key 和相同规范请求可取回已提交的开通结果。有效幂等记录也可恢复在首次提交后刚到期的初始订阅。重放审计标记 `replayed: true`，该次审计写入失败仍返回 201 和原临时密码。相同 key 对应不同请求返回 `IDEMPOTENCY_KEY_CONFLICT`。
 
 ### GET `/api/platform/tenants/{tenant_code}`
 
@@ -459,6 +460,7 @@ tenant 查询。响应只包含 tenant/subscription/额度/脱敏 manager 摘要
 
 - 入参：正整数 `location_limit`, `version`
 - active/inactive/pending deletion location 均计数，purged 后释放
+- 额度、版本与 `platform.location_limit.update / success` 同事务提交。成功审计拒写时返回 500，保留原额度及版本。成功与拒绝使用相同的安全请求标识规则。
 - 版本冲突返回 409 `PLATFORM_VERSION_CONFLICT`，新额度低于当前计数返回 409 `LOCATION_LIMIT_BELOW_CURRENT_USAGE`。
   两种拒绝均保留额度、版本及地点用量。审计存储可写时，各写入一条 `platform.location_limit.update` /
   `denied` 审计，`metadata.reason` 为对应错误码。拒绝审计沿用由 1–128 个 ASCII 字母、数字、连字符或

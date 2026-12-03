@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiError,
   CreatedPlatformTenant,
@@ -27,7 +27,7 @@ function message(error: unknown) {
     const safe: Record<string, string> = {
       LOCATION_LIMIT_BELOW_CURRENT_USAGE: '新额度不能低于当前地点计数。',
       PLATFORM_VERSION_CONFLICT: '数据已更新，请刷新后重试。',
-      IDEMPOTENCY_KEY_CONFLICT: '本次提交标识已用于其他请求，请重新提交。',
+      IDEMPOTENCY_KEY_CONFLICT: '本次开通已提交过其他资料。请核对并恢复原表单资料后重试。',
       PLATFORM_DELETE_PASSWORD_INVALID: '管理员密码错误，未执行删除。',
       PLATFORM_TENANT_ACTIVE_SUBSCRIPTION: '订阅为 active 的租户不能删除。',
       PLATFORM_TENANT_RESTORE_EXPIRED: '恢复期限已过，无法恢复。',
@@ -66,6 +66,7 @@ export default function PlatformPage() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const openingKey = useRef<string | null>(null);
   const [created, setCreated] = useState<CreatedTenantProvisioning | null>(null);
   const [name, setName] = useState('');
   const [managerEmail, setManagerEmail] = useState('');
@@ -142,13 +143,14 @@ export default function PlatformPage() {
 
   async function createTenant(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!window.confirm(`创建租户“${name}”并开通 ${status} 订阅？`)) return;
+    if (busy || !window.confirm(`创建租户“${name}”并开通 ${status} 订阅？`)) return;
     setBusy(true);
     setError('');
     setCreated(null);
     try {
       const initialName = name.trim();
       const initialManagerEmail = managerEmail.trim().toLowerCase();
+      openingKey.current ??= crypto.randomUUID();
       const result = await api.createTenant(
         {
           name: initialName,
@@ -158,8 +160,9 @@ export default function PlatformPage() {
           end_at: new Date(endAt).toISOString(),
           location_limit: limit,
         },
-        crypto.randomUUID(),
+        openingKey.current,
       );
+      openingKey.current = null;
       setCreated({
         tenant: result,
         initialName,
@@ -170,7 +173,8 @@ export default function PlatformPage() {
       await load();
       setSelectedCode(result.tenant_code);
     } catch (caught) {
-      setError(message(caught));
+      const uncertain = !(caught instanceof ApiError) || caught.status === 0 || caught.status >= 500;
+      setError(uncertain ? '开通结果尚未确认。请保留本页和原表单资料，再次提交以核对结果。' : message(caught));
     } finally {
       setBusy(false);
     }
