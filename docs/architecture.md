@@ -98,6 +98,7 @@
   禁用或重置同步撤销活动会话，且不允许把任何账号提升为或修改 `tenant_manager`
 - 登录成功后，tenant scope 以后端会话/token 中的 `tenant_id` 为准，业务接口不允许越权切换 tenant
 - 浏览器认证使用 `HttpOnly + SameSite=Lax` Cookie；Production 同时启用 `Secure`。access token 为 15 分钟，refresh token 为 7 天并逐次轮换，数据库仅保存 refresh token 的 SHA-256 哈希，允许多设备独立会话
+- 2026-12-03 已接受 [ADR-013 第 9 节](decisions/ADR-013-platform-admin-control-plane-and-manual-tenant-provisioning.md) 的首次改密会话失效规则：改密提交后租户经理的旧 access/refresh 均立即拒绝，其他用户会话保持有效。运行时代码由 #247 实施；在其合并部署前不得将该规则视为已生效。
 - platform_admin 不受任何 tenant subscription 门禁，但账号与 Session 仍有有限 TTL、可禁用和
   全量撤销。MVP 只允许一个 active 平台账号，由 CLI/Runbook 初始化和恢复；TOTP 延后到 #114，
   当前不得创建伪 MFA 标记

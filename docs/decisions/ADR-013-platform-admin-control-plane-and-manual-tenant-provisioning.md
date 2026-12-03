@@ -2,7 +2,7 @@
 
 - 状态：Accepted
 - 日期：2026-07-29
-- 相关 Issue：#82, #100, #102, #109
+- 相关 Issue：#82, #100, #102, #109, #247
 
 ## Context
 
@@ -33,6 +33,11 @@ ADR-009 的局部 supersede 范围。
 `platform_admin` 不属于任何 tenant，不受任一 tenant 的 `trial` / `active` / `expired` /
 `suspended` 状态或 `end_at` 门禁影响。“不受租户订阅失效影响”不能解释为账号或 Session
 永不过期、不可禁用或不可撤销；最高权限身份仍需要更严格的凭据、Session 和恢复控制。
+
+> 2026-12-03 已接受 D33 A 对本 ADR 的首次改密会话语义修订，实施由 #247 跟踪。
+> 原有租户 JWT 已含 `session_id`，但 access 认证尚未检查对应 Session 的撤销状态；
+> 登录验证旧密码后独立创建 Session 也存在与改密交错的窗口。下文第 9 节定义修复边界，
+> 不表示 #247 的运行时代码已完成。
 
 ## Decision
 
@@ -160,6 +165,16 @@ platform_admin 默认不得读取或导出人员、扫码历史、邮件任务�
 - 回归：既有租户登录、location、人员、扫码、邮件、历史和 operator assignment 不扩大权限；
 - 人工：使用合成 `.example.local` 数据验证独立 UI、确认、审计、Session 撤销和恢复 Runbook。
 
+### 9. 首次改密后租户经理旧会话立即失效（2026-12-03 修订）
+
+- 首个 `tenant_manager` 首次改密的数据库事务成功提交后，其 `tenant_id + user_id` 在提交前创建的全部 Session 立即不能再用于 access 或 refresh；所有设备须用新密码重新登录。事务回滚不产生改密成功或会话撤销。提交前已通过认证检查、正在执行的请求不追溯中断；提交后新发起的认证检查必须拒绝旧会话。
+- 每次租户 access 认证在验证 JWT 后，须以 `session_id + tenant_id + user_id` 定位数据库 Session，要求其存在、未撤销、未到期，并继续检查用户和 tenant 的当前状态。缺少 `session_id` 或无法关联匹配 Session 的旧令牌返回 `401 UNAUTHORIZED`，不回退到只查用户的旧路径，也不猜测或重建 Session。
+- refresh 轮换须以 Session 仍有效、原 refresh 哈希匹配为条件更新。改密先提交时，轮换拒绝且不签发可用新凭据；轮换先完成时，随后改密仍撤销该 Session。旧 access 的拒绝不能依赖浏览器清 Cookie。
+- 登录可在数据库事务外完成 Argon2 验证，但创建 Session 前须在同一事务内取得目标用户行写锁，重新核对已验证的 `password_hash`、`must_change_password`、状态和 `tenant_id`，再创建 Session。可复用带条件的 `last_login_at` 更新取得写锁；不符时以通用 `LOGIN_FAILED` 拒绝，不泄露改密状态。不得在持锁期间执行 Argon2 验证。
+- 改密事务先以 `tenant_id + user_id + must_change_password=true` 条件更新密码及状态，确认恰好一行，再撤销该用户所有未撤销 Session。并发第二次改密失去资格时回滚并返回既有冲突语义。登录先提交的 Session 由改密撤销；改密先提交时，旧密码登录的事务内重新核对失败。
+- 只撤销目标用户的 Session；同租户其他用户和其他租户用户的有效会话保持可用。角色、租户归属、订阅和邮件门禁不变。`POST /api/auth/change-initial-password` 成功响应与清除当前 Cookie 的契约保持不变；响应丢失时用户仍可用新密码重新登录。
+- 本修订只覆盖首个租户经理首次改密及必要的共用租户认证检查，不扩展平台管理员、一般密码重置、设备管理、SSO/MFA、Staging 部署或真实邮件行为。
+
 ## Alternatives considered
 
 1. 继续复用 `users`，允许 `tenant_id` 为 null
@@ -186,6 +201,11 @@ platform_admin 默认不得读取或导出人员、扫码历史、邮件任务�
      丢失设备恢复流程；只验证 6 位验证码会形成不可恢复或可重放的伪安全实现。TOTP 必须由后续
      独立安全 ADR/Issue 完整实现，不能以本 ADR 的简化子任务替代。
 
+10. 首次改密时只撤销 refresh、等待 15 分钟 access 到期：不满足立即失效，且旧 access 可读到改密后的授权状态。
+11. 只在 access 路径查询 Session：未封闭旧密码已验证、但 Session 在批量撤销后才创建的登录竞态。
+12. 新增用户或 Session 凭据版本：可行但需数据库及旧令牌迁移；现有 `session_id` 与同用户事务锁足以解决 #247，当前不选。
+13. 只依赖前端清 Cookie 或广播登出：无法覆盖其他设备、Bearer token 或失联浏览器。
+
 ## Consequences
 
 正面影响：
@@ -203,6 +223,7 @@ platform_admin 默认不得读取或导出人员、扫码历史、邮件任务�
 - 独立 UI/API 会增加部署、监控、E2E 和运维 Runbook 成本；
 - MVP 只允许一个 active platform_admin，日常可用性依赖受控恢复流程；
 - 首次登录改密与一次性密码交付需要额外的认证状态和界面。
+- #247 实施后，每次租户 access 认证需校验数据库 Session；应尽量合并原有用户读取与 Session 读取，按主键限定 `tenant_id + user_id`，测量查询次数和延迟，不用不受控缓存削弱即时撤销。数据库不可用时拒绝认证；恢复后有效 Session 可继续使用，已撤销 Session 不自动恢复。
 
 ## Migration impact
 
@@ -219,6 +240,8 @@ platform_admin 默认不得读取或导出人员、扫码历史、邮件任务�
 - 回滚先关闭平台 UI/API 与额度写门禁，再回滚应用。数据库回滚不得删除已创建 tenant、
   tenant_manager、平台审计或额度变更记录；存在平台创建数据时只允许保留字段或导出归档后
   执行受控回滚。
+
+- #247 不新增数据库列、索引、环境变量或 JWT claim。已有 `session_id` 的令牌按 Session 记录判断；无该字段、无匹配记录或已撤销/到期的旧令牌立即要求重新登录，不设置放行窗口。滚动发布时旧实例可能仍接受已撤销的 access JWT，因此须避免新旧认证版本同时服务该入口，或在切换窗口停止认证流量。回滚到旧代码前须隔离认证入口，等待旧 access 最长期限流逝或实施等效全局失效措施，不得直接重新开放。
 
 ## Security impact
 
@@ -237,6 +260,8 @@ platform_admin 默认不得读取或导出人员、扫码历史、邮件任务�
   platform_admin 密码或 Production seed。
 - subscription 或额度调整不得绕过 ADR-003、ADR-006、ADR-011 的租户隔离、发送门禁和删除保留。
 
+- #247 的 Session 查找须同时限定 `session_id`、`tenant_id`、`user_id`；授权使用服务端当前用户状态与角色。无法关联的旧凭据一律拒绝，对外保持通用未认证/登录失败语义，审计不含邮箱、密码或 token。合成测试须覆盖旧 access/refresh、旧密码、双改密、登录及刷新与改密交错、同租户其他用户与其他租户隔离。
+
 ## Operational impact
 
 - 部署需要新增 platform identity/Session secrets；Secret 必须通过既有受控部署流程注入，
@@ -252,6 +277,8 @@ platform_admin 默认不得读取或导出人员、扫码历史、邮件任务�
 - 平台控制面故障不得阻断既有 tenant 工作台；只有 platform_admin 新操作暂停，tenant 业务继续
   按已有 subscription 与权限状态运行。
 
+- #247 实施后监控租户认证查询延迟、数据库错误、撤销后拒绝和登录冲突的聚合计数；故障时保持拒绝访问。本机双独立浏览器上下文配合自动化并发测试验收，不使用现行租户的六个测试账号。共享 Staging 部署由 #225 统一安排。
+
 ## Follow-up
 
 - 2026-07-29 已人工接受本 ADR，包括独立身份、单 active 账号、MVP 延后 TOTP 的残余风险、
@@ -266,3 +293,4 @@ platform_admin 默认不得读取或导出人员、扫码历史、邮件任务�
 - Accepted 后同步 `docs/architecture.md`、`docs/database.md`、`docs/api.md`、
   `docs/admin-guide.md`、`docs/testing.md` 与 `docs/issue-archive.md`。
 - #100 继续负责未来客户自助注册与真实邮箱验证；#102 继续保持商业定价和结算的 Future scope。
+- 2026-12-03 负责人接受 D33 A，即 2026-11-30 固定修订候选 `ddc993ba978d77b7ffd66695b4671a9c433fe99e`；本 ADR 第 9 节承接该决策。#247 实现并验证租户经理首次改密后的即时旧会话失效，更新 `docs/architecture.md`、`docs/api.md`、`docs/user-guide.md`、`docs/testing.md` 和 `docs/issue-archive.md` 中受影响的陈述；无数据库结构变化时无需更新 `docs/database.md`。
