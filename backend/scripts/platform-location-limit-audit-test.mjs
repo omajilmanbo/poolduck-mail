@@ -128,6 +128,13 @@ try {
     }
   }
 
+  const blocked = await patch(4, 2);
+  assert.equal(blocked.status, 500);
+  assert.deepEqual(blocked.body, { statusCode: 500, message: 'Internal server error' });
+  assert.deepEqual(blocked.rows, []);
+  await assertQuotaState(3, 2);
+  console.log('500 | success audit rejected | quota, version and neighbor verified');
+
   await database.query(`GRANT INSERT ON platform_audit_logs TO ${appRole}`);
   const success = await patch(4, 2);
   assert.equal(success.status, 200);

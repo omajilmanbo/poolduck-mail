@@ -16,6 +16,7 @@ import {
   randomUUID,
 } from 'node:crypto';
 import { PrismaService } from '../prisma.service';
+import { purgeTenantBulkMail } from '../retention/bulk-mail-retention';
 import {
   generateTenantCode,
   TENANT_CODE_MAX_ATTEMPTS,
@@ -71,12 +72,6 @@ export class PlatformTenantsService {
     const secret = this.provisioningSecret();
     const startAt = new Date(dto.start_at);
     const endAt = new Date(dto.end_at);
-    if (endAt <= startAt || endAt <= new Date()) {
-      throw new BadRequestException({
-        code: 'INVALID_SUBSCRIPTION_INTERVAL',
-        message: 'trial/active 的 end_at 必须晚于 start_at 和当前时间',
-      });
-    }
 
     const normalized = {
       name: dto.name.trim(),
@@ -97,8 +92,20 @@ export class PlatformTenantsService {
       type: argon2.argon2id,
     });
 
-    const safeRequestId = requestId && /^[A-Za-z0-9_-]{1,128}$/.test(requestId)
-      ? requestId : randomUUID();
+    const safeRequestId = this.auditRequestId(requestId);
+    const successEvent = (
+      tenant: { id: string; tenantCode: string; locationLimit: number },
+      replayed: boolean,
+    ) => ({
+      platformAdminId: admin.platform_admin_id,
+      targetTenantId: tenant.id,
+      requestId: safeRequestId,
+      action: 'platform.tenant.create',
+      resourceType: 'tenant',
+      resourceId: tenant.id,
+      result: 'success' as const,
+      metadata: { replayed, tenant_code: tenant.tenantCode, location_limit: tenant.locationLimit },
+    });
     const provision = async (tx: Prisma.TransactionClient, tenantCode: string) => {
       await tx.$executeRaw(
         Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${keyHash}, 0))`,
@@ -108,9 +115,19 @@ export class PlatformTenantsService {
         select: {
           requestFingerprint: true,
           platformAdminId: true,
+          expiresAt: true,
           tenant: { select: this.tenantSelect() },
         },
       });
+      const now = new Date();
+      // A live key may recover even when the initial subscription ended since the first attempt.
+      const canRecoverEndedTerm = existing && existing.expiresAt > now;
+      if (endAt <= startAt || (endAt <= now && !canRecoverEndedTerm)) {
+        throw new BadRequestException({
+          code: 'INVALID_SUBSCRIPTION_INTERVAL',
+          message: 'trial/active 的 end_at 必须晚于 start_at 和当前时间',
+        });
+      }
       if (existing) {
         if (
           existing.requestFingerprint !== fingerprint ||
@@ -164,6 +181,7 @@ export class PlatformTenantsService {
           expiresAt: new Date(Date.now() + IDEMPOTENCY_TTL_MS),
         },
       });
+      await this.audit.write(tx, successEvent(tenant, false));
       return { tenant, replayed: false };
     };
 
@@ -200,20 +218,9 @@ export class PlatformTenantsService {
         throw new HttpException('Internal server error', HttpStatus.INTERNAL_SERVER_ERROR);
       }
 
-      await this.audit.record({
-        platformAdminId: admin.platform_admin_id,
-        targetTenantId: result.tenant.id,
-        requestId: safeRequestId,
-        action: 'platform.tenant.create',
-        resourceType: 'tenant',
-        resourceId: result.tenant.id,
-        result: 'success',
-        metadata: {
-          replayed: result.replayed,
-          tenant_code: result.tenant.tenantCode,
-          location_limit: result.tenant.locationLimit,
-        },
-      });
+      if (result.replayed) {
+        await this.audit.record(successEvent(result.tenant, true));
+      }
       return {
         ...this.presentTenant(result.tenant),
         temporary_password: temporaryPassword,
@@ -571,6 +578,7 @@ export class PlatformTenantsService {
       if (locked[0].status !== 'staging_deleting') throw new Error('STAGING_PURGE_INVALID_STATE');
 
       const counts = {
+        ...await purgeTenantBulkMail(tx, tenantId),
         scan_idempotencies: (await tx.scanRequestIdempotency.deleteMany({ where: { tenantId } })).count,
         attempts: (await tx.mailDeliveryAttempt.deleteMany({ where: { tenantId } })).count,
         mail_jobs: (await tx.mailJob.deleteMany({ where: { tenantId } })).count,
@@ -754,7 +762,8 @@ export class PlatformTenantsService {
     requestId?: string,
   ) {
     const tenant = await this.findTenantIdentity(tenantCode);
-    const updated = await this.prisma.$transaction(async (tx) => {
+    const safeRequestId = this.auditRequestId(requestId);
+    await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw(
         Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${tenant.id}, 0))`,
       );
@@ -785,19 +794,26 @@ export class PlatformTenantsService {
         },
       });
       if (result.count !== 1) throw this.versionConflict();
-      return {
-        oldLimit: current.locationLimit,
-        newVersion: current.platformVersion + 1,
-      };
+      await this.audit.write(tx, {
+        platformAdminId: admin.platform_admin_id,
+        targetTenantId: tenant.id,
+        requestId: safeRequestId,
+        action: 'platform.location_limit.update',
+        resourceType: 'tenant',
+        resourceId: tenant.id,
+        result: 'success',
+        metadata: {
+          old_limit: current.locationLimit,
+          new_limit: dto.location_limit,
+          new_version: current.platformVersion + 1,
+        },
+      });
     }).catch(async (error: unknown) => {
       const response = error instanceof ConflictException ? error.getResponse() : null;
       const reason = response && typeof response === 'object' && 'code' in response
         ? response.code
         : undefined;
       if (reason === 'PLATFORM_VERSION_CONFLICT' || reason === 'LOCATION_LIMIT_BELOW_CURRENT_USAGE') {
-        const safeRequestId = typeof requestId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(requestId)
-          ? requestId
-          : randomUUID();
         // Record the denial outside the rolled-back transaction. The audit service handles write failures.
         await this.audit.record({
           platformAdminId: admin.platform_admin_id,
@@ -812,21 +828,12 @@ export class PlatformTenantsService {
       }
       throw error;
     });
-    await this.audit.record({
-      platformAdminId: admin.platform_admin_id,
-      targetTenantId: tenant.id,
-      requestId,
-      action: 'platform.location_limit.update',
-      resourceType: 'tenant',
-      resourceId: tenant.id,
-      result: 'success',
-      metadata: {
-        old_limit: updated.oldLimit,
-        new_limit: dto.location_limit,
-        new_version: updated.newVersion,
-      },
-    });
     return this.getTenant(tenant.tenantCode);
+  }
+
+  private auditRequestId(requestId?: string) {
+    return typeof requestId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(requestId)
+      ? requestId : randomUUID();
   }
 
   private tenantSelect() {

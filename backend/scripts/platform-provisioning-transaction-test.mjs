@@ -112,7 +112,7 @@ async function verify(db) {
     await checkCounts(0, 0, 1);
 
     await db.query(`ALTER TABLE platform_audit_logs
-      ADD CHECK (request_id NOT IN ('pg-no-audit', 'pg-replay-no-audit'))`);
+      ADD CHECK (request_id NOT IN ('pg-no-audit', 'pg-first-no-audit', 'pg-replay-no-audit', 'pg-ack-replay-no-audit'))`);
     await create('pg-no-audit').expect(500, genericError);
     assert.deepEqual(await audits('pg-no-audit'), []);
     assert.equal((await db.query('SELECT last_value::int FROM rollback_probe')).rows[0].last_value, 2);
@@ -130,6 +130,19 @@ async function verify(db) {
     await checkCounts(0, 0, 2);
     await db.query('DROP TRIGGER reject_at_commit ON platform_tenant_idempotency');
 
+    await create('pg-first-no-audit').expect(500, genericError);
+    assert.deepEqual(await audits('pg-first-no-audit'), []);
+    await checkCounts(0, 0, 2);
+
+    // When failure auditing is available, the confirmed rollback remains traceable.
+    await db.query(`ALTER TABLE platform_audit_logs ADD CHECK (
+      request_id <> 'pg-required-audit' OR result <> 'success'
+    )`);
+    await create('pg-required-audit').expect(500, genericError);
+    assert.deepEqual((await audits('pg-required-audit')).map(({ result, metadata_json }) => [result, metadata_json]),
+      [['failure', { reason: 'TRANSACTION_ROLLED_BACK' }]]);
+    await checkCounts(0, 0, 3);
+
     const ids = ['pg-retry-a', 'pg-retry-b'];
     const replies = await Promise.all(ids.map((id) => create(id).expect(201)));
     const [first, second] = replies.map((reply) => reply.body);
@@ -144,14 +157,14 @@ async function verify(db) {
         metadata_json: { replayed: replies[i].body.idempotency_replayed, tenant_code: first.tenant_code, location_limit: 3 },
       }]);
     }
-    await checkCounts(1, 2, 2);
+    await checkCounts(1, 2, 3);
 
     const replay = await create('pg-replay-no-audit').expect(201);
     assert.equal(replay.body.idempotency_replayed, true);
     assert.equal(replay.body.tenant_code, first.tenant_code);
     assert.ok(replay.body.temporary_password === first.temporary_password);
     assert.deepEqual(await audits('pg-replay-no-audit'), []);
-    await checkCounts(1, 2, 2);
+    await checkCounts(1, 2, 3);
 
     // Force just the first attempt for a fresh key to hit the existing tenant_code unique constraint.
     await db.query(`
@@ -167,8 +180,44 @@ async function verify(db) {
     assert.equal(fresh.body.idempotency_replayed, false);
     assert.equal((await db.query('SELECT last_value::int FROM collision_probe')).rows[0].last_value, 2);
     assert.deepEqual((await audits('pg-auto-retry')).map((row) => row.result), ['success']);
-    await checkCounts(2, 3, 2);
-    console.log('Verified callback and commit rollbacks, unwritable audit, concurrent same-key recovery and tenant-code retry.');
+    await checkCounts(2, 3, 3);
+    // Lose the acknowledgement at the application boundary after PostgreSQL has actually committed.
+    const { PrismaService } = await import('../dist/prisma.service.js');
+    const prisma = app.get(PrismaService);
+    const transaction = prisma.$transaction;
+    let committed = false;
+    prisma.$transaction = async (...args) => {
+      await transaction.call(prisma, ...args);
+      committed = true;
+      const error = new Error('synthetic lost acknowledgement', { cause: { originalCode: '40003' } });
+      error.name = 'DriverAdapterError';
+      throw error;
+    };
+    const lostKey = randomUUID();
+    try {
+      await create('pg-ack-lost', lostKey).expect(500, genericError);
+      assert.equal(committed, true);
+    } finally {
+      prisma.$transaction = transaction;
+    }
+    const originalAudit = await audits('pg-ack-lost');
+    assert.equal(originalAudit.length, 1);
+    assert.equal(originalAudit[0].result, 'success');
+    assert.equal(originalAudit[0].metadata_json.replayed, false);
+    await checkCounts(3, 4, 3);
+
+    const recovered = await create('pg-ack-replay-no-audit', lostKey).expect(201);
+    assert.equal(recovered.body.idempotency_replayed, true);
+    assert.equal(recovered.body.tenant_code, originalAudit[0].metadata_json.tenant_code);
+    const { rows: [manager] } = await db.query(
+      "SELECT password_hash FROM users WHERE role = 'tenant_manager' AND tenant_id = $1",
+      [originalAudit[0].target_tenant_id],
+    );
+    assert.ok(await argon2.verify(manager.password_hash, recovered.body.temporary_password));
+    assert.deepEqual(await audits('pg-ack-lost'), originalAudit);
+    assert.deepEqual(await audits('pg-ack-replay-no-audit'), []);
+    await checkCounts(3, 4, 3);
+    console.log('Verified atomic first-create audit, confirmed rollbacks, lost acknowledgement, same-key recovery and tenant-code retry.');
   } finally {
     await app.close();
   }

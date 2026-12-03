@@ -3,17 +3,21 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { PlatformAuditService } from '../platform/platform-audit.service';
 import { RecordRetentionService, RetentionOutcome } from './record-retention.service';
+import { dueBulkBatches } from './bulk-mail-retention';
 
 const INTERVAL_MS = 60_000;
 const DEFAULT_BATCH_SIZE = 100;
 
 export type RetentionRun = {
   scanFamilies: number;
+  bulkFamilies: number;
   businessAudits: number;
   platformAudits: number;
   blocked: number;
   unsafeDueFamilies: number;
   scanBacklog: number;
+  bulkBacklog: number;
+  unsafeBulkFamilies: number;
   businessAuditBacklog: number;
   platformAuditBacklog: number;
   oldestOverdueSeconds: number;
@@ -59,18 +63,21 @@ export class RecordRetentionSchedulerService implements OnModuleInit, OnModuleDe
 
   async runOnce(): Promise<RetentionRun> {
     if (process.env.APP_ENV !== 'production') throw new Error('RETENTION_PRODUCTION_ONLY');
-    if (this.running) return { scanFamilies: 0, businessAudits: 0, platformAudits: 0,
+    const summary: RetentionRun = { scanFamilies: 0, bulkFamilies: 0, businessAudits: 0, platformAudits: 0,
       blocked: 0, unsafeDueFamilies: 0, scanBacklog: 0, businessAuditBacklog: 0,
-      platformAuditBacklog: 0, oldestOverdueSeconds: 0, failed: 0 };
+      bulkBacklog: 0, unsafeBulkFamilies: 0, platformAuditBacklog: 0, oldestOverdueSeconds: 0, failed: 0 };
+    if (this.running) return summary;
     this.running = true;
-    const summary: RetentionRun = { scanFamilies: 0, businessAudits: 0, platformAudits: 0,
-      blocked: 0, unsafeDueFamilies: 0, scanBacklog: 0, businessAuditBacklog: 0,
-      platformAuditBacklog: 0, oldestOverdueSeconds: 0, failed: 0 };
     try {
       const scans = await this.retention.dueScanFamilies(this.batchSize);
       for (const scan of scans) {
         try { this.count(summary, 'scanFamilies', await this.retention.purgeScanFamily(scan.tenantId, scan.id)); }
         catch { summary.failed += 1; this.alert('SCAN_FAMILY_FAILED'); break; }
+      }
+      const batches = await this.retention.dueBulkFamilies(this.batchSize);
+      for (const batch of batches) {
+        try { this.count(summary, 'bulkFamilies', await this.retention.purgeBulkFamily(batch.tenantId, batch.id)); }
+        catch { summary.failed += 1; this.alert('BULK_FAMILY_FAILED'); break; }
       }
       const audits = await this.retention.dueBusinessAudits(this.batchSize);
       for (const row of audits) {
@@ -105,6 +112,12 @@ export class RecordRetentionSchedulerService implements OnModuleInit, OnModuleDe
               AND i.tenant_id <> s.tenant_id))
       `);
       summary.unsafeDueFamilies = Number(unsafe[0].count);
+      const [bulk] = await this.prisma.$queryRaw<Array<{ total: bigint; unsafe: bigint; oldest: number }>>`
+        SELECT count(*) AS total, count(*) FILTER (WHERE NOT bulk_mail_family_safe(b.tenant_id, b.id, false)) AS unsafe,
+          coalesce(extract(epoch FROM ((clock_timestamp() AT TIME ZONE 'UTC') - min(b.created_at + interval '1 year'))), 0)::float8 AS oldest
+        ${dueBulkBatches}`;
+      summary.bulkBacklog = Number(bulk.total);
+      summary.unsafeBulkFamilies = Number(bulk.unsafe);
       const backlog = await this.prisma.$queryRaw<Array<{
         scan_count: bigint; business_count: bigint; platform_count: bigint;
         oldest_seconds: number;
@@ -140,14 +153,29 @@ export class RecordRetentionSchedulerService implements OnModuleInit, OnModuleDe
       summary.scanBacklog = Number(backlog[0].scan_count);
       summary.businessAuditBacklog = Number(backlog[0].business_count);
       summary.platformAuditBacklog = Number(backlog[0].platform_count);
-      summary.oldestOverdueSeconds = Math.max(0, Math.floor(backlog[0].oldest_seconds));
+      summary.oldestOverdueSeconds = Math.floor(Math.max(0, backlog[0].oldest_seconds, bulk.oldest));
+      if (summary.unsafeBulkFamilies > 0) this.alert('UNSAFE_BULK_FAMILY_OVERDUE');
       if (summary.unsafeDueFamilies > 0) this.alert('UNSAFE_MAIL_FAMILY_OVERDUE');
       if (summary.oldestOverdueSeconds > 900) this.alert('BACKLOG_OVERDUE');
       this.logger.log(JSON.stringify({ event: 'record_retention_metrics', ...summary }));
-      if (summary.scanFamilies + summary.businessAudits + summary.platformAudits > 0 || summary.failed > 0) {
+      if (summary.scanFamilies + summary.bulkFamilies + summary.businessAudits + summary.platformAudits > 0 || summary.failed > 0) {
         const recorded = await this.audit.record({ action: 'platform.record_retention.run', resourceType: 'retention',
           resourceId: 'production', result: summary.failed > 0 ? 'failure' : 'success',
-          metadata: { counts: summary },
+          metadata: { counts: {
+            scan_families: summary.scanFamilies,
+            bulk_families: summary.bulkFamilies,
+            business_audits: summary.businessAudits,
+            platform_audits: summary.platformAudits,
+            blocked: summary.blocked,
+            unsafe_due_families: summary.unsafeDueFamilies,
+            scan_backlog: summary.scanBacklog,
+            bulk_backlog: summary.bulkBacklog,
+            unsafe_bulk_families: summary.unsafeBulkFamilies,
+            business_audit_backlog: summary.businessAuditBacklog,
+            platform_audit_backlog: summary.platformAuditBacklog,
+            oldest_overdue_seconds: summary.oldestOverdueSeconds,
+            failed: summary.failed,
+          } },
         });
         if (!recorded) this.alert('AUDIT_WRITE_FAILED');
       }
@@ -157,7 +185,7 @@ export class RecordRetentionSchedulerService implements OnModuleInit, OnModuleDe
     }
   }
 
-  private count(summary: RetentionRun, key: 'scanFamilies' | 'businessAudits' | 'platformAudits', outcome: RetentionOutcome) {
+  private count(summary: RetentionRun, key: 'scanFamilies' | 'bulkFamilies' | 'businessAudits' | 'platformAudits', outcome: RetentionOutcome) {
     if (outcome === 'deleted') summary[key] += 1;
     if (outcome === 'blocked') summary.blocked += 1;
   }

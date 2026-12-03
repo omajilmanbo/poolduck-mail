@@ -20,10 +20,24 @@ import {
 const HISTORY_POLL_INTERVAL_MS = 2_000;
 const HISTORY_MAX_POLL_ATTEMPTS = 10;
 const HISTORY_PAGE_SIZE = 25;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_EXPORT_DAYS = 30;
+const MAX_EXPORT_DAYS = 31;
+
+type HistoryFilters = Pick<ScanHistoryQuery, 'status' | 'createdFrom' | 'createdTo'>;
 
 function dateBoundary(value: string, endOfDay: boolean) {
   if (!value) return undefined;
   return new Date(`${value}T${endOfDay ? '23:59:59.999' : '00:00:00'}`).toISOString();
+}
+
+function getExportDateError({ createdFrom, createdTo }: HistoryFilters) {
+  if (!createdFrom && !createdTo) return '';
+  if (!createdFrom || !createdTo) return '导出 CSV 需要同时填写起始日期和结束日期。';
+  if (Date.parse(createdTo) - Date.parse(createdFrom) > MAX_EXPORT_DAYS * DAY_MS) {
+    return '导出时间范围必须为 31 天以内。';
+  }
+  return '';
 }
 
 type UserSummary = {
@@ -127,9 +141,11 @@ function getFriendlyError(error: unknown) {
   return '请求失败';
 }
 
-function HistoryExportButton({ label, locationId, download }: {
+function HistoryExportButton({ label, locationId, filters, disabled, download }: {
   label: '扫描' | '邮件';
   locationId: string;
+  filters: HistoryFilters;
+  disabled: boolean;
   download: (params: string) => Promise<'empty' | 'downloaded'>;
 }) {
   const [status, setStatus] = useState<'idle' | 'exporting' | 'empty' | 'downloaded' | 'failed'>('idle');
@@ -144,13 +160,14 @@ function HistoryExportButton({ label, locationId, download }: {
   async function handleExport() {
     setStatus('exporting');
     try {
-      const to = new Date();
-      const from = new Date(to.getTime() - 30 * 24 * 60 * 60 * 1000);
+      const to = filters.createdTo ?? new Date().toISOString();
+      const from = filters.createdFrom ?? new Date(Date.parse(to) - DEFAULT_EXPORT_DAYS * DAY_MS).toISOString();
       const params = new URLSearchParams({
-        created_from: from.toISOString(),
-        created_to: to.toISOString(),
         location_id: locationId,
+        created_from: from,
+        created_to: to,
       });
+      if (filters.status) params.set('status', filters.status);
       setStatus(await download(params.toString()));
     } catch {
       setStatus('failed');
@@ -162,7 +179,7 @@ function HistoryExportButton({ label, locationId, download }: {
       <button
         type="button"
         className="rounded-md border border-slate-300 px-3 py-2 text-xs disabled:cursor-not-allowed disabled:text-slate-400"
-        disabled={status === 'exporting'}
+        disabled={disabled || status === 'exporting'}
         onClick={() => void handleExport()}
       >
         导出{label}
@@ -178,6 +195,7 @@ export default function HomePage() {
   const api = useMemo(() => createApiClient(), []);
   const [token, setToken] = useState('');
   const [user, setUser] = useState<UserSummary | null>(null);
+  const [bulkMailSession, setBulkMailSession] = useState<UserSummary | null>(null);
   const [tenantCode, setTenantCode] = useState('');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -206,6 +224,7 @@ export default function HomePage() {
   const [historyPollAttempts, setHistoryPollAttempts] = useState(0);
   const [cancelingScanEventId, setCancelingScanEventId] = useState('');
   const [clockTick, setClockTick] = useState(0);
+  const workspaceRequestId = useRef(0);
   const historyRequestId = useRef(0);
   const scanScope = useRef(0);
 
@@ -225,6 +244,8 @@ export default function HomePage() {
     createdFrom: dateBoundary(historyFrom, false),
     createdTo: dateBoundary(historyTo, true),
   }), [historyCursors, historyPage, historyStatus, historyFrom, historyTo]);
+  const exportDateError = historyDateError ? '' : getExportDateError(historyQuery);
+  const exportDisabled = Boolean(historyDateError || exportDateError);
 
   const resetHistoryPage = useCallback(() => {
     setHistoryPage(0);
@@ -241,6 +262,8 @@ export default function HomePage() {
 
   const clearSession = useCallback(
     (message?: string) => {
+      workspaceRequestId.current += 1;
+      setWorkspaceLoading(false);
       setToken('');
       setUser(null);
       setLicense(null);
@@ -258,6 +281,7 @@ export default function HomePage() {
 
   const loadWorkspace = useCallback(
     async (accessToken: string) => {
+      const requestId = ++workspaceRequestId.current;
       setWorkspaceLoading(true);
       setWorkspaceError('');
 
@@ -266,6 +290,7 @@ export default function HomePage() {
           api.getLicense(accessToken),
           api.getLocations(accessToken),
         ]);
+        if (requestId !== workspaceRequestId.current) return;
         setLicense(licenseResponse);
         const activeLocations = locationResponse.filter((location) => location.is_active);
         setLocations(activeLocations);
@@ -276,13 +301,14 @@ export default function HomePage() {
           return activeLocations[0]?.location_id ?? '';
         });
       } catch (error) {
+        if (requestId !== workspaceRequestId.current) return;
         if (error instanceof ApiError && error.status === 401) {
           clearSession('登录已失效，请重新登录');
           return;
         }
         setWorkspaceError(getFriendlyError(error));
       } finally {
-        setWorkspaceLoading(false);
+        if (requestId === workspaceRequestId.current) setWorkspaceLoading(false);
       }
     },
     [api, clearSession],
@@ -339,6 +365,17 @@ export default function HomePage() {
       void loadWorkspace(session);
     }).catch(() => clearSession());
   }, [api, clearSession, loadWorkspace]);
+
+  useEffect(() => {
+    let current = true;
+    setBulkMailSession(null);
+    if (user?.role === 'operator' || user?.role === 'tenant_manager') {
+      void api.getBulkMailAvailability().then((result) => {
+        if (current && result?.available === true) setBulkMailSession(user);
+      }).catch(() => { /* The optional link stays hidden. Scanning remains available. */ });
+    }
+    return () => { current = false; };
+  }, [api, user]);
 
   useEffect(() => {
     if (!token || !selectedLocationId) {
@@ -631,6 +668,9 @@ export default function HomePage() {
             <a href="/people" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">
               人员管理
             </a>
+            {user && bulkMailSession === user && (
+              <a href="/bulk-mail" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">群发邮件</a>
+            )}
             {user?.role === 'tenant_manager' ? (
               <>
                 <a href="/users" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">用户管理</a>
@@ -655,7 +695,9 @@ export default function HomePage() {
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 className="text-base font-semibold">订阅状态</h2>
-                <p className="mt-1 text-sm text-slate-500">{license?.plan ?? '-'}</p>
+                {user?.role === 'tenant_manager' && license?.plan ? (
+                  <p className="mt-1 text-sm text-slate-500">{license.plan}</p>
+                ) : null}
               </div>
               <span
                 data-testid="license-status"
@@ -769,9 +811,21 @@ export default function HomePage() {
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 px-4 py-3">
               <h2 className="text-base font-semibold">扫码记录</h2>
               {user?.role === 'tenant_manager' && selectedLocationId ? (
-                <div key={selectedLocationId} className="flex flex-wrap gap-2">
-                  <HistoryExportButton label="扫描" locationId={selectedLocationId} download={api.exportScanEvents} />
-                  <HistoryExportButton label="邮件" locationId={selectedLocationId} download={api.exportMailJobs} />
+                <div key={`${selectedLocationId}:${historyStatus}:${historyFrom}:${historyTo}`} className="flex flex-wrap gap-2">
+                  <HistoryExportButton
+                    label="扫描"
+                    locationId={selectedLocationId}
+                    filters={historyQuery}
+                    disabled={exportDisabled}
+                    download={api.exportScanEvents}
+                  />
+                  <HistoryExportButton
+                    label="邮件"
+                    locationId={selectedLocationId}
+                    filters={historyQuery}
+                    disabled={exportDisabled}
+                    download={api.exportMailJobs}
+                  />
                 </div>
               ) : null}
               <button
@@ -819,6 +873,9 @@ export default function HomePage() {
               }} className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50">清除筛选</button>
             </div>
             {historyError ? <p role="alert" className="px-4 py-3 text-sm text-red-700">{historyError}</p> : null}
+            {user?.role === 'tenant_manager' && selectedLocationId ? (
+              <p role="status" className="px-4 py-2 text-sm text-red-700 empty:py-0">{exportDateError}</p>
+            ) : null}
             <div className="overflow-x-auto">
               <table aria-label="扫码记录" className="w-full min-w-[760px] text-left text-sm">
                 <thead className="bg-slate-50 text-xs uppercase text-slate-500">

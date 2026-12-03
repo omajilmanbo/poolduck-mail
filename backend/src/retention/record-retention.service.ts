@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
+import { dueBulkBatches } from './bulk-mail-retention';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TERMINAL_MAIL = new Set(['sent', 'failed', 'canceled', 'delivery_unknown']);
@@ -93,6 +94,35 @@ export class RecordRetentionService {
       if (removedJobs.count !== jobs.length) throw new Error('RETENTION_MAIL_COUNT_MISMATCH');
       const removedScan = await tx.scanEvent.deleteMany({ where: { id: scanId, tenantId } });
       if (removedScan.count !== 1) throw new Error('RETENTION_SCAN_COUNT_MISMATCH');
+      return 'deleted';
+    }, { timeout: 60_000 });
+  }
+
+  async dueBulkFamilies(limit = 100) {
+    this.assertProduction();
+    return this.prisma.$queryRaw<Array<{ id: string; tenantId: string }>>`
+      SELECT b.id, b.tenant_id AS "tenantId" ${dueBulkBatches}
+        AND bulk_mail_family_safe(b.tenant_id, b.id, false)
+      ORDER BY b.created_at + interval '1 year', b.id LIMIT ${this.batchSize(limit)}`;
+  }
+
+  async purgeBulkFamily(tenantId: string, batchId: string): Promise<RetentionOutcome> {
+    this.assertProduction();
+    if (!UUID.test(tenantId) || !UUID.test(batchId)) throw new Error('RETENTION_INVALID_ID');
+    return this.prisma.$transaction(async tx => {
+      const [tenant] = await tx.$queryRaw<Array<{ status: string }>>`
+        SELECT status FROM tenants WHERE id = ${tenantId}::uuid FOR UPDATE`;
+      if (!tenant || ['pending_delete', 'staging_deleting', 'purged'].includes(tenant.status)) return 'blocked';
+      const [batch] = await tx.$queryRaw<Array<{ due: boolean }>>`
+        SELECT created_at + interval '1 year' <= (clock_timestamp() AT TIME ZONE 'UTC') AS due
+        FROM bulk_mail_batches WHERE tenant_id = ${tenantId}::uuid AND id = ${batchId}::uuid FOR UPDATE`;
+      if (!batch?.due) return 'not_due';
+      const [check] = await tx.$queryRaw<Array<{ safe: boolean }>>`
+        SELECT bulk_mail_family_safe(${tenantId}::uuid, ${batchId}::uuid, false) AS safe`;
+      if (!check.safe) return 'blocked';
+      // Composite cascading FKs bind every child to this tenant and batch.
+      const deleted = await tx.bulkMailBatch.deleteMany({ where: { id: batchId, tenantId } });
+      if (deleted.count !== 1) throw new Error('RETENTION_BULK_COUNT_MISMATCH');
       return 'deleted';
     }, { timeout: 60_000 });
   }

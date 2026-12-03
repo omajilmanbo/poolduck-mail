@@ -20,12 +20,16 @@ async function login(page: Page, input: {
 
 test('MVP GUI: login, rejected/mapped scan, history refresh, and sandbox result', async ({ page }) => {
   test.setTimeout(60_000);
+  const licenseResponse = page.waitForResponse((response) =>
+    response.url().endsWith('/api/license/check') && response.ok());
   await login(page, {
     tenantCode: activeTenantCode,
     identifier: 'local-operator',
   });
 
+  expect(await (await licenseResponse).json()).toEqual({ status: 'active', can_send: true });
   await expect(page.getByTestId('license-status')).toHaveText('active');
+  await expect(page.getByText('mvp-local', { exact: true })).toHaveCount(0);
   await expect(page.getByTestId('location-select')).toContainText('Local Office');
   await expect(
     page.getByRole('cell', { name: 'Local Recipient', exact: true }).first(),
@@ -80,7 +84,8 @@ test('MVP GUI: login, rejected/mapped scan, history refresh, and sandbox result'
 });
 
 test('history API does not allow a tenant token to select another tenant location', async ({ request }) => {
-  const loginResponse = await request.post('http://localhost:3001/api/auth/login', {
+  const api = process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:3001';
+  const loginResponse = await request.post(api + '/api/auth/login', {
     data: {
       tenant_code: activeTenantCode,
       identifier: 'local-operator',
@@ -89,7 +94,7 @@ test('history API does not allow a tenant token to select another tenant locatio
   });
   expect(loginResponse.ok()).toBe(true);
   const response = await request.get(
-    `http://localhost:3001/api/scan-events?location_id=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`,
+    api + '/api/scan-events?location_id=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
   );
   expect(response.status()).toBe(404);
 });
@@ -213,6 +218,7 @@ test('tenant_manager can manage locations while operator has no location navigat
   await expect(page.getByTestId('tenant-code-input')).toBeVisible();
 
   await login(page, { tenantCode: activeTenantCode, identifier: 'tenant-manager@example.local' });
+  await expect(page.getByText('mvp-local', { exact: true })).toBeVisible();
   await page.getByRole('link', { name: '地点管理' }).click();
   const locationName = `E2E Location ${Date.now()}`;
   await expect(page.getByPlaceholder('地点代码')).toHaveCount(0);

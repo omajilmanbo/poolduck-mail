@@ -26,6 +26,15 @@ GitHub Issue 是 Scope、状态、验收标准和讨论记录的权威来源；�
 | #61 | 自动处理扫码后创建的 `queued` mail job，并移除 GUI 手动发送按钮；真实 SMTP/provider 不在该项范围内 | 已完成并关闭 | 是，改变邮件发送行为 |
 | #73 | 实现 tenant_manager 的 location 管理 API 与安全停用规则 | 已完成并关闭；不依赖商业配额或计费配置 | 是，停用行为与 queued 任务处理已确认 |
 | #83 | 商业订阅概览、location allowance 与续订提醒 | 已关闭为 `not_planned`；MVP 仅保留 #64/#65 的安全门禁与页面修正 | 是，商业化范围延后 |
+| [#84](https://github.com/omajilmanbo/poolduck-mail/issues/84) | 定义按授权地点选人、自定义邮件、确认后批量提交及页内发送记录 | [早期暂缓](https://github.com/omajilmanbo/poolduck-mail/issues/84#issuecomment-5043849096)后于 2026-11-30 恢复设计。[初稿](https://github.com/omajilmanbo/poolduck-mail/issues/84#issuecomment-7269384305)已按负责人复审意见重写，[ADR-031](decisions/ADR-031-location-bulk-notice.md) 已 Accepted 并合入主线，设计 Issue 已完成 | 是，MVP 范围与记录权限已批准 |
+| [#255](https://github.com/omajilmanbo/poolduck-mail/issues/255) | 提供群发工作台入口与授权收件人树 | [隔离 mock 验收完成，已关闭](https://github.com/omajilmanbo/poolduck-mail/issues/255#issuecomment-7363369957) | 是，设计已获批准 |
+| [#256](https://github.com/omajilmanbo/poolduck-mail/issues/256) | 实现群发自定义文本与最终确认弹窗 | [隔离 mock 验收完成，已关闭](https://github.com/omajilmanbo/poolduck-mail/issues/256#issuecomment-7363379134) | 是，设计已获批准 |
+| [#257](https://github.com/omajilmanbo/poolduck-mail/issues/257) | 固化群发确认快照并幂等建批 | [隔离 mock 验收完成，已关闭](https://github.com/omajilmanbo/poolduck-mail/issues/257#issuecomment-7363382224) | 是，设计已获批准 |
+| [#258](https://github.com/omajilmanbo/poolduck-mail/issues/258) | 让独立群发处理器向 mock 成组提交 | [隔离 mock 验收完成，已关闭](https://github.com/omajilmanbo/poolduck-mail/issues/258#issuecomment-7363384950) | 是，设计已获批准 |
+| [#259](https://github.com/omajilmanbo/poolduck-mail/issues/259) | 处理群发待发取消、有限重试与未知结果 | [隔离 mock 验收完成，已关闭](https://github.com/omajilmanbo/poolduck-mail/issues/259#issuecomment-7363388384) | 是，设计已获批准 |
+| [#260](https://github.com/omajilmanbo/poolduck-mail/issues/260) | 实现按批发送记录及两项独立展开 | [隔离 mock 验收完成，已关闭](https://github.com/omajilmanbo/poolduck-mail/issues/260#issuecomment-7363391302) | 是，设计已获批准 |
+| [#261](https://github.com/omajilmanbo/poolduck-mail/issues/261) | 将群发记录纳入到期与租户删除处理 | [#264](https://github.com/omajilmanbo/poolduck-mail/pull/264) 已合并，以 #263 的 `3d3dab7` 为比较基线。已完成[本机 PG16 验收](development.md#群发保留与应用回退验收)，含旧版回退、删除后的共享 mock 额度及平台审计查询 | 是，D14 关键变更，见 #264 合并记录 |
+| [#262](https://github.com/omajilmanbo/poolduck-mail/issues/262) | 跑通群发 mock 浏览器到数据库的全流程 | [隔离 mock 验收完成，已关闭](https://github.com/omajilmanbo/poolduck-mail/issues/262#issuecomment-7363393755) · [Q01](testing/business-requirements-matrix.md#Q01) | 是，设计已获批准 |
 | #85 | 接入经过批准的真实邮件 provider 与投递回执 | ADR-019 Accepted；Staging 已完成一次受控单封并回滚 mock，#141 负面权限、#139 有效配额及 #153 小批量仍跟踪，#146 为可选后续 | 是，每次真实启用仍需独立批准 |
 | #90 | 用 ADR 定义 tenant、location、person 的短业务 ID、内部主键与 location 简化模型 | ADR-007 Accepted，已关闭 | 是，已确认 |
 | #91 | 按批准的 ID ADR 引入 8–12 位 tenant 公共 ID 并迁移登录入口 | 已完成并关闭；纳入本次阶段 PR | 是，涉及认证与数据迁移 |
@@ -80,6 +89,7 @@ GitHub Issue 是 Scope、状态、验收标准和讨论记录的权威来源；�
 | #166 | 完成整租户删除恢复集成验收与运维文档 | 本地跨模块与回滚验收通过；环境放行及生产告警路由待人工审核 | 是，涉及发布门禁与数据安全 |
 | #169 | 限制客户端扫码历史每页显示条数，并增加状态与日期过滤 | 本地已实现；每页 25 条、服务端筛选与游标翻页已验证，待后续发布 | 否，复用现有分页与过滤 API |
 | #190 | 补充扫码工作台两种 CSV 的空结果与失败重试反馈 | 工作台显示下载、空结果与失败状态；实时状态见 GitHub | 否，复用现有导出契约 |
+| [#245](https://github.com/omajilmanbo/poolduck-mail/issues/245) | 让扫码工作台两种 CSV 跟随当前历史筛选 | D09 A 已批准，实施状态见 GitHub | 已确认 |
 | #171 | 对扫码、邮件和回执记录家族实施 Production 一年到期销毁 | 本地实现；日常清理默认关闭，生产启用和合成数据库验收待审核 | 是，涉及不可逆业务历史销毁 |
 | #172 | 对租户业务审计与平台审计实施 Production 一年到期销毁 | 本地实现；日常清理默认关闭，生产启用和合成数据库验收待审核 | 是，涉及不可逆审计销毁 |
 | #173 | 将记录销毁接入租户删除窗口冻结、恢复和终结清理 | 本地实现；生产终结清理开关与合成数据库验收待审核 | 是，涉及整租户数据生命周期 |
@@ -90,6 +100,7 @@ GitHub Issue 是 Scope、状态、验收标准和讨论记录的权威来源；�
 | [#183](https://github.com/omajilmanbo/poolduck-mail/issues/183) | 在授权历史中展示修正依据、有效动作并提供管理员操作入口 | 依赖 #182 的契约 | 现行角色边界已确认 |
 | #195 | 修复本地跨端口平台控制台读取邮件模式与环境失败 | 本地实现；实时状态见 GitHub | 否，沿用现有只读接口与权限 |
 | #231 | 修复租户登录页首次加载时已输入的租户码被清空 | 实时状态见 GitHub | 否 |
+| [#205](https://github.com/omajilmanbo/poolduck-mail/issues/205) | 操作记录 CSV 沿用当前表单筛选，按所选操作者精确导出 | D11 已选 A。实时状态见 GitHub | 选择已确认 |
 | [#240](https://github.com/omajilmanbo/poolduck-mail/issues/240) | 租户操作记录默认显示最近七天，可按中文操作类型、结果和本租户可见账号筛选 | 实时状态见 GitHub | 否 |
 
 后续所有产品能力、用户体验和业务流程改进 Issue 均追加到本节。
@@ -100,11 +111,13 @@ GitHub Issue 是 Scope、状态、验收标准和讨论记录的权威来源；�
 |---|---|---|---|---|
 | [#199](https://github.com/omajilmanbo/poolduck-mail/issues/199) | 工程改进 | 按界面就绪状态同步退出重登和人员编辑的浏览器验收 | 实时状态见 GitHub | 否 |
 | [#201](https://github.com/omajilmanbo/poolduck-mail/issues/201) | 产品缺陷 | 防止人员详情回填覆盖姓名和邮箱草稿，支持读取失败后重试 | 合成数据已复现，实时状态见 GitHub | 是，修复须审查人员资料交互 |
+| [#247](https://github.com/omajilmanbo/poolduck-mail/issues/247) | 缺陷 | 首次改密后立即撤销该租户经理所有设备的旧 access/refresh 会话 | D33 A 已批准 [ADR-013 第 9 节](decisions/ADR-013-platform-admin-control-plane-and-manual-tenant-provisioning.md)，运行时实施及验收见 GitHub | 是，认证与并发边界已确认 |
 | [#219](https://github.com/omajilmanbo/poolduck-mail/issues/219) | 缺陷 | 用 PostgreSQL 时间显示新扫码和历史记录的可取消窗口 | 实时状态见 GitHub | 否，沿用 ADR-017 |
 | #38 | 运维 | PostgreSQL 备份与恢复策略 | 当前跟进项，实时状态见 GitHub | 是 |
 | [#204](https://github.com/omajilmanbo/poolduck-mail/issues/204) | 缺陷 | 租户审计列表可按当前查询条件前后翻页，提交新条件回到首页 | 复用 #78 的租户查询游标，每页最多 25 条；实时状态见 GitHub | 否 |
 | [#236](https://github.com/omajilmanbo/poolduck-mail/issues/236) | 工程改进 | 关键 E2E 在启动已构建的前端后执行，验证审计页首访和 CSV 原始字节 | [本机复现步骤](development.md#关键-e2e-本机复现)，实时状态见 GitHub | 否 |
 | #39 | 运维 | 日志、监控与告警策略 | 策略文档已完成并关闭；集中采集与真实告警仍待独立实施 | 是 |
+| [#248](https://github.com/omajilmanbo/poolduck-mail/issues/248) | 缺陷 | 首次开通及地点调额与成功审计原子提交，已提交的开通可同键恢复 | 实时状态见 GitHub | 是，关键事务交负责人审阅 |
 | [#207](https://github.com/omajilmanbo/poolduck-mail/issues/207) | 缺陷 | 按安全请求标识追溯平台租户开通的已确认回滚 | 实时状态见 GitHub，排查步骤见运维手册 §3.1 | 是，平台审计变更需独立人工审查 |
 | #225 | 工程改进 | Node.js 主版本与 Staging 工件晋级 | 24 与 22 均通过复验；Node 24 实施候选的[CI、双镜像复载及 mock 回执](testing/issue-225-node-runtime-2026-11-20.md)已记录，实际 Staging 验收待发布窗口 | 负责人于 2026-11-24 批准 D20 A，采用 Node 24。[ADR-030](decisions/ADR-030-node-runtime-major.md) |
 | #227 | 运维 | 从 Backend 完成响应核对 API 5xx 比率和 p95 连续超时 | 已以本机合成请求验证单进程聚合日志及开关 | 目标环境采集、通知和恢复另行确认 |
@@ -168,4 +181,5 @@ ADR-004 的 Follow-up 保留了 ADR 编写时的旧编号映射。后续实际�
 | Issue | 摘要 | 阶段备注 | 人工确认 |
 |---|---|---|---|
 | [#222](https://github.com/omajilmanbo/poolduck-mail/issues/222) | 在工作台的订阅过期或暂停提示中补充联系管理员的指引 | 实时状态见 GitHub | 合并须经独立审查 |
+| [#246](https://github.com/omajilmanbo/poolduck-mail/issues/246) | 让操作员仅能查看扫码所需的订阅信息 | 实时状态见 GitHub | D19 A 已批准，授权响应须经独立审查 |
 | [#224](https://github.com/omajilmanbo/poolduck-mail/issues/224) | 在数据库最终更新时核对地点与人员的 14 天恢复期限 | ADR-011、#104 的修正，实时状态见 GitHub | 合并须经独立审查 |

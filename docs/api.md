@@ -110,10 +110,22 @@ platform token 调用租户业务 API、tenant token 调用上述平台 API 时�
 ### GET `/api/license/check`
 - 说明：校验当前 token tenant 的订阅状态，用于前端禁用扫码提交、邮件创建、发送与重试入口
 - 租户上下文：仅使用认证会话中的 `tenant_id`，不接受 query/body 中的 `tenant_id`
-- 出参：`status`, `plan`, `end_at`, `expired_at`, `grace_period`, `can_send`
+- `operator` 仅收到 `status` 和 `can_send`。
+- `tenant_manager` 还可只读查看本租户的 `plan`、`end_at`、`expired_at` 和 `grace_period`。
 - 发送门禁：`trial` / `active` 返回 `can_send=true`；`expired` / `suspended` 返回 `can_send=false`
 - 权限：已登录用户（`tenant_manager` / `operator`）
-- 示例：
+- 响应头为 `Cache-Control: no-store`。
+
+`operator` 的响应示例
+
+```json
+{
+  "status": "active",
+  "can_send": true
+}
+```
+
+`tenant_manager` 的响应示例
 
 ```json
 {
@@ -350,6 +362,20 @@ ADR-017 当前契约：
 - assignment 设置与撤销写入审计，元数据只包含资源 ID 和计数，不包含邮箱、姓名或密码
 - 迁移后既有 operator 默认为无地点；只有上述显式授权成功后才可访问 location 业务路径
 
+## 群发邮件（隔离 mock 环境）
+
+以下路径均位于 `/api/bulk-mail`，只接受租户登录会话，目标邮箱由服务端读取。
+
+| 方法及路径 | 用途 |
+| --- | --- |
+| GET `/availability` | 返回 `{available}`，只核对当前环境是否开放 mock 群发。提交时另行核对订阅、角色和地点。 |
+| GET `/recipients` | 返回当前可见的启用地点及活动人员 ID、名称。展开和选择本身零发送。 |
+| POST `/preview` | 输入 `person_ids, subject, body`。返回服务端签名的 `preview_id`、每地点人数、人员总数、地址数和完整文本。签名绑定本租户和操作人，新提交有效期 15 分钟。 |
+| POST `/confirm` | 只接受 `preview_id`。重新校验名单和权限后返回 `{id}`，重放同一确认返回原批号。资格变化时重新预览。 |
+| GET `/records` | 返回 `records: [{id,created_at,can_stop}]` 和 `next_cursor`，用 `cursor` 读取下一页，每页 25 批。can_stop 表示当前仍可停止该批待发组。 |
+| GET `/records/:id/recipients`、`/records/:id/content` | 分别返回分地点的人员及脱敏邮箱、原始确认的标题正文。经理读本租户，operator 限本人且当前仍有该批全部地点授权。不可见详情返回 404。 |
+| POST `/records/:id/stop` | 按记录权限停止尚未领取的组及待重试项。重复操作返回同一批号。 |
+
 ## 4. 邮件任务列表
 
 ### GET `/api/mail-jobs`
@@ -361,8 +387,9 @@ ADR-017 当前契约：
 
 ## 5. 审计与导出
 
-- `GET /api/audit-logs`：仅 `tenant_manager`，按当前 tenant 查询；支持时间、action、result、resource_type、cursor、limit
-- `GET /api/audit-logs/export`：仅 `tenant_manager`，必须提供 `created_from` / `created_to`，范围不超过 31 天，最多 5000 行
+- `GET /api/audit-logs` 仅供 `tenant_manager` 查询当前租户的操作记录。支持 `created_from`、`created_to`、`action`、`result`、`resource_type`、`actor_user_id`、`cursor` 和 `limit`。
+- `GET /api/audit-logs/export` 仅供 `tenant_manager` 导出当前租户的操作记录。必填 `created_from` 和 `created_to`，两端均包含，跨度最多 31 天。无效日期或范围会返回 HTTP 400。可沿用列表的 `action`、`result`、`resource_type` 和 `actor_user_id` 筛选，按时间和记录 ID 降序导出前 5000 条匹配记录。
+- 两个操作记录接口均按 `actor_user_id`（UUID）精确匹配操作者。省略该字段表示选择当前租户的全部操作者，传入空值、格式无效或重复的值会返回 HTTP 400。
 - `GET /api/scan-events/export` 与 `GET /api/mail-jobs/export`：仅 `tenant_manager`，相同的时间范围限制，可按 location/status 过滤
 - 扫码 CSV 在 `mail_job_id` 后追加 `effective_action`。已取消行的该列为空，旧记录中无法确认的动作显示 `unknown`。
 - CSV 使用 UTC ISO 时间；扫码与邮件导出包含 `person_code`、`action`、`action_source` 及固化的名称上下文，邮件邮箱格式为 `a***z@example.com`，不含正文、provider secret 或完整邮箱；所有导出动作写审计
@@ -395,7 +422,8 @@ tenant 查询。响应只包含 tenant/subscription/额度/脱敏 manager 摘要
   不接收客户端 UUID/tenant_code
 - 临时密码只在该逻辑操作的成功响应/安全重放中返回；数据库只保存 Argon2 哈希并要求首次登录改密，
   UI 关闭一次性凭据区域后清除
-- 相同 key/请求安全重放原结果；相同 key/不同请求返回 `IDEMPOTENCY_KEY_CONFLICT`
+- 首次开通与 `platform.tenant.create / success`（`replayed: false`）一同提交。数据库拒写成功审计时返回 500，租户、订阅、经理和幂等记录均回滚。
+- 原管理员使用相同 key 和相同规范请求可取回已提交的开通结果。有效幂等记录也可恢复在首次提交后刚到期的初始订阅。重放审计标记 `replayed: true`，该次审计写入失败仍返回 201 和原临时密码。相同 key 对应不同请求返回 `IDEMPOTENCY_KEY_CONFLICT`。
 
 ### GET `/api/platform/tenants/{tenant_code}`
 
@@ -409,6 +437,7 @@ tenant 查询。响应只包含 tenant/subscription/额度/脱敏 manager 摘要
 - `limit` 默认 25、最大 100；按 `created_at DESC, id DESC` 稳定分页，响应为 `{ items, next_cursor }`。游标绑定筛选条件；无效或混用筛选条件返回 `INVALID_CURSOR`
 - 每行仅含 `audit_id`、管理员内部 ID、目标租户内部 ID 与可用的平台租户摘要、action、result、资源类型/安全 ID、经白名单复核的元数据及创建时间。Staging 租户已清理时摘要为 `null`，仍可显示安全清理结果。不返回邮箱、邮件正文、人员、扫码、租户 `audit_logs`、token 或任意原始元数据
 - 每次成功查询写一条最小 `platform.audit.query` 审计，仅记录管理员内部 ID 和返回数量；审计写入失败时查询失败，不提供导出或修改接口
+- 筛选 `action=platform.record_retention.run` 可在新执行记录的 `metadata.counts` 读取 `bulk_families`（本轮销毁的批次数）、`bulk_backlog`（仍逾期的批次数）和 `unsafe_bulk_families`（其中调用或状态尚不安全的批次数）。`scan_families`、`business_audits` 和 `platform_audits` 分别给出另三类清理量。
 
 ### PATCH `/api/platform/tenants/{tenant_code}/subscription`
 
@@ -425,7 +454,8 @@ tenant 查询。响应只包含 tenant/subscription/额度/脱敏 manager 摘要
 - `APP_ENV=production`：以数据库时间原子设置 tenant `status=pending_delete`、`deleted_at`、`purge_after=deleted_at + interval '1 year'` 及删除前 tenant/订阅状态快照，同时将订阅改为 `suspended`
 - 目标 `subscription.status=active` 时返回 `409 PLATFORM_TENANT_ACTIVE_SUBSCRIPTION`，不修改 tenant 或订阅；`trial`、`expired`、`suspended` 可继续删除。检查与删除写入位于同一租户锁定事务中
 - Production 返回 `{ tenant_code, status: "pending_delete", deleted_at, purge_after, idempotency_replayed }`；重复删除不重置期限或重复修改订阅
-- Production 待删除窗口内，现存扫码/邮件家族与租户业务审计暂停日常一年到期清理；到期终结时销毁在线记录，仅保留基本对象非 PII 墓碑。平台审计按自身一年期限处理，未结束的删除流程关联记录暂缓清理。数据库备份生命周期另行决定
+- Production 待删除窗口内，现存扫码/邮件家族、群发批次与租户业务审计暂停日常一年到期清理；到期终结时销毁在线记录，仅保留基本对象非 PII 墓碑。平台审计按自身一年期限处理，未结束的删除流程关联记录暂缓清理。数据库备份生命周期另行决定
+- Staging 清理遇到群发在途、未闭合或缺少完整证据时返回 `409 TENANT_PURGE_BULK_MAIL_UNSAFE`，租户保持 `staging_deleting`。条件满足后可用同一删除入口重新验密并重试。
 - `APP_ENV=staging` 且 `STAGING_TENANT_DELETE_ENABLED=true`：先持久化 `staging_deleting` 和订阅 `suspended`，再事务性删除目标当前对象及全部历史。成功返回 `{ tenant_code, status: "deleted", deleted_at: null, purge_after: null, idempotency_replayed }`；相同租户重复请求仍须重新验密后安全重放。失败时保留阻断状态供重新验密重试；无恢复接口
 - Staging 未启用开关或其他环境返回 `PLATFORM_TENANT_DELETE_ENV_UNAVAILABLE`；该接口不接受客户端选择环境
 - 错误密码返回 `PLATFORM_DELETE_PASSWORD_INVALID`，请求期间失效的 Session 返回 `PLATFORM_DELETE_SESSION_INVALID`；未知 tenant 返回 `PLATFORM_TENANT_NOT_FOUND`，已终结 tenant 返回 `PLATFORM_TENANT_PENDING_DELETE`
@@ -446,6 +476,7 @@ tenant 查询。响应只包含 tenant/subscription/额度/脱敏 manager 摘要
 
 - 入参：正整数 `location_limit`, `version`
 - active/inactive/pending deletion location 均计数，purged 后释放
+- 额度、版本与 `platform.location_limit.update / success` 同事务提交。成功审计拒写时返回 500，保留原额度及版本。成功与拒绝使用相同的安全请求标识规则。
 - 版本冲突返回 409 `PLATFORM_VERSION_CONFLICT`，新额度低于当前计数返回 409 `LOCATION_LIMIT_BELOW_CURRENT_USAGE`。
   两种拒绝均保留额度、版本及地点用量。审计存储可写时，各写入一条 `platform.location_limit.update` /
   `denied` 审计，`metadata.reason` 为对应错误码。拒绝审计沿用由 1–128 个 ASCII 字母、数字、连字符或

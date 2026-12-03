@@ -1,14 +1,18 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Download, type Page } from '@playwright/test';
 
-const firstLocation = '44444444-4444-4444-8444-444444444444';
-const exportLocation = '55555555-5555-4555-8555-555555555555';
+test.use({ timezoneId: 'Asia/Tokyo' });
+
+const firstLocation = '10CA1000';
+const exportLocation = '10CA1001';
 const emptyHistory = { items: [], next_cursor: null };
 
 async function mockWorkspace(page: Page, role = 'tenant_manager') {
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     switch (path) {
+      case '/api/bulk-mail/availability':
+        return route.fulfill({ json: { available: false } });
       case '/api/auth/me':
         return route.fulfill({ json: { user: {
           user_id: '33333333-3333-4333-8333-333333333333',
@@ -22,7 +26,7 @@ async function mockWorkspace(page: Page, role = 'tenant_manager') {
       case '/api/locations':
         return route.fulfill({
           json: [firstLocation, exportLocation].map((location_id, index) => ({
-            location_id, location_code: '10CA100' + index, location_name: 'Synthetic Office ' + index, is_active: true,
+            location_id, location_code: location_id, location_name: 'Synthetic Office ' + index, is_active: true,
           })),
         });
       case '/api/scan-events':
@@ -83,9 +87,7 @@ for (const { label, resource, header, row } of exports) {
 
     await page.goto('/');
     await page.getByTestId('location-select').selectOption(exportLocation);
-    await page.getByTestId('history-status-filter').selectOption('failed');
-    await page.getByTestId('history-from-filter').fill('2026-11-01');
-    await page.getByTestId('history-to-filter').fill('2026-11-02');
+    await page.getByTestId('history-status-filter').selectOption('sent');
     await expect(page.getByText('暂无扫码记录')).toBeVisible();
     const button = page.getByRole('button', { name: '导出' + label, exact: true });
     const empty = page.getByRole('status').filter({ hasText: '没有可导出的' + label + '记录，CSV 仅含表头。' });
@@ -122,6 +124,7 @@ for (const { label, resource, header, row } of exports) {
       location_id: exportLocation,
       created_from: '2026-10-20T10:00:00.000Z',
       created_to: '2026-11-19T10:00:00.000Z',
+      status: 'sent',
     };
     expect(requests.map((url) => Object.fromEntries(url.searchParams))).toEqual([
       expectedQuery, expectedQuery, expectedQuery,
@@ -130,6 +133,139 @@ for (const { label, resource, header, row } of exports) {
     expect(pageErrors).toEqual([]);
   });
 }
+
+test('exports both CSVs across pages using the current location, status and local dates', async ({ page }) => {
+  const createdFrom = '2026-11-17T15:00:00.000Z';
+  const createdTo = '2026-11-18T14:59:59.999Z';
+  const rows = [
+    ...Array.from({ length: 28 }, (_, index) => ({
+      id: 'matching-' + index,
+      createdAt: index === 0 ? createdTo : createdFrom,
+      status: 'sent',
+      location: exportLocation,
+    })),
+    { id: 'just-before', createdAt: '2026-11-17T14:59:59.999Z', status: 'sent', location: exportLocation },
+    { id: 'just-after', createdAt: '2026-11-18T15:00:00.000Z', status: 'sent', location: exportLocation },
+    { id: 'failed-1', createdAt: createdFrom, status: 'failed', location: exportLocation },
+    { id: 'failed-2', createdAt: createdFrom, status: 'failed', location: exportLocation },
+    { id: 'canceled', createdAt: createdFrom, status: 'canceled', location: exportLocation },
+    { id: 'other-location', createdAt: createdFrom, status: 'sent', location: firstLocation },
+  ];
+
+  function matchingRows(query: URLSearchParams) {
+    const from = query.get('created_from');
+    const to = query.get('created_to');
+    const status = query.get('status');
+    return rows.filter((row) =>
+      row.location === query.get('location_id') &&
+      (!from || row.createdAt >= from) &&
+      (!to || row.createdAt <= to) &&
+      (!status || row.status === status),
+    );
+  }
+
+  await page.clock.setFixedTime(new Date('2026-11-19T10:00:00.000Z'));
+  await mockWorkspace(page);
+  await page.route('**/api/scan-events?*', async (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const results = matchingRows(query);
+    const offset = query.has('cursor') ? 25 : 0;
+    return route.fulfill({
+      json: {
+        items: results.slice(offset, offset + 25).map((row) => ({
+          scan_event_id: row.id,
+          person_name: row.id,
+          received_at: row.createdAt,
+          status: row.status,
+          action: 'entry',
+          action_source: 'person_action_code',
+        })),
+        next_cursor: results.length > offset + 25 ? 'next-page' : null,
+      },
+    });
+  });
+
+  const requests: Record<string, string>[] = [];
+  await page.route(/\/api\/(scan-events|mail-jobs)\/export\?/, async (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    requests.push(Object.fromEntries(query));
+    return route.fulfill({
+      contentType: 'text/csv; charset=utf-8',
+      body: ['\uFEFF"id"', ...matchingRows(query).map((row) => '"' + row.id + '"')].join('\r\n'),
+    });
+  });
+
+  await page.goto('/');
+  await page.getByTestId('location-select').selectOption(exportLocation);
+  await page.getByTestId('history-status-filter').selectOption('sent');
+  await page.getByTestId('history-from-filter').fill('2026-11-18');
+  await page.getByTestId('history-to-filter').fill('2026-11-18');
+
+  const table = page.getByRole('table', { name: '扫码记录' });
+  const files: string[][] = [];
+  for (const rowCount of [26, 4]) {
+    await expect(table.getByRole('row')).toHaveCount(rowCount);
+    for (const { label, resource } of exports) {
+      const download = page.waitForEvent('download');
+      await page.getByRole('button', { name: '导出' + label, exact: true }).click();
+      const file = await download;
+      expect(file.suggestedFilename()).toBe(resource + '.csv');
+      const contents = await readFile(await file.path(), 'utf8');
+      files.push(contents.split('\r\n').slice(1));
+    }
+    if (rowCount === 26) await page.getByTestId('history-next').click();
+  }
+
+  expect(files.map((file) => file.length)).toEqual([28, 28, 28, 28]);
+  const expectedRows = rows.slice(0, 28).map((row) => '"' + row.id + '"');
+  expect(files).toEqual(Array.from({ length: 4 }, () => expectedRows));
+  const expectedQuery = { location_id: exportLocation, status: 'sent', created_from: createdFrom, created_to: createdTo };
+  expect(requests).toEqual(Array.from({ length: 4 }, () => expectedQuery));
+});
+
+test('explains incomplete, inverted and over-limit export dates', async ({ page }) => {
+  await mockWorkspace(page);
+  const requests: string[] = [];
+  await page.route(/\/api\/(scan-events|mail-jobs)\/export\?/, async (route) => {
+    requests.push(route.request().url());
+    return route.fulfill({ contentType: 'text/csv; charset=utf-8', body: '\uFEFF"id"' });
+  });
+  await page.goto('/');
+  const buttons = page.getByRole('button', { name: /^导出(?:扫描|邮件)$/ });
+  const from = page.getByTestId('history-from-filter');
+  const to = page.getByTestId('history-to-filter');
+  await expect(buttons).toHaveCount(2);
+
+  await to.fill('2026-11-01');
+  await expect(page.getByRole('status').filter({ hasText: '导出 CSV 需要同时填写起始日期和结束日期。' })).toBeVisible();
+  await expect(buttons.first()).toBeDisabled();
+  await expect(buttons.last()).toBeDisabled();
+
+  await from.fill('2026-10-01');
+  await expect(page.getByRole('status').filter({ hasText: '导出时间范围必须为 31 天以内。' })).toBeVisible();
+  await expect(buttons.first()).toBeDisabled();
+  await expect(buttons.last()).toBeDisabled();
+
+  await from.fill('2026-11-02');
+  await expect(page.getByRole('alert').filter({ hasText: '起始日期不能晚于结束日期' })).toBeVisible();
+  await expect(buttons.first()).toBeDisabled();
+  await expect(buttons.last()).toBeDisabled();
+
+  await to.clear();
+  await expect(page.getByRole('status').filter({ hasText: '导出 CSV 需要同时填写起始日期和结束日期。' })).toBeVisible();
+  await expect(buttons.first()).toBeDisabled();
+  await expect(buttons.last()).toBeDisabled();
+  expect(requests).toHaveLength(0);
+
+  await from.fill('2026-10-01');
+  await to.fill('2026-10-31');
+  await expect(buttons.first()).toBeEnabled();
+  await expect(buttons.last()).toBeEnabled();
+  const download = page.waitForEvent('download');
+  await buttons.first().click();
+  await download;
+  expect(requests).toHaveLength(1);
+});
 
 test('operator can view history but has neither CSV export button', async ({ page }) => {
   await mockWorkspace(page, 'operator');

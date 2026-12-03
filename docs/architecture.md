@@ -98,6 +98,7 @@
   禁用或重置同步撤销活动会话，且不允许把任何账号提升为或修改 `tenant_manager`
 - 登录成功后，tenant scope 以后端会话/token 中的 `tenant_id` 为准，业务接口不允许越权切换 tenant
 - 浏览器认证使用 `HttpOnly + SameSite=Lax` Cookie；Production 同时启用 `Secure`。access token 为 15 分钟，refresh token 为 7 天并逐次轮换，数据库仅保存 refresh token 的 SHA-256 哈希，允许多设备独立会话
+- 2026-12-03 已接受 [ADR-013 第 9 节](decisions/ADR-013-platform-admin-control-plane-and-manual-tenant-provisioning.md) 的首次改密会话失效规则：改密提交后租户经理的旧 access/refresh 均立即拒绝，其他用户会话保持有效。运行时代码由 #247 实施；在其合并部署前不得将该规则视为已生效。
 - platform_admin 不受任何 tenant subscription 门禁，但账号与 Session 仍有有限 TTL、可禁用和
   全量撤销。MVP 只允许一个 active 平台账号，由 CLI/Runbook 初始化和恢复；TOTP 延后到 #114，
   当前不得创建伪 MFA 标记
@@ -145,6 +146,7 @@ OCI 真实邮件链路按边界拆为两张主题图：
   终结清理的 location 数量，不是价格、账单、付款或 proration
 - active、inactive、pending deletion location 均占额度，ADR-011 终结清理为 purged 后才释放；
   创建路径使用并发安全门禁，达到上限返回 `LOCATION_LIMIT_REACHED`
+- 平台首次开通将租户、订阅、首位经理、幂等记录和成功审计放在同一数据库事务中。调额在持有租户额度锁的事务内写入新额度、版本和成功审计。已提交开通的同键重放只读取既有业务结果，另行尝试记录该次重放。
 - platform_admin 可提高额度；降低额度不得低于当前计数，否则返回
   `LOCATION_LIMIT_BELOW_CURRENT_USAGE`，且不隐式停用或删除既有地点
 - 未来商业计费由 P3/Future Issue #102 独立规划；除价格展示、收费、支付、发票和结算外，
@@ -179,13 +181,13 @@ OCI 真实邮件链路按边界拆为两张主题图：
 
 ```mermaid
 flowchart TD
-    A[租户客户公司] --> B[管理员登录系统]
+    A[租户客户公司] --> B[租户经理或操作员登录系统]
     B --> C[租户功能管理]
     C --> CA[维护用户账号订阅；新增或删除办公室/学校（需管理员权限）]
     CA --> CA2[展示订阅数量与剩余订阅时间（租户功能管理页）]
     C --> CB[维护扫码编号与邮箱对应关系（人员一览）]
     C --> CC[扫码邮件（核心功能）]
-    C --> CD[群发邮件]
+    CC --> CD[右上角群发邮件入口]
     
     CA --> CA1[待后续补充]
     CB --> CB1[待后续补充]
@@ -208,8 +210,13 @@ flowchart TD
     CC13 --> CC14[记录异常扫码事件]
     CC14 --> CC15[管理员确认人员信息]
 
-    CD --> CD1[待后续补充]
+    CD --> CD1[授权地点选人并填写标题正文]
+    CD1 --> CD2[弹窗核对范围人数与全文]
+    CD2 --> CD3[最终确认后独立批处理]
+    CD --> CD4[发送记录 · 分别展开收件人和内容]
 ```
+
+群发流程允许 operator 使用已授权地点。预览与租户、发起人和收件快照绑定，最终确认创建一个可幂等重放的批次。独立处理器对去重后的地址分组，每组向 mock 提交一次。发送记录按批展示日期、收件人和邮件内容。日常保留和整租户清理复用既有调度与平台入口，按租户锁、批次锁及调用闭合证据串行协调。退订独立于批次。群发入口在 Local、测试、CI 与 Staging 的 mock 模式（真实发信关闭）开放，扫码沿用固定模板。设计和浏览器验收见 [ADR-031](decisions/ADR-031-location-bulk-notice.md) 与 [Q01](testing/business-requirements-matrix.md#Q01)。
 
 ## 11. 扫码邮件固定模板（MVP）
 
@@ -237,7 +244,7 @@ MVP 阶段邮件主题和纯文本正文由后端根据动作码中的动作生�
 
 主题限制为 255 字符；tenant/location 名称含控制字符时替换为空格，过长时截断并以省略号标示，保留动作后缀。正文使用创建时的人员姓名快照，姓名中的控制字符同样替换为空格；重试不重新读取人员资料。
 
-说明：用户自定义邮件文本为后续扩展，不在当前 MVP 范围内。
+上述固定模板仅用于扫码通知。群发的标题、正文和预览按 [需求 §3.4](requirements.md#34-群发邮件) 处理。
 
 ## Production 租户到期墓碑清理（ADR-023 / #162）
 

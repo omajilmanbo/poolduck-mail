@@ -1,6 +1,6 @@
 # #152 本地 mock 扫码与邮件队列 burst 计划
 
-状态 **待人工批准**。截至 2026-11-30（JST），实际 OCI Staging 运行 `701569b1648903374681f962cf258fd02465a185`，记录显示前后端为 Node 24.22.3、mock 且真实发送关闭。本文的本地候选是当时已核对的主线 `65ea9733ba807b549be10e51bde4409656753d40`，已包含 #194、#197 和 #244。Staging 仅作发布事实参照。[实际发布记录](business-requirements-matrix.md#O07) · [主线候选](https://github.com/omajilmanbo/poolduck-mail/commit/65ea9733ba807b549be10e51bde4409656753d40) · [Node 24 决策](../decisions/ADR-030-node-runtime-major.md)
+状态 **待人工批准，可进行文档审阅**。截至 2026-12-03（JST），发布回执记录实际 OCI Staging 运行 `fc3868ec57c28b47934547ec9c4b3ad62d997a76`、Node 24.22.3、mock 且真实发送关闭。本轮静态及合成预检基于主线 `b4375dc42b971962235f7f7a95f4efcc8b307240`。与 `fc3868e` 相比，`b4375dc` 只有文档差异。Staging 发布仅作参照，D04 拟运行的仍是经批准的独立 Local 环境。[实际发布记录](business-requirements-matrix.md#O07) · [主线预检版本](https://github.com/omajilmanbo/poolduck-mail/commit/b4375dc42b971962235f7f7a95f4efcc8b307240) · [Node 24 决策](../decisions/ADR-030-node-runtime-major.md)
 
 批准须在 [#152](https://github.com/omajilmanbo/poolduck-mail/issues/152) 记录操作者、监控与叫停负责人、日期与 JST 起止时间、已验证候选的完整 SHA、本地 Docker 环境、下列参数和剩余验收缺口。临近窗口时复核最新已验证提交，若改用新候选，先按同样的离线检查确认工具与夹具兼容，把新 SHA 纳入审批。实际读写数据库、启动服务、发 HTTP 及施加负载均在批准后执行。变更窗口、目标、并发或停止线须重新批准。全程使用本地合成数据、`MAIL_PROVIDER=mock`、`REAL_MAIL_SEND_ENABLED=false`，预算为零云费用、零真实投递。
 
@@ -118,6 +118,8 @@ networks:
    ```
 
 2. 每条命令须成功。对照主库与恢复库的 tenant、location、person、scan event、mail job 行数和迁移版本。保留 dump 与已验证的恢复库直至回归结束。测试前核对容量样本为 active 50 operators、4,096 persons、1 location；suspended 1 operator、100 persons、1 location。核对邮箱均属于 `example.local`，记录计数。额外的 local seed 含第二个可发信 tenant、独立地点和收件人、未分配给其 operator 的地点，以及 suspended 探针账号。基准期内只允许本计划操作，涉及同一个人时保留至少 10.5 秒冷却。生成的 `E`/`X` 动作符合 ADR-022，负载器逐池切换动作；低负载单档可能只覆盖 `E`，另用探针覆盖 `X`。
+   现行 Local mock 路径的扫码与群发 worker 共用 mock 额度，即使只做扫码也经过预约。窗口内不提交群发。审批后，在专用 `capacity152` 中只读核对 `mock_mail_quotas` 的 `id=1`，记录每 UTC 分钟的请求/地址上限和每日地址上限。候选迁移默认值依次为 60,000、3,000,000、144,000,000。保持所批准的配置，记录窗口是否跨过 UTC 用量边界。[额度实现](../../backend/src/mail-jobs/mock-mail-quota.ts) · [扫码与群发共享额度的合成验收](https://github.com/omajilmanbo/poolduck-mail/pull/264)
+
 3. 先完成下文的第二会话无 HTTP 核验。随后执行 `"${C[@]}" exec -T backend npm run smoke:api`，确认登录、历史、取消后无 attempt、重扫后 `sent`，并记录空队列起点。用两个 active tenant 的不同 operator session 分别向各自授权地点发请求，交叉提交对方地点和未分配地点（均为 `404 LOCATION_NOT_FOUND`），无 session 预期 401。同一授权地点提交其他 tenant 的合法人员码，预期 `404 SCAN_CODE_NOT_MAPPED`。混合档的 suspended 请求预期 `403 SUBSCRIPTION_NOT_SENDABLE`。可用 [API 契约](../api.md) 及 [现有 smoke 请求](../../backend/scripts/api-smoke-test.mjs) 编写该子窗口的命令，只记录断言计数。当前 `person_code` 全局唯一，使用独立映射、目标互换和错误地点测试隔离。
 
 ## 第二会话监控与停机核验
@@ -265,7 +267,7 @@ FROM sample;
 ```
 
 - 每 5 秒记录 UTC、容器 CPU/内存、宿主 CPU/可用内存/磁盘、PostgreSQL 活跃连接与等待（`pg_stat_activity` 按 `wait_event_type` 聚合，`pg_locks` 统计未授予，不导出 SQL 文本），阶段前后核对 restart/OOM。容器 CPU/内存用 `project_stats`，Linux 宿主指标可参考 [#116 采样脚本](../../deploy/staging/capacity-monitor.sh)。从负载启动前持续采样至排空后。
-- 记录每档 HTTP 请求数、完成 RPS、预期/意外比例、P50/P95/P99、状态和超时/断线/5xx。用同一连接按 DB 时间读取 `mail_jobs`：每 5 秒统计新建数、`waiting/queued/processing` 总数与最老已到期年龄；按 `mail_delivery_attempts.completed_at/status/error_code` 聚合完成和失败分类；记录从最后一次请求结束至首次 backlog 为 0 的耗时。建议队列安全采样 1 秒，资源趋势采样 5 秒。结果注明队列峰值为观测峰值，等待时间从 `send_not_before` 或本次重试 `scheduled_at` 到领取计算。用 [容量报告脚本](../../backend/scripts/capacity-db-report.mjs) 在 `backend` 容器内设置 `CAPACITY_RUN_STARTED_AT` 和 `CAPACITY_RUN_FINISHED_AT` 运行 `npm run capacity:report`，分别在停止和排空后读同一阶段、每个涉及的 tenant。报告 `mail_jobs_per_second` 是创建率。脚本给出查询时积压、最终 `claimed_at` 与初始 `send_not_before` 的差值和瞬时 DB 等待；重试后的单次等待应从 attempt 时序另查。
+- 记录每档 HTTP 请求数、完成 RPS、预期/意外比例、P50/P95/P99、状态和超时/断线/5xx。用同一连接按 DB 时间读取 `mail_jobs`：每 5 秒统计新建数、`waiting/queued/processing` 总数与最老已到期年龄；按 `mail_delivery_attempts.completed_at/status/error_code` 聚合完成与失败。将 `deferred` 中的 `mock_*` 额度原因与 API 登录 429、模拟 provider 429 分开记录。记录从最后一次请求结束至首次 backlog 为 0 的耗时。建议队列安全采样 1 秒，资源趋势采样 5 秒。结果注明队列峰值为观测峰值，等待时间从 `send_not_before` 或本次重试 `scheduled_at` 到领取计算。用 [容量报告脚本](../../backend/scripts/capacity-db-report.mjs) 在 `backend` 容器内设置 `CAPACITY_RUN_STARTED_AT` 和 `CAPACITY_RUN_FINISHED_AT` 运行 `npm run capacity:report`，分别在停止和排空后读同一阶段、每个涉及的 tenant。报告 `mail_jobs_per_second` 是创建率。脚本给出查询时积压、最终 `claimed_at` 与初始 `send_not_before` 的差值和瞬时 DB 等待；重试后的单次等待应从 attempt 时序另查。
 - 每档的逐请求关联用 `capacity_reconcile.complete`；该档只允许本负载器写入扫码记录，人员映射保持固定。在独立子窗口另核对定向探针、attempt 归属、领取与取消时序。断言 `provider_invoked_at >= send_not_before`，已取消 job 必须零 attempt。排空后以 `scan_events`、`mail_jobs` 和 `mail_delivery_attempts` 的计数差核对终态与 backlog；阶段聚合和逐请求结果分别记录。
 - 批准后在采样窗口外执行 `"${C[@]}" exec -T backend node scripts/adr017-release-validation.mjs`。镜像已有编译产物，[ADR-017 验证脚本](../../backend/scripts/adr017-release-validation.mjs) 会连接项目 PostgreSQL 并创建自己的临时库来验证截止边界、争抢、订阅状态矩阵和 stale claim 恢复。另在低负载扫描同一合成人员，在 10 秒内同动作换 key 应返回同一 event/job，换动作应为 `409 SCAN_ACTION_CONFLICT`，跨过边界用新 key 应建新 job；相同 key / 相同请求重放须保持原 ID。截止前取消必须成功且零 attempt，截止后应拒绝取消。数据库脚本模拟尚未调用的 stale claim 恢复和已调用未确认的 `delivery_unknown`，后者无自动重发。failure 子窗口重建后端以验证进程重启后的 `queued` 恢复。
 
@@ -283,11 +285,12 @@ npm run --silent capacity:io -- "$IO_TSV" "$START_UTC" "$END_UTC" 10
 
 ### 验收证据
 
-| 验收 | 工具证据与 D04 待测项 |
-|---|---|
-| 逐项 fake 429、timeout、5xx | [OCI fake 契约](../../backend/test/oci-mail-contract.spec.ts) 与 [队列重试测试](../../backend/test/mail-job-retry.spec.ts) 有历史离线证据。运行中 [mock provider](../../backend/src/mail-jobs/sandbox-mail.provider.ts) 支持统一成功/失败。逐项错误在活跃队列中的注入和表现仍待验证 |
-| 逐请求、排队和收件人对账 | [#194](https://github.com/omajilmanbo/poolduck-mail/pull/194) 的 `capacity:reconcile` 已合入。对账以只读快照匹配幂等键哈希、event/job、去重、tenant/location 和收件快照。无 HTTP 回执可按存储关联核实，关联缺失记为缺证据。历史 PG16 模块验收覆盖 `passed`、`failed`、`incomplete`。实际 burst 对账、定向隔离探针、取消和领取时序仍待窗口 |
-| I/O 与瓶颈归因 | [#197](https://github.com/omajilmanbo/poolduck-mail/pull/197) 已提供 TSV 增量汇总及合成覆盖测试。当前本地窗口的 I/O、吞吐、清空时间与瓶颈归因等待同窗实测 |
+| 验收 | 已有合成证据 | D04 待测项 |
+|---|---|---|
+| 逐项 fake 429、timeout、5xx | [OCI fake 契约](../../backend/test/oci-mail-contract.spec.ts) 与 [队列重试测试](../../backend/test/mail-job-retry.spec.ts) 覆盖单任务。429 入 `queued` 并有限重试。408 超时与 500 入 `delivery_unknown`，再次处理被拒绝且没有第二次调用。另有 [#263](https://github.com/omajilmanbo/poolduck-mail/pull/263) 和 [#264](https://github.com/omajilmanbo/poolduck-mail/pull/264) 的共享 mock 额度样本 | 当前 [mock provider](../../backend/src/mail-jobs/sandbox-mail.provider.ts) 只提供统一成功/失败切换。原计划在批准窗口验证该失败与恢复。逐项 429／timeout／5xx 若要在活跃队列中验证，需先核定本地注入方式及其窗口 |
+| 逐请求、排队和收件人对账 | [#194](https://github.com/omajilmanbo/poolduck-mail/pull/194) 按幂等键哈希和只读快照核对 event/job、重放、tenant/location 和收件快照。无 HTTP 回执可按持久关联核实，关联缺失记为缺证据。现行预检重验了匹配、重复和缺证据三类 | 实际 burst 对账、两租户和多地点探针、取消与领取时序 |
+| 进程重启 | 队列单测覆盖调用前旧 claim 回到 `waiting`，调用后未知结果进入 `delivery_unknown`。现有 [ADR-017 PG 验证](../../backend/scripts/adr017-release-validation.mjs) 检查恢复和尝试数。[历史真实进程终止演练（a052518）](candidate-m05-worker-restart-2026-11-20.md) 记录约 60 秒后分别恢复及进入未知，后者没有重发 | 现行候选在本窗口的受控重建、已排重试恢复、尝试与调用数，以及排空后的低负载回归 |
+| I/O 与瓶颈归因 | [#197](https://github.com/omajilmanbo/poolduck-mail/pull/197) 的 TSV 增量汇总与合成覆盖已测 | 各档实际 I/O、吞吐、清空时间与瓶颈归因 |
 
 记录 `通过 / 失败 / 缺证据 / 未执行`，缺证据项保留在 #152。结果按阶段填入 [#116 结果模板](staging-capacity-result-template.md) 的对应指标，附审批引用、实际 SHA/窗口、场景参数、每项对账计数、停止与低负载回归结果。导出前删除配置中的动作码和标识，禁止附原始响应、凭据、邮箱、正文、姓名、内部 ID 或请求明细。记录未执行档位和测量开销。建议根据证据定位下一步，若 HTTP p95 平稳而队列增长，优先检查 worker 领取速率；若 API 与 DB 等待共同上升，先分解 SQL 和 DB 资源消耗。
 
@@ -298,9 +301,20 @@ npm run --silent capacity:io -- "$IO_TSV" "$START_UTC" "$END_UTC" 10
 ## 审批前验证记录
 
 - 已合入的工具证据包括 [#194 的合成单测和 PG16 只读模块验收](https://github.com/omajilmanbo/poolduck-mail/pull/194) 与 [#197 的 TSV 合成验算](https://github.com/omajilmanbo/poolduck-mail/pull/197)。早期 `a052518` 上的 38 项 fake 合同/重试单测和 5 项内存对账示例见 [草稿历史快照](https://github.com/omajilmanbo/poolduck-mail/blob/17a693b95c4ef0576c5d46e9cd87536130369660/docs/testing/local-mock-burst-plan-issue-152.md#审批前验证记录)。
-- [#244 的本地合成回归](https://github.com/omajilmanbo/poolduck-mail/pull/244) 使用 Node 24.22.3、PG16.16、隔离网络和 mock。证据覆盖私有输入的解析、seed 重跑、角色和会话，不计入本计划的任何负载指标。本轮另跑 `node --test scripts/staging-credentials.test.mjs`，2/2 通过，仅使用随机合成值。
+- [#244 的本地合成回归](https://github.com/omajilmanbo/poolduck-mail/pull/244) 使用 Node 24.22.3、PG16.16、隔离网络和 mock。证据覆盖私有输入的解析、seed 重跑、角色和会话，不计入本计划的任何负载指标。2026-11-30 另跑 `node --test scripts/staging-credentials.test.mjs`，2/2 通过，仅使用随机合成值。
 
-- 本轮在候选 `65ea973` 上用宿主 Node 24.16.0 阻断 Node 网络连接，运行 `npm run capacity:test`，24/24 通过。8 种单档参数通过 `npm run --silent capacity:reconcile -- --plan`，均返回 `capacity_load.plan`，保留原并发、时长、节奏和 loopback 目标。
-- 本轮离线 `docker compose config` 通过 `capacity152` 与 `capacity152_restore` 两种配置。核对了内部网络、零发布端口及本地 mock 配置。5 段 Bash 语法通过，fake Docker 验证了只预览的命令分发、项目内角色别名和重建分窗。生成的合成 TSV 经 `capacity:io` 验算通过，覆盖 5,000 ms，PostgreSQL Block 读写为 500 / 1,024 B，网络收发为 100 / 200 B。
+- 2026-11-30 在候选 `65ea973` 上用宿主 Node 24.16.0 阻断 Node 网络连接，运行 `npm run capacity:test`，24/24 通过。8 种单档参数通过 `npm run --silent capacity:reconcile -- --plan`，均返回 `capacity_load.plan`，保留原并发、时长、节奏和 loopback 目标。
+- 同日离线 `docker compose config` 通过 `capacity152` 与 `capacity152_restore` 两种配置。核对了内部网络、零发布端口及本地 mock 配置。5 段 Bash 语法通过，fake Docker 验证了只预览的命令分发、项目内角色别名和重建分窗。生成的合成 TSV 经 `capacity:io` 验算通过，覆盖 5,000 ms，PostgreSQL Block 读写为 500 / 1,024 B，网络收发为 100 / 200 B。
 
-本地服务、备份恢复、真实采样及按档吞吐、队列结果与瓶颈归因均待 D04。
+2026-12-03 在 `b4375dc` 上执行下列预检。宿主 Node 24.16.0 进程阻断 socket、HTTP 和 fetch。
+
+- `npm run capacity:test` 24/24 通过，含参数、逐请求对账和 I/O。8 组 `npm run --silent capacity:reconcile -- --plan` 只返回预览。
+- `node node_modules/jest/bin/jest.js --runInBand --no-cache --runTestsByPath test/oci-mail-contract.spec.ts test/mail-job-retry.spec.ts test/mail-job-processor.spec.ts test/oci-mail-rate-limiter.spec.ts`，四套 46/46 通过。覆盖 fake 429／408／500、恢复与重复调用边界，以及领取和限流统计。
+
+另使用一次性回环 PostgreSQL 16.16，`node node_modules/prisma/build/index.js migrate deploy` 应用 28 项迁移，用一笔合成扫码和最多两条 job 核对三次只读快照。`passed` 包含新建、重放、无回执关联各 1，`failed` 识别重复 job 1，`incomplete` 识别缺证据 1。扫码和群发的投递尝试均为 0。只保留计数，临时库已清理。[候选已有组合 CI](https://github.com/omajilmanbo/poolduck-mail/actions/runs/47005013767)
+
+### D04 仍须确认和现场取证
+
+- 人工记录 JST 起止时间、操作者与叫停负责人、专用 Docker context、获批候选完整 SHA，以及表中的并发、时长和停止门槛。预检候选可供文档审阅，现场按批准记录匹配实际 checkout 和镜像。
+- 开始前完成隔离核查、合成 seed、备份恢复、只读采样和停止演练。实际执行后记录每档吞吐、队列峰值与排空、共享 mock 额度延期、逐请求对账、隔离与取消，以及重建后恢复和低负载回归。容量与瓶颈归因以同窗数据为准。
+- 若 D04 需要逐项故障与活跃队列联跑，批准记录中列出本地注入方案。无此注入证据时，报告把三类故障标为单任务合成已验、队列联跑待验。

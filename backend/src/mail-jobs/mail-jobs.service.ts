@@ -12,11 +12,13 @@ import { AuthenticatedUserResponse } from '../auth/auth.types';
 import { LicenseService } from '../license/license.service';
 import { LocationAccessService } from '../location-access/location-access.service';
 import { PrismaService } from '../prisma.service';
+import { isBulkMailMockEnabled } from '../bulk-mail/bulk-mail-mode';
 import { MailProvider, MailProviderSendResult } from './mail-provider.types';
 import { MAIL_PROVIDER_CONFIG_TOKEN, MAIL_PROVIDER_TOKEN, MailProviderConfig } from './mail-provider.config';
 import { createAttemptMessageId } from './mail-message-id';
 import { mailHistoryFailureMessage } from './mail-history-failure';
 import { OciMailRateLimiter } from './oci-mail-rate-limiter';
+import { checkMockMailQuota } from './mock-mail-quota';
 import { ExportMailJobsDto, ListMailJobsDto } from './dto';
 import {
   MailJobHistoryItem,
@@ -285,6 +287,27 @@ export class MailJobsService {
         return this.failureResponse(mailJob.id, mailJob.retryCount, rateDecision.scheduledAt,
           'PROVIDER_RATE_LIMITED', undefined, 'queued', 'oci_email_delivery_https');
       }
+    } else if (this.mailProviderConfig.kind === 'mock' && isBulkMailMockEnabled()) {
+      const rate = await this.prisma.$transaction(async tx => {
+        const owner = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM mail_jobs
+          WHERE id = ${mailJob.id}::uuid AND tenant_id = ${tenantId}::uuid
+          AND status = 'processing' AND claim_attempt_id = ${attemptId}::uuid FOR UPDATE`;
+        if (!owner.length) throw new ConflictException('Mail claim changed');
+        const quota = await checkMockMailQuota(tx, 1);
+        if (quota.admitted) {
+          await tx.mailDeliveryAttempt.update({ where: { id: attemptId, tenantId },
+            data: { status: 'invoked', providerInvokedAt: quota.now } });
+        } else {
+          await tx.mailDeliveryAttempt.update({ where: { id: attemptId, tenantId },
+            data: { status: 'deferred', completedAt: quota.now, errorCode: quota.reason } });
+          await tx.mailJob.update({ where: { id: mailJob.id, tenantId },
+            data: { status: 'queued', scheduledAt: quota.scheduledAt, claimedAt: null, claimAttemptId: null,
+              errorMessage: 'PROVIDER_RATE_LIMITED' } });
+        }
+        return quota;
+      });
+      if (!rate.admitted) return this.failureResponse(mailJob.id, mailJob.retryCount, rate.scheduledAt,
+        'PROVIDER_RATE_LIMITED', undefined, 'queued');
     } else {
       await this.prisma.mailDeliveryAttempt.update({
         where: { id: attemptId, tenantId },

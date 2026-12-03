@@ -33,6 +33,7 @@ function auditPage(resource: string, next_cursor: string | null, fields: Partial
 function mockAuditFetch(
   logs: (url: URL) => Response | Promise<Response>,
   users: () => Response | Promise<Response> = () => json([]),
+  exportLogs: (url: URL) => Response | Promise<Response> = () => json({}, 400),
 ) {
   const fetchMock = vi.fn(async (input: string) => {
     const url = new URL(input);
@@ -40,6 +41,7 @@ function mockAuditFetch(
       case '/api/auth/me': return json({ user: manager });
       case '/api/users': return users();
       case '/api/audit-logs': return logs(url);
+      case '/api/audit-logs/export': return exportLogs(url);
       default: throw new Error(`Unexpected request to ${url.pathname}`);
     }
   });
@@ -171,4 +173,51 @@ it('uses the selected operation label for related codes matched by the API', asy
   expect(within(row).getByText('发送邮件')).toBeTruthy();
   expect(within(row).getByText('失败')).toBeTruthy();
   expect(logs.mock.calls.at(-1)?.[0].searchParams.get('action')).toBe('mail.send');
+});
+
+it('reports a rejected export without retrying with wider filters', async () => {
+  const logs = vi.fn()
+    .mockResolvedValueOnce(auditPage('first', 'next-cursor'))
+    .mockResolvedValueOnce(auditPage('second', null));
+  const exportLogs = vi.fn<(url: URL) => Response>(() => json({}, 400));
+  mockAuditFetch(logs, () => json([]), exportLogs);
+  render(<AuditPage />);
+  await screen.findByText('fixture/first');
+  fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+  await screen.findByText('fixture/second');
+
+  const start = '2026-11-17T09:00';
+  const end = '2026-11-17T11:00';
+  fireEvent.change(screen.getByLabelText('开始时间'), { target: { value: start } });
+  fireEvent.change(screen.getByLabelText('结束时间'), { target: { value: end } });
+  fireEvent.change(screen.getByLabelText('操作类型'), { target: { value: 'auth.login' } });
+  fireEvent.change(screen.getByLabelText('结果', { exact: true }), { target: { value: 'failure' } });
+  fireEvent.click(screen.getByText('更多筛选'));
+  const actors = screen.getByLabelText<HTMLSelectElement>('操作者');
+  fireEvent.change(actors, { target: { value: manager.user_id } });
+  fireEvent.click(screen.getByRole('button', { name: '导出 CSV' }));
+
+  expect((await screen.findByRole('alert')).textContent).toBe('操作记录导出失败，请检查筛选条件后重试。');
+  expect(exportLogs).toHaveBeenCalledTimes(1);
+  expect(Object.fromEntries(exportLogs.mock.calls[0][0].searchParams)).toEqual({
+    created_from: new Date(start).toISOString(),
+    created_to: new Date(end).toISOString(),
+    action: 'auth.login',
+    result: 'failure',
+    actor_user_id: manager.user_id,
+  });
+  expect(actors.value).toBe(manager.user_id);
+  expect(screen.getByRole('status').textContent).toBe('第 2 页 · 1 条记录');
+});
+
+it('does not export when a required date is missing', async () => {
+  const exportLogs = vi.fn(() => json({}, 400));
+  mockAuditFetch(() => auditPage('first', null), () => json([]), exportLogs);
+  render(<AuditPage />);
+  await screen.findByText('fixture/first');
+  fireEvent.change(screen.getByLabelText('开始时间'), { target: { value: '' } });
+  fireEvent.click(screen.getByRole('button', { name: '导出 CSV' }));
+
+  expect((await screen.findByRole('alert')).textContent).toBe('操作记录导出失败，请检查筛选条件后重试。');
+  expect(exportLogs).not.toHaveBeenCalled();
 });
