@@ -48,16 +48,29 @@ COMMIT;
 
 - **扫码。** 历史 `waiting`（含犹豫期）、`queued`（含未来重试和额度延后）、`processing` 任一非零就停止。已结算的 `sent`、`failed`、`canceled` 可保留。对 `delivery_unknown` 核对既有对账结论，结果未明就停止，禁止重发。
 - **群发。** 未停止批次的 `queued` 组可能在恢复 mock 后按顺序、到期时间、资格和额度被领取。`processing` 是在途状态，过期领取按 `delivery_unknown` 收尾并停止后续组。批次总数须等于 `settled_batches`，且所有尝试的 `incomplete`、`missing_call_closure` 为 0。这里复用 [#261 的闭合判定](development.md#群发保留与应用回退验收)：已完成的 `deferred`、`not_submitted` 没有 provider 调用；已结算的历史组和尝试可以保留。闭合不证明送达，未对账的 unknown 仍停止。
-- **放行条件。** 有历史待发、在途、未闭合或不认识的状态，或查询失败、覆盖不全，均保持 mock 并跳过本次真实测试。切换前重查，无法排除盘点后新增任务也跳过。操作者须在受控界面确认持久化的单封快照及最终信封：仅有获准的一个 To，Cc、Bcc 为空，涉及组地址时展开全部成员核对。任一收件范围无法完全确认或与批准不符，保持 mock 并跳过。公开记录只留计数与结论。#153 新窗口、D37 和 D38 各自独立审批。
+- **停止条件。** 有历史待发、在途、未闭合或不认识的状态，或查询失败、覆盖不全，均保持 mock 并跳过真实测试。计数满足条件后仍保持 mock，按 B 段核对本次任务身份、标题中的 `[POOLDUCK TEST]` 和最终信封，再决定是否放行。#153 新窗口、发件范围的实际配额和实例发信权限各自核准。
 
 ## B. 独立批准后的验证
 
-1. 仅在用户批准新的窗口后，按 [Staging 部署手册](staging-manual.md) 备份当前环境、核对 Compose
-   配置并切换 Backend 为 `MAIL_PROVIDER=oci_email_delivery_https`、`REAL_MAIL_SEND_ENABLED=true`。
-   两个值缺一不可；不得仅凭已部署代码或本执行卡启动真实发送。
-2. 先验证一个经同意的受控任务：核对应用 attempt 与 OCI `OutboundAccepted`、
-   `OutboundRelayed`，再核对收件结果。`sent` 只表示 OCI accepted，不表示进入收件箱。
-3. 人工确认无异常后，另按批准范围做小批量连续发送与回滚演练。
+1. **先确认独占，再盘点。** 取得本次窗口批准后，按 [Staging 部署手册](staging-manual.md) 核对备份和实际配置，所有 Backend 保持 `mock/false`。验证已获准的独占措施：除值守人本次扫码外，不能新增扫码或群发任务；所有实例的自动领取和手动发送都须阻断至核对完成，并在重建 Backend 时继续受控。确认后执行 A，记录基线。无法排除并发建单、发送或提前重试，保持 mock，跳过真实测试。
+2. **在 mock 下只建一单。** 用虚构租户、地点、人员和业务内容，经正常扫码一次建立任务。私下记录返回的 `scan_event_id` 和 `mail_job_id`。在同一个新的只读快照内重跑 A，并按这两个标识核对同一条 `mail_jobs` 记录的租户、地点和人员。该任务须为 `waiting`、关联尝试数为 0；全库排除该任务 ID 后，`waiting/queued/processing` 须为 0，群发汇总须与基线一致。任何差异或无法辨认的历史任务均跳过，保留 mock。
+
+   在 psql 私下绑定本次返回的 `mail_job_id`、`scan_event_id`，把下列查询放在 A 的 `COMMIT` 前。三项预期依次为 1、0、0。
+
+   ```sql
+   SELECT count(*) FILTER (WHERE id = :'mail_job_id'::uuid AND scan_event_id = :'scan_event_id'::uuid
+                            AND status = 'waiting') AS expected_waiting,
+          count(*) FILTER (WHERE id <> :'mail_job_id'::uuid
+                            AND status IN ('waiting', 'queued', 'processing')) AS other_pending,
+          (SELECT count(*) FROM mail_delivery_attempts
+           WHERE mail_job_id = :'mail_job_id'::uuid) AS prior_attempts
+   FROM mail_jobs;
+   ```
+
+3. **核对实际标题和信封。** 在受控界面检查这条任务落库的 `subject` 确实含完整的 `[POOLDUCK TEST]`。标题由租户名和地点名生成，过长会截短。核对同一任务的 `to_email`、最终唯一 To、空 Cc/Bcc 及组地址展开后的全部成员，与本次同意的收件范围逐项匹配。标记缺失、任何成员未知或范围不符，保持 mock 并跳过。公开记录只留计数及核对结论。[ADR-019](decisions/ADR-019-oci-email-delivery-provider.md)
+4. **最少投递，逐次对账。** 仅在上述核对完成且能只放行该任务的一次尝试时，才按批准窗口启用 `MAIL_PROVIDER=oci_email_delivery_https` 和 `REAL_MAIL_SEND_ENABLED=true`。先限一封一次调用，达到验证目的即按 C 回滚。任何重试前，先核对前次 attempt、对应的 OCI `OutboundAccepted`、`OutboundRelayed` 及受控收件结果。已接受、已转交或已收到即不重发。只有明确临时拒绝、可证实前次未被接受且仍在批准上限内，才可放行一次重试。日志缺失或前次结果未知，停止并保持或恢复 mock；收件箱暂未见邮件不足以放行重试。后续小批量另按 #153 的批准范围执行。
+
+**当前候选的判定：跳过真实测试。** 在 `fc3868e`，扫码的 10 秒犹豫期结束后，worker 即可自动领取 `waiting`；关闭定时 worker 后，手动发送入口仍可领取到期的 `queued` 重试。现有本机证据未证明共享部署能独占全部入口、只放行已核对的一次尝试并在下一次领取前完成对账。值守人不能靠倒计时抢先检查，也不得通过改写状态触发发送。[ADR-017](decisions/ADR-017-scan-send-cancellation-grace-period.md) · [#198 本机演练](testing/local-mail-batch-reconciliation-2026-11-19.md)
 
 [#145 的 2026-10-16 单封与回滚](testing/staging-oci-mail-single-send-2026-10-16.md) 已记录当次 HTTPS 提交的
 正向效果。#141 的非目标身份和非目标 sender 拒绝效果继续跟踪。
