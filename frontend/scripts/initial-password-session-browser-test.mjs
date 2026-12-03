@@ -7,10 +7,23 @@ import { createServer } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
+import { syntheticSeedDatabaseUrls } from '../../backend/scripts/synthetic-subscriptions-test-db.mjs';
 
 const requireBackend = createRequire(new URL('../../backend/package.json', import.meta.url));
 const { Client } = requireBackend('pg');
 const argon2 = requireBackend('argon2');
+assert.equal(process.env.APP_ENV, 'test');
+assert.equal(process.env.MAIL_PROVIDER, 'mock');
+assert.equal(process.env.REAL_MAIL_SEND_ENABLED, 'false');
+const { adminUrl, databaseName, databaseUrl } = syntheticSeedDatabaseUrls(process.env.DATABASE_URL);
+assert.equal(adminUrl.hostname, '127.0.0.1');
+assert.equal(databaseUrl.hostname, '127.0.0.1');
+assert.equal(adminUrl.search, '');
+assert.equal(databaseUrl.search, '');
+if (process.argv.includes('--check-config')) {
+  console.log('PASS: browser test configuration is restricted to disposable loopback PostgreSQL and mock mail');
+  process.exit(0);
+}
 async function freePort() {
   const server = createServer();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -22,16 +35,34 @@ const apiPort = await freePort();
 const webPort = await freePort();
 const apiBase = `http://127.0.0.1:${apiPort}`;
 const webBase = `http://127.0.0.1:${webPort}`;
-const source = new URL(process.env.DATABASE_URL);
-assert(['127.0.0.1', 'localhost'].includes(source.hostname));
-assert.equal(process.env.APP_ENV, 'test');
-assert.equal(process.env.MAIL_PROVIDER, 'mock');
-assert.equal(process.env.REAL_MAIL_SEND_ENABLED, 'false');
-source.pathname = '/postgres';
-const admin = new Client({ connectionString: source.href });
-const database = `poolduck_browser_${randomUUID().replaceAll('-', '')}`;
+const admin = new Client({ connectionString: adminUrl.toString() });
 const children = [];
 let browser;
+
+async function stopChild(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise(resolve => child.once('exit', resolve));
+  child.kill();
+  await Promise.race([exited, sleep(5000).then(() => { throw new Error('Local test server did not stop'); })]);
+}
+
+async function assertPortReleased(port) {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const server = createServer();
+    try {
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, '127.0.0.1', resolve);
+      });
+      await new Promise(resolve => server.close(resolve));
+      return;
+    } catch (error) {
+      if (server.listening) await new Promise(resolve => server.close(resolve));
+      if (error.code !== 'EADDRINUSE' || attempt === 49) throw error;
+      await sleep(200);
+    }
+  }
+}
 
 async function ready(url, child) {
   for (let i = 0; i < 120; i += 1) {
@@ -52,11 +83,10 @@ async function login(page, password) {
 
 await admin.connect();
 try {
-  await admin.query(`CREATE DATABASE "${database}"`);
+  await admin.query(`CREATE DATABASE "${databaseName}"`);
   try {
-    source.pathname = `/${database}`;
     const env = {
-      ...process.env, DATABASE_URL: source.href, NODE_ENV: 'test', APP_ENV: 'test',
+      ...process.env, DATABASE_URL: databaseUrl.toString(), NODE_ENV: 'test', APP_ENV: 'test',
       MAIL_PROVIDER: 'mock', REAL_MAIL_SEND_ENABLED: 'false',
       JWT_SECRET: randomUUID(), REFRESH_TOKEN_SECRET: randomUUID(),
       PLATFORM_JWT_SECRET: randomUUID(), PLATFORM_REFRESH_TOKEN_SECRET: randomUUID(),
@@ -64,7 +94,7 @@ try {
     };
     execFileSync(process.execPath, [fileURLToPath(new URL('../../backend/node_modules/prisma/build/index.js', import.meta.url)), 'migrate', 'deploy'],
       { cwd: fileURLToPath(new URL('../../backend/', import.meta.url)), env, stdio: 'pipe' });
-    const db = new Client({ connectionString: source.href });
+    const db = new Client({ connectionString: databaseUrl.toString() });
     await db.connect();
     try {
       const tenant = randomUUID();
@@ -78,7 +108,7 @@ try {
       await db.query(`INSERT INTO users (id, tenant_id, role, email, password_hash, must_change_password, updated_at)
         VALUES ($1,$2,'tenant_manager','manager@browser.example.local',$3,true,now())`,
         [user, tenant, await argon2.hash(temp)]);
-      const backend = spawn(process.execPath, ['dist/main.js'],
+      const backend = spawn(process.execPath, ['scripts/initial-password-browser-server.mjs'],
         { cwd: fileURLToPath(new URL('../../backend/', import.meta.url)), env, stdio: 'ignore' });
       children.push(backend);
       const frontend = spawn(process.execPath,
@@ -113,8 +143,12 @@ try {
     } finally { await db.end(); }
   } finally {
     if (browser) await browser.close();
-    for (const child of children) child.kill();
-    await sleep(1000);
-    await admin.query(`DROP DATABASE "${database}" WITH (FORCE)`);
+    try {
+      await Promise.all(children.map(stopChild));
+      await Promise.all([assertPortReleased(apiPort), assertPortReleased(webPort)]);
+      console.log('PASS: temporary backend and frontend loopback ports released');
+    } finally {
+      await admin.query(`DROP DATABASE "${databaseName}" WITH (FORCE)`);
+    }
   }
 } finally { await admin.end(); }
