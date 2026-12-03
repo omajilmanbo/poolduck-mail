@@ -195,6 +195,7 @@ export default function HomePage() {
   const api = useMemo(() => createApiClient(), []);
   const [token, setToken] = useState('');
   const [user, setUser] = useState<UserSummary | null>(null);
+  const [bulkMailSession, setBulkMailSession] = useState<UserSummary | null>(null);
   const [tenantCode, setTenantCode] = useState('');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -364,6 +365,17 @@ export default function HomePage() {
       void loadWorkspace(session);
     }).catch(() => clearSession());
   }, [api, clearSession, loadWorkspace]);
+
+  useEffect(() => {
+    let current = true;
+    setBulkMailSession(null);
+    if (user?.role === 'operator' || user?.role === 'tenant_manager') {
+      void api.getBulkMailAvailability().then((result) => {
+        if (current && result?.available === true) setBulkMailSession(user);
+      }).catch(() => { /* The optional link stays hidden. Scanning remains available. */ });
+    }
+    return () => { current = false; };
+  }, [api, user]);
 
   useEffect(() => {
     if (!token || !selectedLocationId) {
@@ -656,6 +668,9 @@ export default function HomePage() {
             <a href="/people" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">
               人员管理
             </a>
+            {user && bulkMailSession === user && (
+              <a href="/bulk-mail" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">群发邮件</a>
+            )}
             {user?.role === 'tenant_manager' ? (
               <>
                 <a href="/users" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">用户管理</a>

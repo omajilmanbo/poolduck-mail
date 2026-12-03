@@ -41,6 +41,16 @@
 
 ## 3. 提交前验证
 
+### 群发 mock 浏览器验收
+
+用专用 PostgreSQL 16 库，按锁文件安装两端依赖，运行迁移并启动前后端。后端与验收进程共用该库的 `DATABASE_URL`，配置 `APP_ENV=test`、`MAIL_PROVIDER=mock`、`REAL_MAIL_SEND_ENABLED=false` 和测试专用 `JWT_SECRET`。前端构建时设置 `NEXT_PUBLIC_API_BASE_URL`，浏览器验收以 `PLAYWRIGHT_BASE_URL` 指向前端。填写本地环境变量时不要提交其值。
+
+在 `frontend/` 执行 `npm run test:e2e -- bulk-mail.spec.ts`。用例创建独立的虚构租户，在浏览器中确认一批三人两地址的通知，查询 PostgreSQL 的组调用、核对页内两项展开，并撤销该测试操作员的一处授权验证历史访问。需要手工操作时，在同一测试环境的 `backend/` 执行 `node scripts/bulk-mail-mock-fixture.mjs prepare`，用输出的临时租户码和密码以 `bulk-operator` 登录。每次准备生成独立合成租户，测试结束可回收专用库。
+
+用相同的测试环境配置在仓库根目录执行 `npm --prefix backend run test:bulk-mail-groups`，另行核对 50＋1 分组、并发领取、重试、停发以及响应丢失后的恢复。该检查使用同一 PostgreSQL 实例上的临时数据库。需要观察真实 UTC 分钟切换时，在已构建的 `backend/` 执行 `node scripts/bulk-mail-processor-test.mjs --wait-for-window`，核对每分钟两个地址的模拟限额下三地址分两次完成。
+
+### 通用检查
+
 至少执行与变更相关的命令：
 
 - Backend：`cd backend && npm run build && npm test && npm run db:validate`

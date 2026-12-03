@@ -4,6 +4,7 @@ import { APP_PIPE } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { AppController } from './app.controller';
 import { AuthModule } from './auth/auth.module';
+import { BulkMailModule } from './bulk-mail/bulk-mail.module';
 import { LicenseModule } from './license/license.module';
 import { LocationsModule } from './locations/locations.module';
 import { MailJobsModule } from './mail-jobs/mail-jobs.module';
@@ -24,6 +25,7 @@ import { RecordRetentionModule } from './retention/record-retention.module';
     AuditModule,
     LocationAccessModule,
     AuthModule,
+    BulkMailModule,
     AuditApiModule,
     LicenseModule,
     LocationsModule,

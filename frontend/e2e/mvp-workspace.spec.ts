@@ -84,7 +84,8 @@ test('MVP GUI: login, rejected/mapped scan, history refresh, and sandbox result'
 });
 
 test('history API does not allow a tenant token to select another tenant location', async ({ request }) => {
-  const loginResponse = await request.post('http://localhost:3001/api/auth/login', {
+  const api = process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:3001';
+  const loginResponse = await request.post(api + '/api/auth/login', {
     data: {
       tenant_code: activeTenantCode,
       identifier: 'local-operator',
@@ -93,7 +94,7 @@ test('history API does not allow a tenant token to select another tenant locatio
   });
   expect(loginResponse.ok()).toBe(true);
   const response = await request.get(
-    `http://localhost:3001/api/scan-events?location_id=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`,
+    api + '/api/scan-events?location_id=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
   );
   expect(response.status()).toBe(404);
 });

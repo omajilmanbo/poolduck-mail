@@ -11,6 +11,8 @@ async function mockWorkspace(page: Page, role = 'tenant_manager') {
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     switch (path) {
+      case '/api/bulk-mail/availability':
+        return route.fulfill({ json: { available: false } });
       case '/api/auth/me':
         return route.fulfill({ json: { user: {
           user_id: '33333333-3333-4333-8333-333333333333',

@@ -362,6 +362,20 @@ ADR-017 当前契约：
 - assignment 设置与撤销写入审计，元数据只包含资源 ID 和计数，不包含邮箱、姓名或密码
 - 迁移后既有 operator 默认为无地点；只有上述显式授权成功后才可访问 location 业务路径
 
+## 群发邮件（隔离 mock 环境）
+
+以下路径均位于 `/api/bulk-mail`，只接受租户登录会话，目标邮箱由服务端读取。
+
+| 方法及路径 | 用途 |
+| --- | --- |
+| GET `/availability` | 返回 `{available}`，只核对当前环境是否开放 mock 群发。提交时另行核对订阅、角色和地点。 |
+| GET `/recipients` | 返回当前可见的启用地点及活动人员 ID、名称。展开和选择本身零发送。 |
+| POST `/preview` | 输入 `person_ids, subject, body`。返回服务端签名的 `preview_id`、每地点人数、人员总数、地址数和完整文本。签名绑定本租户和操作人，新提交有效期 15 分钟。 |
+| POST `/confirm` | 只接受 `preview_id`。重新校验名单和权限后返回 `{id}`，重放同一确认返回原批号。资格变化时重新预览。 |
+| GET `/records` | 返回 `records: [{id,created_at,can_stop}]` 和 `next_cursor`，用 `cursor` 读取下一页，每页 25 批。can_stop 表示当前仍可停止该批待发组。 |
+| GET `/records/:id/recipients`、`/records/:id/content` | 分别返回分地点的人员及脱敏邮箱、原始确认的标题正文。经理读本租户，operator 限本人且当前仍有该批全部地点授权。不可见详情返回 404。 |
+| POST `/records/:id/stop` | 按记录权限停止尚未领取的组及待重试项。重复操作返回同一批号。 |
+
 ## 4. 邮件任务列表
 
 ### GET `/api/mail-jobs`

@@ -21,6 +21,68 @@ describe('history workspace', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each(['operator', 'tenant_manager'] as const)('opens bulk mail independently of the scan location for %s', async (role) => {
+    vi.stubGlobal('fetch', createWorkspaceFetch({ items: [], next_cursor: null }, {
+      role, getBulkAvailability: () => jsonResponse({ available: true }),
+    }));
+    render(<HomePage />);
+    const entry = await screen.findByRole('link', { name: '群发邮件' });
+    expect(entry.getAttribute('href')).toBe('/bulk-mail');
+    expect(entry.previousElementSibling?.getAttribute('href')).toBe('/people');
+  });
+
+  it.each([false, undefined])('hides the bulk entry when availability is %s', async (available) => {
+    vi.stubGlobal('fetch', createWorkspaceFetch({ items: [], next_cursor: null }, {
+      getBulkAvailability: () => jsonResponse({ available }),
+    }));
+    render(<HomePage />);
+    await waitFor(() => expect(screen.getByTestId('license-status').textContent).toBe('active'));
+    expect(screen.queryByRole('link', { name: '群发邮件' })).toBeNull();
+  });
+
+  it('keeps the scan workspace ready while availability is delayed or unreachable', async () => {
+    let fail!: (cause: Error) => void;
+    const pending = new Promise<Response>((_, reject) => { fail = reject; });
+    const capability = vi.fn(() => pending);
+    vi.stubGlobal('fetch', createWorkspaceFetch({ items: [], next_cursor: null }, { getBulkAvailability: capability }));
+    render(<HomePage />);
+    await waitFor(() => expect(capability).toHaveBeenCalled());
+    const scan = await screen.findByTestId('scan-code-input');
+    await waitFor(() => expect((scan as HTMLInputElement).disabled).toBe(false));
+    expect(screen.queryByRole('link', { name: '群发邮件' })).toBeNull();
+    await act(async () => { fail(new Error('optional endpoint unavailable')); });
+    expect((scan as HTMLInputElement).disabled).toBe(false);
+    expect(screen.getByTestId('license-status').textContent).toBe('active');
+    expect(screen.queryByRole('link', { name: '群发邮件' })).toBeNull();
+    expect(screen.queryByText(/无法连接后端/)).toBeNull();
+  });
+
+  it('ignores late bulk availability from the previous tenant after signing into the next one', async () => {
+    let finish!: (value: Response) => void;
+    const previous = new Promise<Response>((resolve) => { finish = resolve; });
+    const capability = vi.fn().mockReturnValueOnce(previous).mockResolvedValueOnce(jsonResponse({ available: false }));
+    const workspace = createWorkspaceFetch({ items: [], next_cursor: null }, { getBulkAvailability: capability });
+    vi.stubGlobal('fetch', (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/auth/logout')) return jsonResponse({ status: 'ok' });
+      if (url.endsWith('/api/auth/login')) return jsonResponse({ user: {
+        user_id: 'operator-b', tenant_code: '10CA000002', username: 'synthetic-b', role: 'operator',
+      } });
+      return workspace(input);
+    });
+    render(<HomePage />);
+    await waitFor(() => expect(capability).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: '退出' }));
+    fireEvent.change(await screen.findByTestId('tenant-code-input'), { target: { value: '10CA000002' } });
+    fireEvent.change(screen.getByTestId('identifier-input'), { target: { value: 'synthetic-b' } });
+    fireEvent.change(screen.getByTestId('password-input'), { target: { value: 'local-fixture' } });
+    fireEvent.click(screen.getByTestId('login-submit'));
+    await waitFor(() => expect(capability).toHaveBeenCalledTimes(2));
+    await act(async () => { finish(jsonResponse({ available: true })); });
+    expect(screen.queryByRole('link', { name: '群发邮件' })).toBeNull();
+    expect(screen.getByTestId('license-status').textContent).toBe('active');
+  });
+
   it.each([
     ['expired', 'operator', '订阅已过期', '租户管理员'],
     ['expired', 'tenant_manager', '订阅已过期', '平台运营'],
@@ -494,11 +556,13 @@ function createWorkspaceFetch(
     | ((url: URL) => { items: ScanHistoryItem[]; next_cursor: string | null } | { status: number } | TypeError),
   {
     cancelError,
+    getBulkAvailability = () => jsonResponse({ available: false }),
     locationIds = [locationId],
     getLicense = () => licenseResponse('active', true),
     role = 'operator',
   }: {
     cancelError?: TypeError;
+    getBulkAvailability?: () => Response | Promise<Response>;
     locationIds?: string[];
     getLicense?: () => Response | Promise<Response>;
     role?: 'operator' | 'tenant_manager';
@@ -506,6 +570,7 @@ function createWorkspaceFetch(
 ) {
   return vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
+    if (url.endsWith('/api/bulk-mail/availability')) return getBulkAvailability();
     if (url.endsWith('/api/auth/me')) {
       return jsonResponse({ user: { user_id: 'user-1', tenant_code: '10CA000001', email: 'operator@example.local', role } });
     }
