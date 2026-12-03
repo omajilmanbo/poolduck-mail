@@ -22,11 +22,11 @@ export type LoginResponse = {
 
 export type LicenseCheck = {
   status: 'trial' | 'active' | 'expired' | 'suspended' | string;
-  plan: string;
-  end_at: string;
-  expired_at: string;
-  grace_period: null | string;
   can_send: boolean;
+  plan?: string;
+  end_at?: string;
+  expired_at?: string;
+  grace_period?: null | string;
 };
 
 export type LocationItem = {

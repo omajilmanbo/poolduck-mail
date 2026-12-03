@@ -20,12 +20,16 @@ async function login(page: Page, input: {
 
 test('MVP GUI: login, rejected/mapped scan, history refresh, and sandbox result', async ({ page }) => {
   test.setTimeout(60_000);
+  const licenseResponse = page.waitForResponse((response) =>
+    response.url().endsWith('/api/license/check') && response.ok());
   await login(page, {
     tenantCode: activeTenantCode,
     identifier: 'local-operator',
   });
 
+  expect(await (await licenseResponse).json()).toEqual({ status: 'active', can_send: true });
   await expect(page.getByTestId('license-status')).toHaveText('active');
+  await expect(page.getByText('mvp-local', { exact: true })).toHaveCount(0);
   await expect(page.getByTestId('location-select')).toContainText('Local Office');
   await expect(
     page.getByRole('cell', { name: 'Local Recipient', exact: true }).first(),
@@ -213,6 +217,7 @@ test('tenant_manager can manage locations while operator has no location navigat
   await expect(page.getByTestId('tenant-code-input')).toBeVisible();
 
   await login(page, { tenantCode: activeTenantCode, identifier: 'tenant-manager@example.local' });
+  await expect(page.getByText('mvp-local', { exact: true })).toBeVisible();
   await page.getByRole('link', { name: '地点管理' }).click();
   const locationName = `E2E Location ${Date.now()}`;
   await expect(page.getByPlaceholder('地点代码')).toHaveCount(0);

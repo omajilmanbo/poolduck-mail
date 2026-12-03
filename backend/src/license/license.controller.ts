@@ -1,4 +1,4 @@
-import { Controller, Get, UseGuards } from '@nestjs/common';
+import { Controller, Get, Header, UseGuards } from '@nestjs/common';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles } from '../auth/roles.decorator';
@@ -13,7 +13,11 @@ export class LicenseController {
   constructor(private readonly licenseService: LicenseService) {}
 
   @Get('check')
+  @Header('Cache-Control', 'no-store')
   async check(@CurrentUser() user: AuthenticatedUserResponse) {
-    return this.licenseService.checkTenantLicense(user.tenant_id);
+    const license = await this.licenseService.checkTenantLicense(user.tenant_id);
+    if (user.role === 'tenant_manager') return license;
+
+    return { status: license.status, can_send: license.can_send };
   }
 }

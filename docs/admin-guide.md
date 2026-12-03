@@ -81,7 +81,8 @@ Local/CI/Staging 合成账号另用显式 opt-in 的 `platform:seed`；Productio
 ## 4. 订阅管理
 
 - 只有 platform_admin 可修改 `trial` / `active` / `expired` / `suspended`、有效期和
-  `location_limit`；tenant_manager 只读，operator 无权限
+  `location_limit`。
+- tenant_manager 可通过 `GET /api/license/check` 只读查看本租户的套餐和有效期。operator 只收到扫码所需的状态和发送能力。
 - 到期前由平台运营通知业务负责人；过期或暂停后禁止扫码提交、创建邮件任务、发送与重试
 - location 额度统计 active、inactive 和 pending deletion，ADR-011 终结清理为 purged 后释放
 - 达到额度时禁止创建新地点；提高额度立即允许后续创建；降低额度不得低于当前计数，也不会隐式

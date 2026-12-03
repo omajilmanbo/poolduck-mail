@@ -110,10 +110,22 @@ platform token 调用租户业务 API、tenant token 调用上述平台 API 时�
 ### GET `/api/license/check`
 - 说明：校验当前 token tenant 的订阅状态，用于前端禁用扫码提交、邮件创建、发送与重试入口
 - 租户上下文：仅使用认证会话中的 `tenant_id`，不接受 query/body 中的 `tenant_id`
-- 出参：`status`, `plan`, `end_at`, `expired_at`, `grace_period`, `can_send`
+- `operator` 仅收到 `status` 和 `can_send`。
+- `tenant_manager` 还可只读查看本租户的 `plan`、`end_at`、`expired_at` 和 `grace_period`。
 - 发送门禁：`trial` / `active` 返回 `can_send=true`；`expired` / `suspended` 返回 `can_send=false`
 - 权限：已登录用户（`tenant_manager` / `operator`）
-- 示例：
+- 响应头为 `Cache-Control: no-store`。
+
+`operator` 的响应示例
+
+```json
+{
+  "status": "active",
+  "can_send": true
+}
+```
+
+`tenant_manager` 的响应示例
 
 ```json
 {

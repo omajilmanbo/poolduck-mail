@@ -58,26 +58,25 @@ describe('License API', () => {
     await app.close();
   });
 
-  it.each([
-    ['trial', true],
-    ['active', true],
-    ['expired', false],
-    ['suspended', false],
-  ])(
-    'GET /api/license/check should return %s as can_send=%s for the current tenant',
-    async (status, canSend) => {
-      prisma.user.findFirst.mockResolvedValue(currentUser());
-      prisma.subscription.findUnique.mockResolvedValue({
-        status,
-        plan: 'mvp',
-        endAt,
-      });
+  describe.each(['operator', 'tenant_manager'])('with a %s session', (role) => {
+    it.each([
+      ['trial', true],
+      ['active', true],
+      ['expired', false],
+      ['suspended', false],
+    ])('returns only the authorized fields for %s', async (status, canSend) => {
+      prisma.user.findFirst.mockResolvedValue(currentUser(role));
+      prisma.subscription.findUnique.mockResolvedValue({ status, plan: 'mvp', endAt });
 
-      await request(app.getHttpServer())
+      const response = await request(app.getHttpServer())
         .get('/api/license/check')
-        .set('Authorization', `Bearer ${accessToken()}`)
-        .expect(200)
-        .expect({
+        .set('Authorization', `Bearer ${accessToken(role)}`)
+        .expect(200);
+
+      if (role === 'operator') {
+        expect(response.body).toEqual({ status, can_send: canSend });
+      } else {
+        expect(response.body).toEqual({
           status,
           plan: 'mvp',
           end_at: endAt.toISOString(),
@@ -85,17 +84,10 @@ describe('License API', () => {
           grace_period: null,
           can_send: canSend,
         });
-
-      expect(prisma.subscription.findUnique).toHaveBeenCalledWith({
-        where: { tenantId },
-        select: {
-          plan: true,
-          status: true,
-          endAt: true,
-        },
-      });
-    },
-  );
+      }
+      expect(response.headers['cache-control']).toBe('no-store');
+    });
+  });
 
   it('GET /api/license/check should reject unauthenticated requests', async () => {
     const response = await request(app.getHttpServer())
@@ -127,40 +119,37 @@ describe('License API', () => {
       .set('Authorization', `Bearer ${accessToken()}`)
       .expect(200);
 
-    expect(response.body).toMatchObject({
+    expect(response.body).toEqual({
       status: canSend ? 'active' : 'expired',
       can_send: canSend,
     });
   });
 
-  it('GET /api/license/check should ignore forged tenant_id query parameters', async () => {
-    prisma.user.findFirst.mockResolvedValue(currentUser());
-    prisma.subscription.findUnique.mockResolvedValue({
-      status: 'active',
-      plan: 'mvp',
-      endAt,
-    });
+  it.each(['operator', 'tenant_manager'])(
+    'ignores a requested tenant and role for a %s account',
+    async (role) => {
+      prisma.user.findFirst.mockResolvedValue(currentUser(role));
+      prisma.subscription.findUnique.mockImplementation(async ({ where }) =>
+        where.tenantId === tenantId
+          ? { status: 'active', plan: 'own-tenant-plan', endAt }
+          : { status: 'suspended', plan: 'other-tenant-plan', endAt },
+      );
 
-    await request(app.getHttpServer())
-      .get('/api/license/check')
-      .query({ tenant_id: otherTenantId })
-      .set('Authorization', `Bearer ${accessToken()}`)
-      .expect(200);
+      const response = await request(app.getHttpServer())
+        .get('/api/license/check')
+        .query({ tenant_id: otherTenantId, role: 'tenant_manager' })
+        .set('Authorization', `Bearer ${accessToken('tenant_manager')}`)
+        .expect(200);
 
-    expect(prisma.user.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          id: userId,
-          tenantId,
-        },
-      }),
-    );
-    expect(prisma.subscription.findUnique).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { tenantId },
-      }),
-    );
-  });
+      if (role === 'operator') {
+        expect(response.body).toEqual({ status: 'active', can_send: true });
+      } else {
+        expect(response.body).toMatchObject({ status: 'active', plan: 'own-tenant-plan', can_send: true });
+      }
+      expect(prisma.user.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: userId, tenantId } }));
+      expect(prisma.subscription.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { tenantId } }));
+    },
+  );
 
   it('LicenseService canSendForStatus should be reusable by later scan and mail APIs', () => {
     expect(licenseService.canSendForStatus('trial')).toBe(true);
@@ -170,21 +159,21 @@ describe('License API', () => {
     expect(licenseService.canSendForStatus('unknown')).toBe(false);
   });
 
-  function accessToken() {
+  function accessToken(role = 'operator') {
     return jwtService.sign({
       sub: userId,
       user_id: userId,
       tenant_id: tenantId,
-      role: 'operator',
+      role,
     });
   }
 
-  function currentUser() {
+  function currentUser(role = 'operator') {
     return {
       id: userId,
       tenantId,
       email,
-      role: 'operator',
+      role,
       status: 'active',
       tenant: { tenantCode: '10CA000001', status: 'active' },
     };
