@@ -21,23 +21,54 @@
 
 使用独占的本地 Linux Docker 引擎与独立候选 checkout。确认 Docker context 的端点属于本机、无共享工作负载，准备 PostgreSQL 16、候选 Dockerfile 固定的 Node 24 基础镜像及构建依赖。记录实际镜像 ID、Node/工具版本、CPU/内存/磁盘和 Docker 资源限制。使用下面的独立 Compose 配置，确保出口隔离、零发布端口、零外部挂载凭据。负载容器与后端共享网络命名空间并单独计量 CPU 和内存。镜像构建可在批准的本地准备期完成，运行期保持隔离。
 
-在候选 checkout 根目录的专用 Bash 会话中执行。`TEST_CONTEXT` 必须预先设为审核通过的本地 Docker context。`APPROVED_CANDIDATE_SHA` 从 D04 批准记录复制，完整匹配独立 checkout 后再使用下列命令。以下生成的密码和签名仅用于本次本地实例。
+在候选 checkout 根目录的专用 Bash 会话中执行。Windows Docker Desktop 使用两个本机 PowerShell 或 Windows Terminal 会话，分别以 `& 'C:\Program Files\Git\bin\bash.exe'` 打开已安装的 Git Bash，再用 `command -v docker` 确认找到 Windows Docker CLI。两个会话都将 `TEST_CONTEXT` 设为获批的 context。D04 现场可用 `docker context show` 查看当前名称，用 `endpoint=$(docker context inspect "$TEST_CONTEXT" --format '{{.Endpoints.docker.Host}}')` 获取所选端点。当前 Windows 路径是 `desktop-linux` 与 `npipe:////./pipe/dockerDesktopLinuxEngine`。若从本机 Linux Bash 使用 Unix 端点，先运行 `test -S "${endpoint#unix://}"` 检查实际 socket，再确认它属于专用引擎。
+
+D04 现场先在两个 Bash 会话加载同一个检查函数。端点仅接受本机 Docker Desktop 的 Linux 命名管道或绝对 Unix socket。端点通过后再读取 Linux 引擎 ID，并现场确认该引擎仅供本计划使用。
+
+```bash
+local_linux_engine_id() {
+  local context="${1:?choose the approved local context}" endpoint engine_id
+  endpoint=$(docker context inspect "$context" --format '{{.Endpoints.docker.Host}}') || return 1
+  case "${endpoint%$'\r'}" in
+    npipe:////./pipe/dockerDesktopLinuxEngine) ;;
+    unix:////*) return 1 ;;
+    unix:///?*) ;;
+    *) return 1 ;;
+  esac
+  engine_id=$(docker --context "$context" info --format '{{if eq .OSType "linux"}}{{.ID}}{{end}}') || return 1
+  engine_id=${engine_id%$'\r'}
+  [[ "$engine_id" =~ ^[[:alnum:]_:-]+$ ]] || return 1
+  printf '%s\n' "$engine_id"
+}
+```
+
+准备会话从 D04 批准记录复制 `APPROVED_CANDIDATE_SHA`。完整匹配独立 checkout 后记录本机引擎 ID。以下生成的密码和签名仅用于本次本地实例。
 
 ```bash
 : "${APPROVED_CANDIDATE_SHA:?copy the approved full candidate SHA from D04}"
 [[ "$APPROVED_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
 test "$(git rev-parse HEAD)" = "$APPROVED_CANDIDATE_SHA" || exit 1
 test -z "$(git status --porcelain)" || exit 1
+ENGINE_ID=$(local_linux_engine_id "$TEST_CONTEXT") || exit 1
+printf 'Docker engine ID: %s\n' "$ENGINE_ID"
 umask 077
-export RUN_DIR="$(mktemp -d)"
+RUN_DIR=$(mktemp -d) || exit 1
+PROJECT_DIR=$PWD
+if [[ "$OSTYPE" == msys* ]]; then
+  PROJECT_DIR=$(cygpath -am "$PROJECT_DIR") || exit 1
+  RUN_DIR=$(cygpath -am "$RUN_DIR") || exit 1
+  export MSYS2_ARG_CONV_EXCL='CAPACITY_TEST_PASSWORD_FILE='
+fi
+export RUN_DIR
 export RUN_ID="issue152-$(date -u +%Y%m%d%H%M%S)"
 export CAPACITY_DB_PASSWORD="$(openssl rand -hex 24)"
 export CAPACITY_JWT_SECRET="$(openssl rand -hex 32)"
 export CAPACITY_DB_NAME=capacity152
 export BURST_MOCK_RESULT=success
 openssl rand -hex 24 > "$RUN_DIR/capacity-password"
-C=(docker --context "${TEST_CONTEXT:?choose the approved local context}" compose
-   --project-directory "$PWD" --env-file /dev/null -f "$RUN_DIR/compose.yaml" -p "$RUN_ID")
+: > "$RUN_DIR/compose.env" || exit 1
+C=(docker --context "$TEST_CONTEXT" compose
+   --project-directory "$PROJECT_DIR" --env-file "$RUN_DIR/compose.env" -f "$RUN_DIR/compose.yaml" -p "$RUN_ID")
 ```
 
 将以下配置保存为 `$RUN_DIR/compose.yaml`。启动前用 `"${C[@]}" config --quiet` 检查，使用 `config --no-interpolate` 核对拓扑，避免输出展开后的凭据。确认项目名和 volume 全新。[仓库 Compose](../../docker-compose.yml) 有固定容器名和端口映射，隔离运行使用下列配置。
@@ -124,14 +155,15 @@ networks:
 
 ## 第二会话监控与停机核验
 
-在同一台本机打开独立 Bash 会话。操作者只提供 `TEST_CONTEXT` 和 `RUN_ID` 两个值。值守人用自己的本地 Docker 权限执行以下命令。容器 ID 在每次操作前按项目和服务标签重新查询，候选同时包含运行中和已停止的容器。找不到或多于一个便停止核验并通知操作者。
+在同一台本机打开独立 Bash 会话并加载上面的 `local_linux_engine_id`。操作者提供准备会话的 `TEST_CONTEXT`、`RUN_ID` 和引擎 ID。值守人用自己的本地 Docker 权限执行以下命令。端点或引擎 ID 检查失败时退出，两边在本机核对后再继续。容器 ID 在每次操作前按项目和服务标签重新查询，候选同时包含运行中和已停止的容器。找不到或多于一个便停止核验并通知操作者。
 
 ```bash
-# 在第二会话将两个占位符替换为本次值
-TEST_CONTEXT='<已批准的本地 Docker context>'
+TEST_CONTEXT='<准备会话的本地 Docker context>'
 RUN_ID='<本次 issue152-YYYYMMDDhhmmss>'
-endpoint=$(docker context inspect "$TEST_CONTEXT" --format '{{.Endpoints.docker.Host}}') || exit 1
-[[ "$endpoint" == unix:///* && "$RUN_ID" =~ ^issue152-[0-9]{14}$ ]] || exit 1
+EXPECTED_ENGINE_ID='<准备会话记录的引擎 ID>'
+[[ "$RUN_ID" =~ ^issue152-[0-9]{14}$ ]] || exit 1
+engine_id=$(local_linux_engine_id "$TEST_CONTEXT") || exit 1
+[[ "$engine_id" == "$EXPECTED_ENGINE_ID" ]] || exit 1
 D=(docker --context "$TEST_CONTEXT")
 
 container_id() {
@@ -140,6 +172,7 @@ container_id() {
   id=$("${D[@]}" ps --all --quiet --no-trunc \
     --filter "label=com.docker.compose.project=$RUN_ID" \
     --filter "label=com.docker.compose.service=$service") || return 1
+  id=${id%$'\r'}
   if [[ ! "$id" =~ ^[0-9a-f]{64}$ ]]; then
     printf 'Expected one container for %s/%s\n' "$RUN_ID" "$service" >&2
     return 1
@@ -162,6 +195,7 @@ record_project_io() {
     observed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     rows=$("${D[@]}" stats --no-stream --no-trunc \
       --format '{{.ID}}\t{{.NetIO}}\t{{.BlockIO}}' "$backend_id" "$postgres_id") || return 1
+    rows=${rows//$'\r'/}
     awk -F '\t' -v at="$observed_at" -v backend="$backend_id" -v postgres="$postgres_id" '
       BEGIN { OFS = "\t" }
       ("id:" $1) == ("id:" backend) { backend_net = $2; backend_block = $3; b++ }
@@ -241,7 +275,7 @@ steady/mixed 使用默认 1,000 ms，burst 使用默认 0 ms。切换 failure �
 
 ## 指标、对账与验收边界
 
-在第二会话执行 `start_queue_watch`，粘贴以下只读查询。每秒刷新，`new_jobs_5s` 为滚动窗口，`backlog` 与 `oldest_due_seconds` 用于判停。该专用库内只有测试流量，只读结果仅含时间和聚合计数。监控窗口运行中可以按 `Ctrl+C` 结束采样，输入 `\q` 后执行停机。也可用相同的两个值在另一个 Bash 中提前备好停机命令。
+在第二会话执行 `start_queue_watch`，粘贴以下只读查询。每秒刷新，`new_jobs_5s` 为滚动窗口，`backlog` 与 `oldest_due_seconds` 用于判停。该专用库内只有测试流量，只读结果仅含时间和聚合计数。监控窗口运行中可以按 `Ctrl+C` 结束采样，输入 `\q` 后执行停机。也可在另一个 Bash 会话复用准备会话的 `TEST_CONTEXT`、`RUN_ID` 和引擎 ID，通过上述核验后提前备好停机命令。
 
 ```sql
 WITH sample AS (SELECT clock_timestamp() AT TIME ZONE 'UTC' AS utc_now),
@@ -316,5 +350,5 @@ npm run --silent capacity:io -- "$IO_TSV" "$START_UTC" "$END_UTC" 10
 ### D04 仍须确认和现场取证
 
 - 人工记录 JST 起止时间、操作者与叫停负责人、专用 Docker context、获批候选完整 SHA，以及表中的并发、时长和停止门槛。预检候选可供文档审阅，现场按批准记录匹配实际 checkout 和镜像。
-- 开始前完成隔离核查、合成 seed、备份恢复、只读采样和停止演练。实际执行后记录每档吞吐、队列峰值与排空、共享 mock 额度延期、逐请求对账、隔离与取消，以及重建后恢复和低负载回归。容量与瓶颈归因以同窗数据为准。
+- D04 现场确认端点属于本机、两个会话报告相同的 Linux 引擎 ID，且引擎没有其他工作负载。若检查失败或引擎变更，停止并复核。开始前完成隔离核查、合成 seed、备份恢复、只读采样和停止演练。实际执行后记录每档吞吐、队列峰值与排空、共享 mock 额度延期、逐请求对账、隔离与取消，以及重建后恢复和低负载回归。容量与瓶颈归因以同窗数据为准。
 - 若 D04 需要逐项故障与活跃队列联跑，批准记录中列出本地注入方案。无此注入证据时，报告把三类故障标为单任务合成已验、队列联跑待验。
