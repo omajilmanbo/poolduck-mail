@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { mock } from 'node:test';
 import argon2 from 'argon2';
 import { Client } from 'pg';
 import request from 'supertest';
@@ -23,10 +24,16 @@ try {
     execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], { stdio: 'pipe' });
     const { AppModule } = await import('../dist/app.module.js');
     const { PrismaService } = await import('../dist/prisma.service.js');
+    const { MAIL_PROVIDER_TOKEN } = await import('../dist/mail-jobs/mail-provider.config.js');
     const app = await NestFactory.create(AppModule, { logger: false });
     try {
       await app.init();
-      await verifyHistory(app.getHttpServer(), app.get(PrismaService));
+      const send = mock.method(app.get(MAIL_PROVIDER_TOKEN), 'send');
+      try {
+        await verifyHistory(app.getHttpServer(), app.get(PrismaService), () => send.mock.callCount());
+      } finally {
+        send.mock.restore();
+      }
     } finally {
       await app.close();
     }
@@ -38,7 +45,7 @@ try {
 }
 console.log('Scan action history HTTP/PostgreSQL checks passed.');
 
-async function verifyHistory(server, db) {
+async function verifyHistory(server, db, mailCalls) {
   const password = randomUUID();
   const passwordHash = await argon2.hash(password);
   async function makeTenant(tenantCode) {
@@ -203,4 +210,101 @@ async function verifyHistory(server, db) {
   assert.deepEqual((await operator.get(scans).expect(200)).body.items, []);
   await scan(operator, office, 'E' + person, secondKey).expect(404);
   assert.equal(await db.mailDeliveryAttempt.count(), 0);
+
+  await verifyLocationAssignmentChanges(db, {
+    tenantId: tenant.id, operatorId: operatorUser.id, manager, operator, scan, mailCalls,
+    keptSite: office, removedSite: school, removedPerson: schoolPerson, removedJob: hidden.mail_job_id,
+  });
+}
+
+async function verifyLocationAssignmentChanges(db, {
+  tenantId, operatorId, manager, operator, scan, mailCalls,
+  keptSite, removedSite, removedPerson, removedJob,
+}) {
+  const assignments = `/api/users/${operatorId}/location-assignments`;
+  const peopleAt = (site) => `/api/locations/${site}/people`;
+  const removedPersonPath = `${peopleAt(removedSite)}/${removedPerson}`;
+  const jobs = '/api/mail-jobs';
+  const locationIds = (rows) => rows.map(row => row.location_id).sort();
+  const operatorLocations = async () => locationIds((await operator.get('/api/locations').expect(200)).body);
+  const sessionState = () => db.session.findMany({
+    where: { tenantId, userId: operatorId }, select: { id: true, revokedAt: true },
+  });
+  const originalSession = await sessionState();
+  assert.equal(originalSession.length, 1);
+  assert.equal(originalSession[0].revokedAt, null);
+  async function saveAssignments(locationIdsToSave) {
+    const saved = (await manager.put(assignments).send({ location_ids: locationIdsToSave }).expect(200)).body;
+    assert.deepEqual(locationIds(saved.locations), [...locationIdsToSave].sort());
+  }
+  async function counts() {
+    const where = { tenantId };
+    const [people, scans, jobs, idempotency, attempts] = await Promise.all([
+      db.personMapping.count({ where }), db.scanEvent.count({ where }), db.mailJob.count({ where }),
+      db.scanRequestIdempotency.count({ where }), db.mailDeliveryAttempt.count({ where }),
+    ]);
+    return { people, scans, jobs, idempotency, attempts, providerCalls: mailCalls() };
+  }
+  const delta = (before, after) => Object.fromEntries(
+    Object.keys(before).map(key => [key, after[key] - before[key]]),
+  );
+
+  await saveAssignments([keptSite, removedSite]);
+  assert.deepEqual(await operatorLocations(), [keptSite, removedSite].sort());
+  const originalPerson = (await operator.get(removedPersonPath).expect(200)).body;
+  assert.equal(originalPerson.person_id, removedPerson);
+  assert.equal((await operator.get(`${jobs}/${removedJob}`).expect(200)).body.mail_job_id, removedJob);
+  const before = await counts();
+  assert.equal(before.attempts, 0);
+  assert.equal(before.providerCalls, 0);
+
+  await saveAssignments([keptSite]);
+  assert.deepEqual(await operatorLocations(), [keptSite]);
+  const deniedPerson = { person_name: 'Unchanged after revocation', email: 'unwritten@example.invalid' };
+  for (const query of [
+    () => operator.get(peopleAt(removedSite)),
+    () => operator.get(removedPersonPath),
+    () => operator.post(peopleAt(removedSite)).send(deniedPerson),
+    () => operator.patch(removedPersonPath).send(deniedPerson),
+    () => operator.get(jobs).query({ location_id: removedSite }),
+    () => scan(operator, removedSite, 'E' + removedPerson),
+  ]) {
+    const { body } = await query().expect(404);
+    assert.equal(body.code, 'LOCATION_NOT_FOUND');
+    assert.equal(body.message, 'location不存在或不属于当前租户');
+  }
+  const { body: missingJob } = await operator.get(`${jobs}/${removedJob}`).expect(404);
+  assert.equal(missingJob.code, 'MAIL_JOB_NOT_FOUND');
+  assert.equal(missingJob.message, 'mail_job不存在或不属于当前租户');
+  const visible = (await operator.get(jobs).expect(200)).body.items;
+  assert.ok(visible.length > 0);
+  assert.ok(visible.every(job => job.mail_job_id !== removedJob && job.scan_event.location_id === keptSite));
+  assert.deepEqual((await manager.get(removedPersonPath).expect(200)).body, originalPerson);
+  await manager.get(`${jobs}/${removedJob}`).expect(200);
+  const afterDenials = await counts();
+  assert.deepEqual(afterDenials, before);
+
+  const created = (await operator.post(peopleAt(keptSite))
+    .send({ person_name: 'Kept site fixture', email: 'kept@example.invalid' }).expect(201)).body;
+  const keptPerson = `${peopleAt(keptSite)}/${created.person_id}`;
+  const keptName = 'Kept site fixture edited';
+  await operator.patch(keptPerson).send({ person_name: keptName }).expect(200);
+  assert.equal((await operator.get(keptPerson).expect(200)).body.person_name, keptName);
+  const keptPeople = (await operator.get(peopleAt(keptSite)).expect(200)).body;
+  assert.ok(keptPeople.some(row => row.person_id === created.person_id && row.person_name === keptName));
+
+  const keptScan = (await scan(operator, keptSite, 'E' + created.person_code).expect(201)).body;
+  const keptJobs = (await operator.get(jobs).query({ location_id: keptSite }).expect(200)).body.items;
+  assert.ok(keptJobs.some(job => job.mail_job_id === keptScan.mail_job_id));
+  const keptJob = (await operator.get(`${jobs}/${keptScan.mail_job_id}`).expect(200)).body;
+  assert.equal(keptJob.status, 'waiting');
+  assert.equal(keptJob.scan_event.location_id, keptSite);
+  const me = (await operator.get('/api/auth/me').expect(200)).body;
+  assert.equal(me.user.user_id, operatorId);
+  assert.deepEqual(await sessionState(), originalSession);
+  const retained = delta(afterDenials, await counts());
+  assert.deepEqual(retained, { people: 1, scans: 1, jobs: 1, idempotency: 1, attempts: 0, providerCalls: 0 });
+  console.log('A07 same-session location assignment:', JSON.stringify({
+    denied: delta(before, afterDenials), retained, unchangedSession: true, realDeliveries: 0,
+  }));
 }
