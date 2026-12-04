@@ -92,6 +92,7 @@ describe('Audit API role and tenant boundary', () => {
   });
 
   function token(userId: string, role: string) {
-    return jwt.sign({ sub: userId, user_id: userId, tenant_id: 'tenant-1', role });
+    return jwt.sign({ sub: userId, user_id: userId, tenant_id: 'tenant-1', role,
+      session_id: '44444444-4444-4444-8444-444444444444', token_type: 'access' });
   }
 });

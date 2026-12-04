@@ -526,6 +526,8 @@ describe('Platform control plane', () => {
       user_id: 'user-1',
       tenant_id: tenantId,
       role: 'tenant_manager',
+      session_id: '44444444-4444-4444-8444-444444444444',
+      token_type: 'access',
     });
     await request(app.getHttpServer())
       .get('/api/platform/tenants')
@@ -942,6 +944,8 @@ describe('Platform control plane', () => {
       user_id: 'user-1',
       tenant_id: tenantId,
       role: 'tenant_manager',
+      session_id: '44444444-4444-4444-8444-444444444444',
+      token_type: 'access',
     });
     const response = await request(app.getHttpServer())
       .post('/api/locations')

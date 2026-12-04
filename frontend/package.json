@@ -14,7 +14,8 @@
     "test": "vitest run",
     "help:sync": "node scripts/sync-help-guide.mjs",
     "help:check": "node scripts/sync-help-guide.mjs --check",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:initial-password-browser": "node scripts/initial-password-session-browser-test.mjs"
   },
   "dependencies": {
     "bwip-js": "^4.11.2",

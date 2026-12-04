@@ -30,6 +30,7 @@
 - 兼容窗口内仍接受旧 `email` 字段；若同时提供 `identifier` 与 `email`，规范值必须相同
 - tenant 不存在、身份不存在、账号停用或密码错误统一返回 HTTP 401 / `LOGIN_FAILED`；限流返回
   HTTP 429 / `LOGIN_RATE_LIMITED`，均不透露账号类型或存在性
+- 密码验证后在创建 Session 的同一事务中重新核对该用户的凭据和状态；与首次改密并发而失去资格的登录同样返回 `LOGIN_FAILED`，不会创建会话
 - 示例：
 
 ```json
@@ -55,8 +56,11 @@
 
 ### POST `/api/auth/logout`
 - 撤销当前设备 session 并清除两个 Cookie；其他设备会话不受影响
-- 说明：无状态 JWT 策略下返回成功响应，客户端清除本地 token
-- 出参：`status`, `strategy`
+- 出参：`{ "status": "ok" }`
+
+### POST `/api/auth/refresh`
+- 使用 HttpOnly refresh Cookie 轮换当前 Session 的 refresh 哈希并重新设置 access/refresh Cookie
+- Session 已撤销、到期、原 refresh 哈希不匹配或轮换时与改密冲突，返回 `401 UNAUTHORIZED`；不会产生可用的新凭据
 
 ### GET `/api/auth/me`
 - 浏览器以 access Cookie 确认当前用户；access 过期时前端调用 refresh 后重试
@@ -64,7 +68,7 @@
 - 租户上下文：以认证 Cookie（或本地工具 Bearer token）中的 `tenant_id` 为准，不接受客户端参数修改
 - 出参：`user.user_id`, `user.tenant_code`, `user.username`, `user.email`, `user.role`；内部 `tenant_id` 不返回；operator email 可为
   `null`，tenant_manager username 为 `null`
-- 错误：未提供 token、token 无效或用户不存在时返回 `UNAUTHORIZED`
+- 每次 access 认证同时以 JWT 的 `session_id + tenant_id + user_id` 核对数据库 Session 未撤销且未到期；缺少 `session_id`、无法关联 Session、token 无效或用户不存在时返回 `401 UNAUTHORIZED`，旧版本无会话 ID 的令牌须重新登录
 
 ## 1a. 平台认证（ADR-013，#110 已实现）
 
@@ -102,7 +106,8 @@ platform token 调用租户业务 API、tenant token 调用上述平台 API 时�
 
 - 权限：已登录且 `must_change_password=true` 的 tenant 用户
 - 入参：`new_password`，至少 8 位并同时包含英文字母和数字
-- 成功：清除强制改密状态、撤销该用户全部 refresh Session、清除当前 Cookie，并要求重新登录
+- 成功提交后清除强制改密状态，立即撤销该用户全部旧 Session，使所有设备的旧 access 与 refresh 均失效；清除当前 Cookie，并要求使用新密码重新登录。同租户其他用户及其他租户会话保持有效
+- 改密事务失败则密码、强制改密状态和 Session 撤销一起回滚；提交成功但响应丢失时可用新密码重新登录
 - 其他受角色保护的租户 API 在强制改密完成前返回 `PASSWORD_CHANGE_REQUIRED`
 
 ## 2. License Check

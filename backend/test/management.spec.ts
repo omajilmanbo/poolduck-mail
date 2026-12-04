@@ -442,7 +442,8 @@ describe('Location and person mapping management', () => {
   }
 
   function token(role: string) {
-    return jwtService.sign({ sub: userId, user_id: userId, tenant_id: tenantId, role });
+    return jwtService.sign({ sub: userId, user_id: userId, tenant_id: tenantId, role,
+      session_id: '44444444-4444-4444-8444-444444444444', token_type: 'access' });
   }
 
   function personRow(status = 'active', code = personCode) {
