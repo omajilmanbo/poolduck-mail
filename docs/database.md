@@ -50,7 +50,7 @@ PostgreSQL 的日历年计算将 2024-02-29 12:00 映射为 2025-02-28 12:00（�
 | 1 | `scan_request_idempotency` | 销毁租户扫码幂等行 | Restrict/Cascade 关联 `scan_events` 和 `mail_jobs`，必须先于父行 |
 | 2 | `mail_delivery_attempts` | 销毁回执/尝试 | Restrict 指向 `mail_jobs`；`processing` 或未完成尝试存在时整批回滚 |
 | 3 | `mail_jobs` | 销毁邮件任务及正文/上下文快照 | Restrict 指向 `scan_events`，必须先于扫码事件 |
-| 4 | `scan_events` | 销毁扫码事件及原始载荷 | 当前对象的 SetNull/Restrict 引用不再阻止墓碑处理 |
+| 4 | `scan_adjustments`、`scan_events` | 销毁两类调整、幂等元数据、扫码事件及原始载荷 | 先删调整再删扫码，核对两表计数 |
 | 5 | `audit_logs` | 销毁本租户业务审计 | 删除流程的最小平台操作审计仍在独立表内 |
 | 6 | `operator_location_assignments`, `location_legacy_identifiers`, `sessions`, `platform_tenant_idempotency` | 删除当前授权、兼容标识与会话 | 各自依赖 user/location/tenant |
 | 7 | `users`, `devices`, `person_mappings`, `locations` | 清除当前 PII，保留 UUID 与不可复用业务码的非 PII 墓碑 | 必填身份字段改为不可登录的唯一占位符 |
@@ -68,7 +68,8 @@ Production 正常到期使用数据库时间：`scan_events.created_at + interva
 | 父表 | 子表与 FK | 日常删除顺序 | 租户终结顺序 |
 | --- | --- | --- | --- |
 | `tenants` | `scan_events.tenant_id` Restrict；`mail_jobs.tenant_id`、`mail_delivery_attempts.tenant_id`、`scan_request_idempotency.tenant_id` Restrict；`audit_logs.tenant_id` SetNull；`platform_audit_logs.target_tenant_id` SetNull | 先锁 tenant，核对不处于 `pending_delete`；平台审计按自身期限 | 先删除业务记录，后写 tenant 墓碑；平台审计保留安全操作结果 |
-| `scan_events` | `mail_jobs.scan_event_id` Restrict；`scan_request_idempotency.scan_event_id` Cascade | 幂等 → 尝试 → 邮件 → 扫码 | 同左，按 tenant 全量删除 |
+| `scan_events` | `mail_jobs.scan_event_id` Restrict；`scan_request_idempotency.scan_event_id` 和修正为 Cascade | 幂等 → 尝试 → 邮件 → 扫码与修正 | 按 tenant 先删所有调整，再删设备记录 |
+| `scan_adjustments` 中的独立补录 | 租户、地点、人员、操作者的复合归属；幂等元数据随行 | `recorded_at + interval '1 year'` 到期后锁 tenant 并复核冻结，再删单行 | 同事务销毁全部调整与幂等元数据 |
 | `mail_jobs` | `mail_delivery_attempts.mail_job_id` Restrict；`scan_request_idempotency.mail_job_id` Cascade | 已确认终态且尝试均完成后，幂等 → 尝试 → 邮件 | 确认无在途调用后，幂等 → 尝试 → 邮件 |
 | `audit_logs` / `platform_audit_logs` | 可空 actor/tenant 关联；没有记录子表 | 各行按自身创建时间清理；锁 tenant 复核冻结 | 业务审计删除；平台审计依自身期限留存 |
 
@@ -78,7 +79,7 @@ Production 正常到期使用数据库时间：`scan_events.created_at + interva
 
 Staging 删除先在独立事务验平台 Session 与密码，确认订阅不是 `active`，将 tenant 置为 `staging_deleting`、订阅置为 `suspended`，记录仅含内部 ID 的待补偿审计。`staging_deleting` 不使用一年生命周期字段；认证拒绝登录、刷新及已有租户 token，`20261020020000_guard_staging_tenant_deletion` 使当前对象写入门禁也拒绝此状态。物理清理失败时前述状态持久保留，重新验密后可重试。
 
-物理清理在单个事务中按 FK 子表到父表顺序删除：`scan_request_idempotency` → `mail_delivery_attempts` → `mail_jobs` → `scan_events` → `audit_logs` → `sessions` → `operator_location_assignments` → `location_legacy_identifiers` → `person_mappings` → `locations` → `devices` → `users` → `subscriptions` → `platform_tenant_idempotency` → 目标 `platform_audit_logs` → `tenants`。外键 Restrict 保证遗漏子行会使事务回滚，不允许部分完成。成功事务最后仅保留一条无 tenant FK 的平台操作结果，含内部 UUID、随机公共码的 SHA-256、删除计数和安全原因码；重复请求重新验密后凭该记录幂等返回。Staging 不保留 tenant 当前对象、历史扫码/邮件/回执/审计，也没有恢复入口或数据保留期。此路径不用于 Production。
+物理清理在单个事务中按 FK 子表到父表顺序删除：`scan_request_idempotency` → `mail_delivery_attempts` → `mail_jobs` → `scan_adjustments` → `scan_events` → `audit_logs` → `sessions` → `operator_location_assignments` → `location_legacy_identifiers` → `person_mappings` → `locations` → `devices` → `users` → `subscriptions` → `platform_tenant_idempotency` → 目标 `platform_audit_logs` → `tenants`。外键 Restrict 保证遗漏子行会使事务回滚，不允许部分完成。成功事务最后仅保留一条无 tenant FK 的平台操作结果，含内部 UUID、随机公共码的 SHA-256、删除计数和安全原因码；重复请求重新验密后凭该记录幂等返回。Staging 不保留 tenant 当前对象、历史扫码/邮件/回执/审计，也没有恢复入口或数据保留期。此路径不用于 Production。
 
 ## 2. users
 
@@ -199,6 +200,18 @@ UI 在成功响应后仅临时显示并可立即清除。
 - `received_at` (timestamp)
 - `created_by_user_id` (fk -> users.id, nullable)
 - `created_at` (timestamp)
+
+## 5a. scan_adjustments（ADR-027）
+
+| 类型 | 保存字段与约束 |
+| --- | --- |
+| 公共字段 | UUID、租户、地点、人员映射、操作者、动作、原因、发生时间、数据库记录时间、幂等键哈希及请求指纹 |
+| `replace_action` | 设备事件 UUID、原动作、正整数版本；同设备版本唯一。复合外键核对租户、地点、人员及设备目标。发生时间沿用原扫码时间 |
+| `insert_missing_action` | 设备事件、原动作、版本均为空。声明时间和记录时间使用 UTC，记录时间决定一个日历年的期限 |
+
+应用仅追加调整，其成功审计在同事务写入。两类调整不持有邮件外键。修正通过设备根级联保留和清理；补录通过部分表达式索引 `scan_adjustments_due_at_id_idx` 查得到期记录。租户待删除期间两类均冻结，恢复沿用原期限；整租户清理包含两类记录和随行幂等元数据。
+
+迁移 `20261207000000_scan_adjustments` 新建表、索引和复合外键所需的唯一索引，不回填旧记录。应用需在数据库迁移后启动。结构回退须先停用写入和保留清理器并回退应用；仅在调整表为空时运行 `backend/prisma/rollback/20261207000000_scan_adjustments.sql`，有调整时 SQL 拒绝回退并保留证据。
 
 ## 6. locations（办公室/学校）
 

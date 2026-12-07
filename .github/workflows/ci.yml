@@ -131,6 +131,9 @@ jobs:
       - name: Verify scan warnings through the authorized history API
         run: npm --prefix backend run test:scan-action-history
 
+      - name: Verify ADR-027 scan adjustments on synthetic PG16
+        run: npm --prefix backend run test:scan-adjustments
+
       - name: Check out pinned application for the bulk retention rollback test
         uses: actions/checkout@v4
         with:

@@ -5,6 +5,11 @@ import { dueBulkBatches } from './bulk-mail-retention';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TERMINAL_MAIL = new Set(['sent', 'failed', 'canceled', 'delivery_unknown']);
+const dueMissingScans = Prisma.sql`
+  FROM scan_adjustments a JOIN tenants t ON t.id = a.tenant_id
+  WHERE a.kind = 'insert_missing_action'
+    AND a.recorded_at + interval '1 year' <= (statement_timestamp() AT TIME ZONE 'UTC')
+    AND t.status NOT IN ('pending_delete', 'purged', 'staging_deleting')`;
 
 export type RetentionOutcome = 'deleted' | 'not_due' | 'blocked';
 
@@ -104,6 +109,37 @@ export class RecordRetentionService {
       SELECT b.id, b.tenant_id AS "tenantId" ${dueBulkBatches}
         AND bulk_mail_family_safe(b.tenant_id, b.id, false)
       ORDER BY b.created_at + interval '1 year', b.id LIMIT ${this.batchSize(limit)}`;
+  }
+
+  async dueMissingAdjustments(limit = 100) {
+    this.assertProduction();
+    return this.prisma.$queryRaw<Array<{ id: string; tenantId: string }>>`
+      SELECT a.id, a.tenant_id AS "tenantId" ${dueMissingScans}
+      ORDER BY a.recorded_at + interval '1 year', a.id LIMIT ${this.batchSize(limit)}`;
+  }
+
+  async missingAdjustmentBacklog() {
+    this.assertProduction();
+    const [backlog] = await this.prisma.$queryRaw<Array<{ total: bigint; oldest: number }>>`
+      SELECT count(*) AS total, coalesce(extract(epoch FROM (
+        (clock_timestamp() AT TIME ZONE 'UTC') - min(a.recorded_at + interval '1 year')
+      )), 0)::float8 AS oldest ${dueMissingScans}`;
+    return backlog;
+  }
+
+  async purgeMissingAdjustment(tenantId: string, id: string): Promise<RetentionOutcome> {
+    this.assertProduction();
+    if (!UUID.test(tenantId) || !UUID.test(id)) throw new Error('RETENTION_INVALID_ID');
+    return this.prisma.$transaction(async tx => {
+      const [tenant] = await tx.$queryRaw<Array<{ status: string }>>`
+        SELECT status FROM tenants WHERE id = ${tenantId}::uuid FOR UPDATE`;
+      if (!tenant || ['pending_delete', 'staging_deleting', 'purged'].includes(tenant.status)) return 'blocked';
+      const deleted = await tx.$executeRaw`
+        DELETE FROM scan_adjustments WHERE tenant_id = ${tenantId}::uuid AND id = ${id}::uuid
+          AND kind = 'insert_missing_action'
+          AND recorded_at + interval '1 year' <= (clock_timestamp() AT TIME ZONE 'UTC')`;
+      return deleted === 1 ? 'deleted' : 'not_due';
+    });
   }
 
   async purgeBulkFamily(tenantId: string, batchId: string): Promise<RetentionOutcome> {

@@ -427,6 +427,12 @@ migration、运行生产取消/领取 SQL 与两个真实 worker 实例、演练
 `backend/` 的 `npm test -- --runTestsByPath test/platform.spec.ts test/cors.spec.ts`。
 模拟 API 的平台 E2E 验证交互。跨端口状态验收时，浏览器需直接访问本机后端。
 
+### 4.13 ADR-027 / Issue #182 扫码调整
+
+使用一次性本地 PostgreSQL 16，设置 `APP_ENV=test`、`MAIL_PROVIDER=mock`、`REAL_MAIL_SEND_ENABLED=false`，然后从仓库根目录运行 `npm --prefix backend run test:scan-adjustments`。用例隔离创建并删除临时数据库，覆盖修正与补录的作用范围、权限与字段可见性、168 小时窗口和创建时间下限、订阅读写门禁、追加版本并发、同键重放、审计故障回滚、取消后保留修正证据、补录分页和设备 CSV。检查原设备和邮件快照、邮件任务、发送尝试与 mock provider 调用。另验证日常清理冻结及恢复、纠正随设备根清理、补录按记录时间清理，以及空表结构回退与非空拒绝。
+
+同一隔离环境运行 `npm --prefix backend run test:scan-action-history`、`npm --prefix backend run validate:adr017`、`npm --prefix backend run test:record-retention`、`npm --prefix backend run test:platform-tenant-purge-transaction` 和 `npm --prefix backend run test:staging-tenant-deletion` 复核既有历史、取消、Production 墓碑清理与 Staging 清理事务。
+
 ## 5. Staging seed data
 
 For first-time setup, run the following shell command from the checkout using the private file described in [the Staging manual](staging-manual.md).

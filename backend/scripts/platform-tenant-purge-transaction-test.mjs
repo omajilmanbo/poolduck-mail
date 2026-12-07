@@ -62,6 +62,15 @@ try {
     const scan = await db.scanEvent.create({ data: { tenantId: tenant.id, deviceId: device.id,
       locationId: location.id, personMappingId: person.id, createdByUserId: manager.id,
       scanCode: person.scanCode, scanType: 'entry', action: 'entry', rawPayload: 'synthetic-payload', receivedAt: new Date() } });
+    const attachment = { tenantId: tenant.id, locationId: location.id, personMappingId: person.id,
+      actorUserId: manager.id, action: 'exit', reason: 'Synthetic adjustment',
+      occurredAt: scan.receivedAt, recordedAt: scan.receivedAt };
+    await db.scanAdjustment.createMany({ data: [
+      { ...attachment, kind: 'replace_action', scanEventId: scan.id, originalAction: 'entry', version: 1,
+        idempotencyKeyHash: 'a'.repeat(64), requestFingerprint: 'b'.repeat(64) },
+      { ...attachment, kind: 'insert_missing_action', idempotencyKeyHash: 'c'.repeat(64),
+        requestFingerprint: 'd'.repeat(64) },
+    ] });
     const mail = await db.mailJob.create({ data: { tenantId: tenant.id, locationId: location.id,
       personMappingId: person.id, scanEventId: scan.id, tenantNameSnapshot: 'Synthetic Tenant',
       locationNameSnapshot: 'Site Name', personNameSnapshot: 'Person Name', personCodeSnapshot: person.personCode,
@@ -82,6 +91,7 @@ try {
       scan: await db.scanEvent.findUniqueOrThrow({ where: { id: scan.id } }),
       mail: await db.mailJob.findUniqueOrThrow({ where: { id: mail.id } }),
       attempt: await db.mailDeliveryAttempt.findFirstOrThrow({ where: { mailJobId: mail.id } }),
+      adjustments: await db.scanAdjustment.findMany({ where: { tenantId: tenant.id }, orderBy: { id: 'asc' } }),
       audit: await db.auditLog.findFirstOrThrow({ where: { tenantId: tenant.id } }),
     });
     let beforeHistory = await historical();
@@ -128,7 +138,8 @@ try {
       bulk_consents: 0, bulk_opt_outs: 0, bulk_eligibility_fences: 0,
       assignments: 1, legacy_identifiers: 1, sessions: 1,
       scan_idempotencies: 1, attempts: 1, mail_jobs: 1,
-      scan_events: 1, audit_logs: 1, platform_idempotencies: 1 });
+      scan_adjustments: 2, scan_events: 1, audit_logs: 1, platform_idempotencies: 1 });
+    assert.equal(await db.scanAdjustment.count({ where: { tenantId: tenant.id } }), 0);
     assert.equal((await service.purgeDueTenant(tenant.id)).outcome, 'already_purged');
     assert.equal((await db.tenant.findUniqueOrThrow({ where: { id: tenant.id } })).tenantCode, tenant.tenantCode);
     assert.equal((await db.tenant.findUniqueOrThrow({ where: { id: tenant.id } })).status, 'purged');

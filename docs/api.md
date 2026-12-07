@@ -326,8 +326,8 @@ ADR-017 当前契约：
 - 租户边界：仅使用 JWT 中的 `tenant_id`；其他 tenant 的 ID 统一返回 `SCAN_EVENT_NOT_FOUND`
 - location 授权：operator 只能查询已分配 location 的记录；撤销后单条与列表查询立即不可见
 - 出参：`scan_event_id`, `location_id`, `location_name`, `person_code`, `person_name`, `scan_code`, `scan_type`, `action`, `action_source`, `received_at`, `status`, `mail_job`；关联 `mail_job` 同时返回固化的 `action`
-- 详情与列表项的 `action` 保留原始动作，`effective_action` 返回该行当前有效的 `entry`、`exit` 或 `unknown`。已取消行返回 `effective_action=null`，关联邮件的 `mail_job.action` 仍为创建任务时的动作快照。缺少人员关联的行可保留已记录的方向，地点、人员与前序记录的判断遵循下述提示规则。
-- 详情与列表每项都返回 `same_action_warning`。服务端在仍保留的同租户、地点和人员映射记录中，按 `received_at, id` 取紧邻的前一条有效进入或离开。动作相同则返回前述对象，否则为 `null`。已取消、未知动作或缺少人员/地点关联的记录均跳过。邮件投递成功与否不决定动作有效性。
+- 详情与列表项的 `action` 保留原始动作，`effective_action` 反映最新修正；没有修正时沿用原动作。已取消行的 `effective_action` 为 `null`，邮件的 `mail_job.action` 仍保留创建时的快照。存在修正时 `adjustment_kind` 为 `replace_action`，否则为 `null`。仅经理详情返回 `adjustment_version`（无修正为 0）及最新 `adjustment`（`adjustment_id`、`reason`、`actor_user_id`、`recorded_at`，无修正为 `null`）。
+- 详情与列表每项都返回 `same_action_warning`。服务端在仍保留的同租户、地点和人员映射中，按发生时间与稳定 ID 取紧邻的前一条有效进入或离开。前序为设备扫码时返回 `previous_scan_event_id` 和 `previous_received_at`；前序为补录时，`previous_scan_event_id` 为 `null`，并返回 `previous_adjustment_id`，`previous_received_at` 使用声明发生时间。前序动作不同或无有效前序时返回 `null`。已取消、未知动作或缺少人员/地点关联的记录均跳过。邮件投递成功与否不决定动作有效性。
 - 列表和详情中 `mail_job.error_message` 的安全展示规则与邮件任务列表和详情一致。
 
 ### GET `/api/scan-events`
@@ -340,6 +340,22 @@ ADR-017 当前契约：
 - 日期、邮件状态与游标只筛选返回的行。每条记录的前序依据可来自其他页面、筛选范围外或前一日。
 - 非本 tenant 的 `location_id` 返回 `LOCATION_NOT_FOUND`
 - operator 未分配的 `location_id` 同样返回 `LOCATION_NOT_FOUND`；不提供 location 过滤条件时，列表也只包含已分配地点
+
+### 扫码历史修正与独立漏扫补录（ADR-027）
+
+| 方法与路径 | 请求 |
+| --- | --- |
+| `POST /api/scan-events/{scan_event_id}/adjustments` | `location_id`、`person_code`、`action`、`reason`、`expected_version` |
+| `POST /api/scan-adjustments/missing` | `location_id`、`person_code`、`action`、`reason`、`occurred_at` |
+| `GET /api/scan-adjustments/missing` | 必填 `location_id`；可选 `occurred_from`（含）、`occurred_before`（不含）、`cursor`、`limit`（默认 25，最大 100） |
+| `GET /api/scan-adjustments/missing/{adjustment_id}` | 独立补录 UUID |
+
+- 写入仅限本租户经理，地点与人员使用规范业务码，动作限 `entry`、`exit`。原因去除首尾空白后须为 1–500 字。请求头 `Idempotency-Key` 必填，使用 8–200 位可见 ASCII 字符；每次操作生成新键，同一次操作重试沿用原键。键范围按租户、经理和操作类型区分。修正首次传 `expected_version=0`，之后传设备详情的 `adjustment_version`。修正可用于停用人员或地点；补录要求两者均启用。
+- `occurred_at` 和日期筛选边界使用带时区的 ISO 8601 时间，精确到毫秒。补录范围含两端，下限为数据库当前时间减 168 小时、地点创建时间、人员映射创建时间三者中的最晚值，上限为数据库当前时间。按日查询传入显示时区的当日零点及次日零点。
+- 首次成功返回 201，同键同内容且仍获权时返回 200 和原回执。回执包含 `adjustment_id`、`kind`、`scan_event_id`、`original_action`、`action`、`recorded_at`；修正增加 `version`，补录返回空设备 ID 和原动作，并增加 `action_source=manual_adjustment`、`occurred_at`、`mail_job=null`。
+- 400 表示输入或时间范围无效；403 表示角色无权或租户当前缺少有效的 `trial` / `active` 订阅；404 统一保护不存在、跨租户或归属不符的目标；409 表示目标已取消、目标状态禁止写入、版本冲突或同键异内容。只读期间仅已成功且仍保留的请求可按原键取回回执。
+- 补录列表返回 `{ items, next_cursor }`，按 `occurred_at DESC, adjustment_id DESC` 排序；游标沿用原地点和时间筛选。列表和详情返回补录标记、动作、发生时间及地点人员标识；列表两角色均不含原因、操作者或记录时间，经理详情增加 `reason`、`actor_user_id`、`recorded_at`。operator 只能查询当前获权地点，读取不依赖订阅可写状态。
+- 设备列表、分页及经理的 11 列 CSV 始终只含设备记录。修正后 CSV 的 `action` 和 `effective_action` 分别显示设备原动作和当前生效动作。两种调整都不会创建邮件任务、重发或修改现有邮件事实。
 
 ### 租户 operator 账号生命周期
 

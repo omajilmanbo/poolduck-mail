@@ -25,6 +25,7 @@ model Tenant {
   locations                     Location[]
   personMappings                PersonMapping[]
   scanEvents                    ScanEvent[]
+  scanAdjustments               ScanAdjustment[]
   mailJobs                      MailJob[]
   mailDeliveryAttempts          MailDeliveryAttempt[]
   auditLogs                     AuditLog[]
@@ -54,6 +55,7 @@ model User {
   updatedAt                   DateTime                     @updatedAt @map("updated_at")
   tenant                      Tenant                       @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   scanEvents                  ScanEvent[]                  @relation("ScanEventCreatedBy")
+  scanAdjustments             ScanAdjustment[]
   canceledScanEvents          ScanEvent[]                  @relation("ScanEventCanceledBy")
   auditLogs                   AuditLog[]
   sessions                    Session[]
@@ -114,6 +116,7 @@ model Location {
   tenant                      Tenant                       @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   personMappings              PersonMapping[]
   scanEvents                  ScanEvent[]
+  scanAdjustments             ScanAdjustment[]
   mailJobs                    MailJob[]
   operatorLocationAssignments OperatorLocationAssignment[]
   legacyIdentifiers           LocationLegacyIdentifier[]
@@ -172,11 +175,13 @@ model PersonMapping {
   tenant            Tenant      @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   location          Location    @relation(fields: [locationId], references: [id], onDelete: Restrict)
   scanEvents        ScanEvent[]
+  scanAdjustments   ScanAdjustment[]
   mailJobs          MailJob[]
 
   bulkMailConsents BulkMailConsent[]
 
   @@unique([tenantId, id])
+  @@unique([tenantId, locationId, id], map: "person_mappings_adjustment_scope_key")
   @@unique([tenantId, locationId, scanCode])
   @@index([tenantId, locationId, status, updatedAt])
   @@index([purgeAfter, status])
@@ -209,7 +214,9 @@ model ScanEvent {
   canceledByUser     User?                    @relation("ScanEventCanceledBy", fields: [canceledByUserId], references: [id], onDelete: SetNull)
   mailJobs           MailJob[]
   idempotencyRecords ScanRequestIdempotency[]
+  adjustments        ScanAdjustment[]
 
+  @@unique([tenantId, locationId, personMappingId, id], map: "scan_events_adjustment_scope_key")
   @@index([tenantId, receivedAt])
   @@index([deviceId])
   @@index([locationId])
@@ -220,6 +227,35 @@ model ScanEvent {
   @@index([tenantId, personMappingId, createdAt])
   @@index([tenantId, locationId, personMappingId, receivedAt])
   @@map("scan_events")
+}
+
+model ScanAdjustment {
+  id                  String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId            String        @map("tenant_id") @db.Uuid
+  locationId          String        @map("location_id") @db.Uuid
+  personMappingId     String        @map("person_mapping_id") @db.Uuid
+  actorUserId         String        @map("actor_user_id") @db.Uuid
+  scanEventId         String?       @map("scan_event_id") @db.Uuid
+  kind                String        @db.VarChar(24)
+  action              String        @db.VarChar(16)
+  originalAction      String?       @map("original_action") @db.VarChar(16)
+  version             Int?
+  reason              String        @db.VarChar(500)
+  occurredAt          DateTime      @map("occurred_at")
+  recordedAt          DateTime      @map("recorded_at")
+  idempotencyKeyHash  String        @map("idempotency_key_hash") @db.VarChar(64)
+  requestFingerprint  String        @map("request_fingerprint") @db.VarChar(64)
+  tenant              Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  location            Location      @relation(fields: [tenantId, locationId], references: [tenantId, id], onDelete: Restrict)
+  personMapping       PersonMapping @relation(fields: [tenantId, locationId, personMappingId], references: [tenantId, locationId, id], onDelete: Restrict)
+  actor               User          @relation(fields: [tenantId, actorUserId], references: [tenantId, id], onDelete: Restrict)
+  scanEvent           ScanEvent?    @relation(fields: [tenantId, locationId, personMappingId, scanEventId], references: [tenantId, locationId, personMappingId, id], onDelete: Cascade, map: "scan_adjustments_device_scope_fkey")
+
+  @@unique([scanEventId, version])
+  @@unique([tenantId, actorUserId, kind, idempotencyKeyHash], map: "scan_adjustments_replay_key")
+  @@index([tenantId, locationId, kind, occurredAt, id], map: "scan_adjustments_history_idx")
+  @@index([tenantId, locationId, personMappingId, occurredAt, id], map: "scan_adjustments_person_idx")
+  @@map("scan_adjustments")
 }
 
 model MailJob {

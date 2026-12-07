@@ -582,6 +582,7 @@ export class PlatformTenantsService {
         scan_idempotencies: (await tx.scanRequestIdempotency.deleteMany({ where: { tenantId } })).count,
         attempts: (await tx.mailDeliveryAttempt.deleteMany({ where: { tenantId } })).count,
         mail_jobs: (await tx.mailJob.deleteMany({ where: { tenantId } })).count,
+        scan_adjustments: (await tx.scanAdjustment.deleteMany({ where: { tenantId } })).count,
         scan_events: (await tx.scanEvent.deleteMany({ where: { tenantId } })).count,
         audit_logs: (await tx.auditLog.deleteMany({ where: { tenantId } })).count,
         sessions: (await tx.session.deleteMany({ where: { tenantId } })).count,

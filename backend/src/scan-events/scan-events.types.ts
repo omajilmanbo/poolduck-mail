@@ -1,6 +1,7 @@
 export type ScanAction = 'entry' | 'exit' | 'unknown';
 export type SameActionWarning = {
-  previous_scan_event_id: string;
+  previous_scan_event_id: string | null;
+  previous_adjustment_id?: string;
   previous_received_at: string;
 };
 export type ScanActionSource =
@@ -49,6 +50,14 @@ export type ScanEventHistoryItem = {
   same_action_warning: SameActionWarning | null;
   action: ScanAction;
   effective_action: ScanAction | null;
+  adjustment_kind: 'replace_action' | null;
+  adjustment_version?: number;
+  adjustment?: null | {
+    adjustment_id: string;
+    reason: string;
+    actor_user_id: string;
+    recorded_at: string;
+  };
   action_source: ScanActionSource;
   received_at: string;
   status: ScanHistoryStatus;
