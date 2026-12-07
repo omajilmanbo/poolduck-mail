@@ -442,7 +442,7 @@ export default function HomePage() {
         setHistoryNextCursor(response.next_cursor);
       } catch (error) {
         if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
-          if (authorization?.selectedLocationId === locationId && sameLocationAuthorization(activeLocationScope.current, authorization)) {
+          if (authorization?.selectedLocationId === locationId && authorization === activeLocationScope.current) {
             blockLocation(locationId, 'denied');
           }
           return;

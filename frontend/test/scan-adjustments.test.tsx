@@ -303,6 +303,29 @@ describe('authorized scan history adjustments', () => {
     expect((screen.getByTestId('scan-code-input') as HTMLInputElement).disabled).toBe(true);
   });
 
+  it('discards a device denial from the previous selection after A → B → A and a fresh read', async () => {
+    let finishOld!: (response: Response) => void;
+    const oldRead = new Promise<Response>(resolve => { finishOld = resolve; });
+    let hold = false;
+    let reads = 0;
+    workspace('operator', url => {
+      if (url.pathname !== '/api/scan-events') return undefined;
+      if (hold) { hold = false; return oldRead; }
+      const atOffice = url.searchParams.get('location_id') === office;
+      return json({ items: [{ ...device, person_name: atOffice ? `Office Read ${++reads}` : 'Other Location' }], next_cursor: null });
+    });
+    await screen.findByText('Office Read 1');
+    hold = true;
+    fireEvent.click(screen.getByTestId('history-refresh'));
+    fireEvent.change(screen.getByTestId('location-select'), { target: { value: inactiveOffice } });
+    await screen.findByText('Other Location');
+    fireEvent.change(screen.getByTestId('location-select'), { target: { value: office } });
+    await screen.findByText('Office Read 2');
+    await act(async () => finishOld(json({}, 404)));
+    expect(screen.getByText('Office Read 2')).toBeTruthy();
+    expect((screen.getByTestId('scan-code-input') as HTMLInputElement).disabled).toBe(false);
+  });
+
   it.each(['pending', 'loaded', 'filtered'] as const)('retains the cancellation row after deduplication when history is %s', async (history) => {
     let scans = 0;
     let resolveHistory!: (response: Response) => void;
