@@ -1,0 +1,217 @@
+import React from 'react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import HomePage from '../app/page';
+
+const office = '10CA1000';
+const inactiveOffice = '10CA1001';
+const personCode = '01K0ABC80001';
+const devicePath = '/api/scan-events/device-1';
+const missingPath = '/api/scan-adjustments/missing';
+const reason = '合成调整原因';
+const recordedAt = '2026-12-03T03:00:00.000Z';
+const adjustment = { adjustment_id: 'change-1', reason, actor_user_id: 'synthetic-actor', recorded_at: recordedAt };
+const device = {
+  scan_event_id: 'device-1', location_id: office, person_code: personCode, person_name: 'Synthetic Person',
+  scan_code: `E${personCode}`, received_at: '2026-12-02T14:59:00.000Z', status: 'sent',
+  action: 'entry', effective_action: 'entry', effective_status: 'active', action_source: 'person_action_code',
+  can_cancel: false, server_time: recordedAt, mail_job: { mail_job_id: 'original-mail', action: 'entry', status: 'sent' },
+};
+const manual = {
+  adjustment_id: 'manual-1', kind: 'insert_missing_action', action_source: 'manual_adjustment',
+  action: 'exit', effective_action: 'exit', occurred_at: '2026-12-02T14:59:00.000Z',
+  location_id: office, person_code: personCode, person_name: 'Synthetic Person',
+  scan_event_id: null, original_action: null, mail_job: null,
+};
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+function workspace(role: 'tenant_manager' | 'operator', handle: (url: URL, init?: RequestInit) => Response | Promise<Response> | undefined) {
+  const fetch = vi.fn(async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    const result = await handle(url, init);
+    if (result) return result;
+    if (url.pathname === '/api/auth/me') return json({ user: { role, user_id: 'actor' } });
+    if (url.pathname === '/api/license/check') return json({ status: 'active', can_send: true });
+    if (url.pathname === '/api/bulk-mail/availability') return json({ available: false });
+    if (url.pathname === '/api/locations') return json([office, inactiveOffice].map(location_id => ({
+      location_id, location_code: location_id, location_name: location_id, is_active: location_id === office,
+    })));
+    if (url.pathname.endsWith('/people')) return json([{
+      person_id: personCode, person_code: personCode, person_name: 'Synthetic Person', is_active: true,
+    }, { person_id: 'inactive', person_code: 'inactive', person_name: 'Inactive Person', is_active: false }]);
+    if (url.pathname === '/api/scan-events') return json({ items: [], next_cursor: null });
+    throw new Error(`Unexpected request ${url.pathname}`);
+  });
+  vi.stubGlobal('fetch', fetch);
+  render(<HomePage />);
+  return fetch;
+}
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+describe('authorized scan history adjustments', () => {
+  it('corrects a legacy device row at an inactive location without creating a scan or changing the mail snapshot', async () => {
+    let version = 0;
+    const legacy = { ...device, location_id: inactiveOffice, action: 'unknown', effective_action: 'unknown' };
+    const fetch = workspace('tenant_manager', (url, init) => {
+      const row = version ? { ...legacy, effective_action: 'exit', adjustment_kind: 'replace_action' } : legacy;
+      if (url.pathname === '/api/scan-events') return json({ items: url.searchParams.get('location_id') === inactiveOffice ? [row] : [], next_cursor: null });
+      if (url.pathname === devicePath) return json({ ...row, adjustment_version: version, adjustment: version ? adjustment : null });
+      if (url.pathname === `${devicePath}/adjustments`) {
+        expect(JSON.parse(String(init?.body))).toEqual({ location_id: inactiveOffice, person_code: personCode, expected_version: 0, action: 'exit', reason });
+        expect(new Headers(init?.headers).get('Idempotency-Key')).toBeTruthy();
+        version = 1;
+        return json({ adjustment_id: 'change-1', version }, 201);
+      }
+    });
+    await waitFor(() => expect((screen.getByTestId('location-select') as HTMLSelectElement).value).toBe(office));
+    fireEvent.change(screen.getByTestId('location-select'), { target: { value: inactiveOffice } });
+    expect((screen.getByTestId('scan-code-input') as HTMLInputElement).disabled).toBe(true);
+    fireEvent.click(await screen.findByRole('button', { name: '查看扫码详情' }));
+    expect(await screen.findByText('邮件动作快照')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('调整动作'), { target: { value: 'exit' } });
+    fireEvent.change(screen.getByLabelText('调整原因'), { target: { value: reason } });
+    fireEvent.click(screen.getByRole('button', { name: '保存更正' }));
+    expect(await screen.findByText('已更正')).toBeTruthy();
+    expect(await screen.findByText(reason)).toBeTruthy();
+    expect(fetch.mock.calls.filter(([, init]) => init?.method === 'POST').map(([input]) => new URL(input).pathname)).toEqual([`${devicePath}/adjustments`]);
+  });
+
+  it('reuses the same request after an ambiguous manual save and refreshes only through authorized history', async () => {
+    const writes: Array<{ key: string | null; body: string | undefined }> = [];
+    let disconnect = () => {};
+    const lostResponse = new Promise<Response>((_, reject) => { disconnect = () => reject(new TypeError('disconnected')); });
+    const fetch = workspace('tenant_manager', (url, init) => {
+      if (url.pathname === missingPath && init?.method === 'POST') {
+        writes.push({ key: new Headers(init.headers).get('Idempotency-Key'), body: init.body as string });
+        if (writes.length === 1) return lostResponse;
+        return json({ adjustment_id: 'manual-1' }, 200);
+      }
+      if (url.pathname === missingPath) return json({ items: writes.length >= 2 ? [manual] : [], next_cursor: null });
+      if (url.pathname === `${missingPath}/manual-1`) return json({ ...manual, ...adjustment, adjustment_id: 'manual-1' });
+    });
+    fireEvent.click(await screen.findByRole('tab', { name: '漏扫补录' }));
+    fireEvent.click(await screen.findByRole('button', { name: '新增补录' }));
+    expect(screen.queryByRole('button', { name: /导出/ })).toBeNull();
+    expect(within(screen.getByLabelText('补录人员')).queryByRole('option', { name: /Inactive Person/ })).toBeNull();
+    fireEvent.change(screen.getByLabelText('补录人员'), { target: { value: personCode } });
+    const past = new Date(Date.now() - 3_600_000);
+    const localMinute = new Date(past.getTime() - past.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+    fireEvent.change(screen.getByLabelText('发生时间'), { target: { value: localMinute } });
+    fireEvent.change(screen.getByLabelText('调整动作'), { target: { value: 'exit' } });
+    fireEvent.change(screen.getByLabelText('调整原因'), { target: { value: reason } });
+    fireEvent.click(screen.getByRole('button', { name: '保存补录' }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    fireEvent.click(screen.getByRole('tab', { name: '设备扫码' }));
+    fireEvent.click(screen.getByRole('tab', { name: '漏扫补录' }));
+    fireEvent.click(await screen.findByRole('button', { name: '查看上次补录提交' }));
+    expect((screen.getByRole('button', { name: '保存中…' }) as HTMLButtonElement).disabled).toBe(true);
+    disconnect();
+    expect(await screen.findByText(/保存结果未知/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: '重试保存' }));
+    expect(await screen.findByRole('button', { name: '查看补录详情' })).toBeTruthy();
+    expect(writes[0].key).toBeTruthy();
+    expect(writes[1]).toEqual(writes[0]);
+    expect(JSON.parse(writes[0].body!)).toEqual({ location_id: office, person_code: personCode, occurred_at: new Date(localMinute).toISOString(), action: 'exit', reason });
+    expect(fetch.mock.calls.filter(([, init]) => init?.method === 'POST').every(([url]) => new URL(url).pathname === missingPath)).toBe(true);
+  });
+
+  it('keeps adjustment details private for operators and removes stale results when access is revoked', async () => {
+    let revoked = false;
+    const fetch = workspace('operator', (url) => {
+      if (url.pathname === '/api/scan-events') return json({ items: [{ ...device, effective_action: 'exit', adjustment_kind: 'replace_action' }], next_cursor: null });
+      if (url.pathname === devicePath) return json({ ...device, effective_action: 'exit', adjustment_kind: 'replace_action', adjustment });
+      if (url.pathname === missingPath) return revoked ? json({ message: reason }, 404) : json({ items: [{ ...manual, ...adjustment, adjustment_id: 'manual-1' }], next_cursor: 'older' });
+      if (url.pathname === `${missingPath}/manual-1`) return revoked ? json({ message: reason }, 404) : json({ ...manual, ...adjustment, adjustment_id: 'manual-1' });
+    });
+    expect(await screen.findByText('已更正')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '查看扫码详情' }));
+    await waitFor(() => expect(fetch.mock.calls.some(([input]) => new URL(input).pathname === devicePath)).toBe(true));
+    fireEvent.click(screen.getByRole('tab', { name: '漏扫补录' }));
+    fireEvent.click(await screen.findByRole('button', { name: '查看补录详情' }));
+    await waitFor(() => expect(fetch.mock.calls.some(([input]) => new URL(input).pathname === `${missingPath}/manual-1`)).toBe(true));
+    expect(screen.queryByText(reason)).toBeNull();
+    expect(screen.queryByText('synthetic-actor')).toBeNull();
+    expect(screen.queryByRole('button', { name: '新增补录' })).toBeNull();
+    revoked = true;
+    fireEvent.click(screen.getByRole('button', { name: '关闭详情' }));
+    fireEvent.click(screen.getByRole('button', { name: '查看补录详情' }));
+    expect(await screen.findByText('无权限查看此地点的补录记录')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '查看补录详情' })).toBeNull();
+    expect(screen.queryByText(reason)).toBeNull();
+  });
+
+  it('rejects an unsupported calendar date before sending a manual-history query', async () => {
+    const fetch = workspace('operator', url => url.pathname === missingPath ? json({ items: [], next_cursor: null }) : undefined);
+    fireEvent.click(await screen.findByRole('tab', { name: '漏扫补录' }));
+    await screen.findByText('暂无补录记录');
+    fireEvent.change(screen.getByLabelText('发生结束日期'), { target: { value: '9999-12-31' } });
+    expect(await screen.findByText('请选择有效的发生日期。')).toBeTruthy();
+    expect(fetch.mock.calls.filter(([url]) => new URL(url).pathname === missingPath)).toHaveLength(1);
+  });
+
+  it('filters only manual history by local occurrence dates and resets its cursor', async () => {
+    const queries: URLSearchParams[] = [];
+    workspace('operator', (url) => {
+      if (url.pathname === missingPath) {
+        queries.push(url.searchParams);
+        return json({ items: [], next_cursor: 'older' });
+      }
+    });
+    fireEvent.click(await screen.findByRole('tab', { name: '漏扫补录' }));
+    const panel = screen.getByRole('tabpanel', { name: '漏扫补录' });
+    const next = within(panel).getByRole('button', { name: '下一页' });
+    await waitFor(() => expect((next as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(next);
+    await waitFor(() => expect(queries.at(-1)?.get('cursor')).toBe('older'));
+    fireEvent.change(within(panel).getByLabelText('发生起始日期'), { target: { value: '2026-12-02' } });
+    fireEvent.change(within(panel).getByLabelText('发生结束日期'), { target: { value: '2026-12-02' } });
+    await waitFor(() => expect(Object.fromEntries(queries.at(-1)!)).toEqual({
+      location_id: office, limit: '25', occurred_from: new Date(2026, 11, 2).toISOString(),
+      occurred_before: new Date(2026, 11, 3).toISOString(),
+    }));
+  });
+
+  it('reloads a conflicting device version and refuses to submit for a canceled or mismatched record', async () => {
+    let revision = 0;
+    let detailLocation = office;
+    let canceled = false;
+    const writes: number[] = [];
+    const fetch = workspace('tenant_manager', (url, init) => {
+      if (url.pathname === '/api/scan-events') return json({ items: [device], next_cursor: null });
+      if (url.pathname === devicePath) {
+        return json({ ...device, location_id: detailLocation, effective_action: canceled ? null : revision ? 'exit' : 'entry',
+          effective_status: canceled ? 'canceled' : 'active', adjustment_version: revision });
+      }
+      if (url.pathname === `${devicePath}/adjustments`) {
+        writes.push(JSON.parse(String(init?.body)).expected_version);
+        revision = 1;
+        return json({ code: 'SCAN_ADJUSTMENT_VERSION_CONFLICT', message: reason }, 409);
+      }
+    });
+    fireEvent.click(await screen.findByRole('button', { name: '查看扫码详情' }));
+    fireEvent.change(await screen.findByLabelText('调整动作'), { target: { value: 'exit' } });
+    fireEvent.change(screen.getByLabelText('调整原因'), { target: { value: reason } });
+    fireEvent.click(screen.getByRole('button', { name: '保存更正' }));
+    expect(await screen.findByText('此扫码已更新，请核对最新动作后重新填写。')).toBeTruthy();
+    expect(within(await screen.findByLabelText('调整动作')).queryByRole('option', { name: '离开' })).toBeNull();
+    expect(screen.queryByText(reason)).toBeNull();
+    expect(writes).toEqual([0]);
+
+    fireEvent.click(screen.getByRole('button', { name: '关闭详情' }));
+    canceled = true;
+    fireEvent.click(await screen.findByRole('button', { name: '查看扫码详情' }));
+    expect(await screen.findByText('无（扫码已取消）')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '保存更正' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '关闭详情' }));
+    detailLocation = inactiveOffice;
+    fireEvent.click(screen.getByRole('button', { name: '查看扫码详情' }));
+    expect(await screen.findByText('当前扫码无法访问。')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '保存更正' })).toBeNull();
+    expect(fetch.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+  });
+});

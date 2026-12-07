@@ -86,7 +86,8 @@ export type BulkMailPreview = BulkMailContent & {
 export type BulkRecords = { records: { id: string; created_at: string; can_stop: boolean }[]; next_cursor: string | null };
 
 type SameActionWarning = {
-  previous_scan_event_id: string;
+  previous_scan_event_id: string | null;
+  previous_adjustment_id?: string;
   previous_received_at: string;
 };
 
@@ -137,6 +138,7 @@ export type ScanHistoryItem = {
   action: ScanAction;
   /** Current effective action. Canceled scans return null. */
   effective_action: ScanAction | null;
+  adjustment_kind?: 'replace_action' | null;
   action_source: ScanActionSource;
   received_at: string;
   status: MailJobStatus;
@@ -165,6 +167,32 @@ export type ScanHistoryQuery = {
   status?: MailJobStatus;
   createdFrom?: string;
   createdTo?: string;
+};
+
+export type ScanAdjustmentEvidence = { reason: string; actor_user_id: string; recorded_at: string };
+
+export type ScanHistoryDetail = ScanHistoryItem & {
+  adjustment_version?: number;
+  adjustment?: (ScanAdjustmentEvidence & { adjustment_id: string }) | null;
+};
+
+export type MissingScanItem = {
+  adjustment_id: string;
+  kind: 'insert_missing_action';
+  action_source: 'manual_adjustment';
+  effective_action: 'entry' | 'exit';
+  occurred_at: string;
+  location_id: string;
+  person_name: string;
+};
+
+export type MissingScanDetail = MissingScanItem & Partial<ScanAdjustmentEvidence>;
+export type MissingScanQuery = { occurredFrom?: string; occurredBefore?: string; cursor?: string | null };
+export type ScanAdjustmentInput = {
+  location_id: string;
+  person_code: string;
+  action: 'entry' | 'exit';
+  reason: string;
 };
 
 export type CancelScanEventResponse = {
@@ -576,6 +604,25 @@ export function createApiClient(config: ApiClientConfig = {}) {
       if (query.createdTo) params.set('created_to', query.createdTo);
       return request<ScanHistoryResponse>(`/api/scan-events?${params.toString()}`, { token });
     },
+    getScanHistoryDetail: (token: string, eventId: string) =>
+      request<ScanHistoryDetail>(`/api/scan-events/${encodeURIComponent(eventId)}`, { token, cache: 'no-store' }),
+    replaceScanAction: (token: string, eventId: string, body: ScanAdjustmentInput & { expected_version: number }, key: string) =>
+      request<{ adjustment_id: string }>(`/api/scan-events/${encodeURIComponent(eventId)}/adjustments`, {
+        token, method: 'POST', body, headers: { 'Idempotency-Key': key },
+      }),
+    getMissingScans: (token: string, locationId: string, query: MissingScanQuery) => {
+      const params = new URLSearchParams({ location_id: locationId, limit: '25' });
+      if (query.occurredFrom) params.set('occurred_from', query.occurredFrom);
+      if (query.occurredBefore) params.set('occurred_before', query.occurredBefore);
+      if (query.cursor) params.set('cursor', query.cursor);
+      return request<{ items: MissingScanItem[]; next_cursor: string | null }>(`/api/scan-adjustments/missing?${params}`, { token, cache: 'no-store' });
+    },
+    getMissingScanDetail: (token: string, adjustmentId: string) =>
+      request<MissingScanDetail>(`/api/scan-adjustments/missing/${encodeURIComponent(adjustmentId)}`, { token, cache: 'no-store' }),
+    insertMissingScan: (token: string, body: ScanAdjustmentInput & { occurred_at: string }, key: string) =>
+      request<{ adjustment_id: string }>('/api/scan-adjustments/missing', {
+        token, method: 'POST', body, headers: { 'Idempotency-Key': key },
+      }),
   };
 }
 
