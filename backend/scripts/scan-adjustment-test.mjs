@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import argon2 from 'argon2';
 import { Client } from 'pg';
 import request from 'supertest';
@@ -28,7 +29,7 @@ try {
     const { RecordRetentionSchedulerService } = await import('../dist/retention/record-retention-scheduler.service.js');
     const app = await NestFactory.create(AppModule, { logger: false });
     try {
-      await app.init();
+      await app.listen(0, '127.0.0.1');
       const sandbox = app.get(SandboxMailProvider);
       const mockSend = sandbox.send.bind(sandbox);
       let sends = 0;
@@ -37,7 +38,8 @@ try {
         return mockSend(...args);
       };
       const db = app.get(PrismaService);
-      await verifyAdjustments(app.getHttpServer(), db, app.get(RecordRetentionService), app.get(RecordRetentionSchedulerService));
+      await verifyAdjustments(app.getHttpServer(), db,
+        app.get(RecordRetentionService), app.get(RecordRetentionSchedulerService), databaseUrl);
       assert.equal(sends, 0);
       await verifyRollback(databaseUrl);
     } finally {
@@ -51,7 +53,9 @@ try {
 }
 console.log('ADR-027 scan adjustment HTTP/PostgreSQL checks passed.');
 
-async function verifyAdjustments(server, db, retention, scheduler) {
+async function verifyAdjustments(server, db, retention, scheduler, databaseUrl) {
+  const [version] = await db.$queryRaw`SELECT current_setting('server_version_num')::int AS version`;
+  assert.equal(Math.floor(version.version / 10_000), 16);
   const now = Date.now();
   const password = randomUUID();
   const passwordHash = await argon2.hash(password);
@@ -97,6 +101,7 @@ async function verifyAdjustments(server, db, retention, scheduler) {
   const key = randomUUID();
   const scope = { location_id: location.locationCode, person_code: person.personCode };
   const correction = { ...scope, expected_version: 0, action: 'exit', reason: 'Private synthetic correction' };
+  const replace = (body = correction, idem = randomUUID()) => manager.post(revise).set('Idempotency-Key', idem).send(body);
   await db.personMapping.update({ where: { id: person.id }, data: { status: 'inactive' } });
   const changed = (await manager.post(revise).set('Idempotency-Key', key).send(correction).expect(201)).body;
   assert.equal(changed.kind, 'replace_action');
@@ -126,6 +131,9 @@ async function verifyAdjustments(server, db, retention, scheduler) {
   assert.equal(created.kind, 'insert_missing_action');
   assert.equal(created.scan_event_id, null);
   await insert(operator).expect(403);
+  for (const conflicting of [insert(manager, manual, key), replace(correction, manualKey)]) {
+    assert.equal((await conflicting.expect(409)).body.code, 'SCAN_ADJUSTMENT_IDEMPOTENCY_CONFLICT');
+  }
   const manualDetail = `${missing}/${created.adjustment_id}`;
   const recorded = (await manager.get(manualDetail).expect(200)).body;
   assert.equal(recorded.reason, manual.reason);
@@ -147,11 +155,14 @@ async function verifyAdjustments(server, db, retention, scheduler) {
 
   const otherLocation = await db.location.create({ data: {
     tenantId: tenant.id, name: 'Second synthetic office', locationCode: '10CA0183',
+    createdAt: new Date(now - 9 * 86_400_000),
   } });
   const otherPerson = await db.personMapping.create({ data: {
     tenantId: tenant.id, locationId: otherLocation.id, personCode: '01K0ABC00183',
     scanCode: '01K0ABC00183', personName: 'Second synthetic person', email: 'second@example.invalid',
+    createdAt: new Date(now - 9 * 86_400_000),
   } });
+  const otherScope = { location_id: otherLocation.locationCode, person_code: otherPerson.personCode };
   const foreign = await db.tenant.create({ data: {
     tenantCode: '10CA000183', name: 'Foreign synthetic tenant', locationLimit: 2,
     subscription: { create: { plan: 'test', status: 'active',
@@ -166,7 +177,6 @@ async function verifyAdjustments(server, db, retention, scheduler) {
   await foreignManager.get(missing).query({ location_id: location.locationCode }).expect(404);
   await insert(foreignManager).expect(404);
   await foreignManager.post(revise).set('Idempotency-Key', key).send(correction).expect(404);
-  const replace = (body, idem = randomUUID()) => manager.post(revise).set('Idempotency-Key', idem).send(body);
   await replace({ ...correction, person_code: otherPerson.personCode }).expect(404);
   await replace({ ...correction, location_id: otherLocation.locationCode, person_code: otherPerson.personCode }).expect(404);
   await operator.get(missing).query({ location_id: otherLocation.locationCode }).expect(404);
@@ -175,7 +185,7 @@ async function verifyAdjustments(server, db, retention, scheduler) {
     { actor_user_id: operatorRow.id }, { occurred_at: manual.occurred_at.slice(0, -1) }]) {
     await insert(manager, { ...manual, ...overrides }).expect(400);
   }
-  for (const timestamp of [now + 86_400_000, now - 8 * 86_400_000, person.createdAt.getTime() - 1]) {
+  for (const timestamp of [now + 86_400_000, person.createdAt.getTime() - 1]) {
     const rejected = await insert(manager, { ...manual, occurred_at: new Date(timestamp).toISOString() }).expect(400);
     assert.equal(rejected.body.code, 'SCAN_ADJUSTMENT_TIME_OUT_OF_RANGE');
   }
@@ -205,7 +215,15 @@ async function verifyAdjustments(server, db, retention, scheduler) {
   await db.subscription.update({ where: { tenantId: tenant.id }, data: { status: 'trial', endAt: new Date(now - 1) } });
   assert.deepEqual((await insert(manager, manual, manualKey).expect(200)).body, created);
   await insert(manager).expect(403);
-  await db.subscription.update({ where: { tenantId: tenant.id }, data: { endAt: new Date(now + 86_400_000) } });
+  for (const status of ['active', 'trial']) {
+    await db.subscription.update({ where: { tenantId: tenant.id },
+      data: { status, startAt: new Date(now + 3_600_000), endAt: new Date(now + 86_400_000) } });
+    await insert(manager).expect(403);
+    await replace({ ...correction, expected_version: 1, action: 'entry' }).expect(403);
+    assert.deepEqual((await insert(manager, manual, manualKey).expect(200)).body, created);
+    assert.deepEqual((await replace(correction, key).expect(200)).body, changed);
+  }
+  await db.subscription.update({ where: { tenantId: tenant.id }, data: { startAt: new Date(now - 86_400_000) } });
 
   // Inactive resources can receive a new corrective version. Two requests compete for the same version.
   await db.location.update({ where: { id: location.id }, data: { status: 'inactive' } });
@@ -258,17 +276,57 @@ async function verifyAdjustments(server, db, retention, scheduler) {
     previous_scan_event_id: null, previous_adjustment_id: created.adjustment_id, previous_received_at: manual.occurred_at,
   });
 
-  // Use a fresh device event with a separate person so cancellation can exercise the live window.
-  const otherScope = { location_id: otherLocation.locationCode, person_code: otherPerson.personCode };
+  const absentScope = { ...scope, person_code: '01K0ABC00000' };
+  const absentCorrection = (await replace({ ...correction, ...absentScope }).expect(404)).body;
+  const absentManual = (await insert(manager, { ...manual, ...absentScope }).expect(404)).body;
+  for (const update of [
+    data => db.location.update({ where: { id: location.id }, data }),
+    data => db.personMapping.update({ where: { id: person.id }, data }),
+  ]) {
+    await update({ status: 'pending_delete', deletedAt: new Date(now),
+      purgeAfter: new Date(now + 14 * 86_400_000), deletedFromStatus: 'active' });
+    await replace({ ...correction, expected_version: 2 }).expect(409);
+    await insert(manager).expect(409);
+    await update({ status: 'purged', deletedFromStatus: null });
+    assert.deepEqual((await replace({ ...correction, expected_version: 2 }).expect(404)).body, absentCorrection);
+    assert.deepEqual((await insert(manager).expect(404)).body, absentManual);
+    assert.deepEqual((await replace(correction, key).expect(200)).body, changed);
+    assert.deepEqual((await insert(manager, manual, manualKey).expect(200)).body, created);
+    await update({ status: 'active', deletedAt: null, purgeAfter: null, deletedFromStatus: null });
+  }
+  assert.equal(await db.scanAdjustment.count(), 5);
+  assert.equal(await db.auditLog.count({ where: { action: 'scan.adjustment.created' } }), 5);
+  assert.equal(await db.mailJob.count(), 1);
+  assert.equal(await db.mailDeliveryAttempt.count(), 0);
+
+  const [{ reference }] = await db.$queryRaw`SELECT clock_timestamp() AS reference`;
+  const windowBoundary = reference.getTime() - 168 * 60 * 60 * 1000;
+  const outside = { ...manual, ...otherScope, occurred_at: new Date(windowBoundary - 60_000).toISOString() };
+  assert.equal((await insert(manager, outside).expect(400)).body.code, 'SCAN_ADJUSTMENT_TIME_OUT_OF_RANGE');
+  const inside = { ...manual, ...otherScope, occurred_at: new Date(windowBoundary + 60_000).toISOString() };
+  const backfilled = (await insert(manager, inside).expect(201)).body;
+  assert.ok(Date.parse(backfilled.recorded_at) - Date.parse(backfilled.occurred_at) <= 168 * 60 * 60 * 1000);
+
+  const sharedKey = randomUUID();
+  const crossKind = await Promise.all([replace({ ...correction, expected_version: 2 }, sharedKey),
+    insert(manager, inside, sharedKey)]);
+  assert.deepEqual(crossKind.map(response => response.status).sort(), [201, 409]);
+  assert.equal(crossKind.find(response => response.status === 409).body.code, 'SCAN_ADJUSTMENT_IDEMPOTENCY_CONFLICT');
+
+  // Queue both HTTP requests behind the real person lock while the cancellation window is open.
   const cancelable = (await manager.post(scans).send({
     location_id: otherLocation.locationCode, scan_code: 'E' + otherPerson.personCode,
   }).expect(201)).body;
   const canceledPath = `${scans}/${cancelable.scan_event_id}`;
   const cancelKey = randomUUID();
   const cancelCorrection = { ...correction, ...otherScope };
-  const beforeCancel = (await manager.post(`${canceledPath}/adjustments`)
-    .set('Idempotency-Key', cancelKey).send(cancelCorrection).expect(201)).body;
-  await manager.post(`${canceledPath}/cancel`).expect(200);
+  const [correctedFirst, thenCanceled] = await concurrentlyUnderPersonLock(databaseUrl,
+    `${tenant.id}:${otherLocation.id}:${otherPerson.personCode}`,
+    manager.post(`${canceledPath}/adjustments`).set('Idempotency-Key', cancelKey).send(cancelCorrection),
+    manager.post(`${canceledPath}/cancel`));
+  assert.equal(correctedFirst.status, 201);
+  assert.equal(thenCanceled.status, 200);
+  const beforeCancel = correctedFirst.body;
   const canceled = (await manager.get(canceledPath).expect(200)).body;
   assert.equal(canceled.action, 'entry');
   assert.equal(canceled.effective_action, null);
@@ -280,17 +338,65 @@ async function verifyAdjustments(server, db, retention, scheduler) {
   assert.deepEqual((await manager.post(`${canceledPath}/adjustments`).set('Idempotency-Key', cancelKey)
     .send(cancelCorrection).expect(200)).body, beforeCancel);
 
+  const racePerson = await db.personMapping.create({ data: {
+    tenantId: tenant.id, locationId: otherLocation.id, personCode: '01K0ABC00184',
+    scanCode: '01K0ABC00184', personName: 'Synthetic race person', email: 'race@example.invalid',
+  } });
+  const raceScan = (await manager.post(scans).send({
+    location_id: otherLocation.locationCode, scan_code: 'E' + racePerson.personCode,
+  }).expect(201)).body;
+  const racePath = `${scans}/${raceScan.scan_event_id}`;
+  const [canceledFirst, thenRejected] = await concurrentlyUnderPersonLock(databaseUrl,
+    `${tenant.id}:${otherLocation.id}:${racePerson.personCode}`,
+    manager.post(`${racePath}/cancel`),
+    manager.post(`${racePath}/adjustments`).set('Idempotency-Key', randomUUID())
+      .send({ ...cancelCorrection, person_code: racePerson.personCode }));
+  assert.equal(canceledFirst.status, 200);
+  assert.equal(thenRejected.status, 409);
+  assert.equal(thenRejected.body.code, 'SCAN_ADJUSTMENT_TARGET_CANCELED');
+  const raceDetail = (await manager.get(racePath).expect(200)).body;
+  assert.equal(raceDetail.effective_action, null);
+  assert.equal(raceDetail.adjustment_version, 0);
+  assert.equal(raceDetail.adjustment, null);
+
   await db.operatorLocationAssignment.delete({ where: { id: assignment.id } });
   await operator.get(manualDetail).expect(404);
   await operator.get(missing).query({ location_id: location.locationCode }).expect(404);
-  assert.equal(await db.scanEvent.count(), 2);
-  assert.equal(await db.mailJob.count(), 2);
+  assert.equal(await db.scanEvent.count(), 3);
+  assert.equal(await db.mailJob.count(), 3);
   assert.equal(await db.mailDeliveryAttempt.count(), 0);
-  assert.equal(await db.auditLog.count({ where: { action: 'scan.adjustment.created' } }), 6);
+  assert.equal(await db.auditLog.count({ where: { action: 'scan.adjustment.created' } }), 8);
   const audits = await db.auditLog.findMany({ where: { action: 'scan.adjustment.created' }, select: { metadataJson: true } });
   assert.ok(audits.every(row => !JSON.stringify(row.metadataJson).includes('Private synthetic')));
   assert.deepEqual(await db.mailJob.findUniqueOrThrow({ where: { id: device.mail_job_id } }), originalMail);
-  await verifyRetention(db, retention, scheduler, tenant.id, foreign.id, created.adjustment_id, cancelable.scan_event_id);
+  await verifyRetention(db, retention, scheduler, tenant.id, foreign.id, created.adjustment_id,
+    [cancelable.scan_event_id, raceScan.scan_event_id]);
+}
+
+async function concurrentlyUnderPersonLock(databaseUrl, lockKey, ...httpRequests) {
+  const client = new Client({ connectionString: databaseUrl.toString() });
+  const responses = [];
+  await client.connect();
+  try {
+    await client.query('SELECT pg_advisory_lock(hashtext($1))', [lockKey]);
+    for (const httpRequest of httpRequests) {
+      responses.push(httpRequest.then(response => response));
+      let waiters = 0;
+      for (let attempt = 0; attempt < 100 && waiters < responses.length; attempt += 1) {
+        const { rows: [lock] } = await client.query(`
+          SELECT count(*)::int AS waiters FROM pg_locks held JOIN pg_locks waiting
+            USING (locktype, database, classid, objid, objsubid)
+          WHERE held.pid = pg_backend_pid() AND held.locktype = 'advisory'
+            AND held.granted AND NOT waiting.granted`);
+        waiters = lock.waiters;
+        if (waiters < responses.length) await delay(20);
+      }
+      assert.equal(waiters, responses.length);
+    }
+  } finally {
+    await client.end();
+  }
+  return Promise.all(responses);
 }
 
 async function setPendingTenant(db, tenantId) {
@@ -306,7 +412,7 @@ async function restoreTenant(db, tenantId) {
     deleted_from_status = NULL, deleted_from_subscription_status = NULL WHERE id = ${tenantId}::uuid`;
 }
 
-async function verifyRetention(db, retention, scheduler, tenantId, foreignId, missingId, canceledScanId) {
+async function verifyRetention(db, retention, scheduler, tenantId, foreignId, missingId, canceledScanIds) {
   await assert.rejects(retention.dueMissingAdjustments(), /RETENTION_PRODUCTION_ONLY/);
   process.env.APP_ENV = 'production';
   try {
@@ -326,10 +432,12 @@ async function verifyRetention(db, retention, scheduler, tenantId, foreignId, mi
     assert.equal(run.missingAdjustments, 1);
     assert.equal(run.missingAdjustmentBacklog, 0);
     assert.equal(await db.scanAdjustment.count({ where: { id: missingId } }), 0);
-    await db.scanEvent.update({ where: { id: canceledScanId }, data: { createdAt: new Date('2024-02-29T12:00:00Z') } });
-    assert.equal(await retention.purgeScanFamily(tenantId, canceledScanId), 'deleted');
-    assert.equal(await db.scanAdjustment.count({ where: { scanEventId: canceledScanId } }), 0);
-    assert.equal(await db.scanAdjustment.count({ where: { tenantId } }), 4);
+    for (const canceledScanId of canceledScanIds) {
+      await db.scanEvent.update({ where: { id: canceledScanId }, data: { createdAt: new Date('2024-02-29T12:00:00Z') } });
+      assert.equal(await retention.purgeScanFamily(tenantId, canceledScanId), 'deleted');
+      assert.equal(await db.scanAdjustment.count({ where: { scanEventId: canceledScanId } }), 0);
+    }
+    assert.equal(await db.scanAdjustment.count({ where: { tenantId } }), 6);
   } finally {
     process.env.APP_ENV = 'test';
   }
@@ -342,7 +450,7 @@ async function verifyRollback(databaseUrl) {
     const rollback = await readFile(new URL('../prisma/rollback/20261207000000_scan_adjustments.sql', import.meta.url), 'utf8');
     await assert.rejects(client.query(rollback), /SCAN_ADJUSTMENT_ROLLBACK_HAS_RECORDS/);
     await client.query('ROLLBACK');
-    assert.equal((await client.query('SELECT count(*)::int AS count FROM scan_adjustments')).rows[0].count, 4);
+    assert.equal((await client.query('SELECT count(*)::int AS count FROM scan_adjustments')).rows[0].count, 6);
     await client.query('DELETE FROM scan_adjustments');
     const retained = () => client.query(`
       SELECT (SELECT jsonb_agg(s ORDER BY id) FROM scan_events s) AS scans,
@@ -350,12 +458,14 @@ async function verifyRollback(databaseUrl) {
     const before = (await retained()).rows[0];
     await client.query(rollback);
     assert.equal((await client.query("SELECT to_regclass('scan_adjustments') AS name")).rows[0].name, null);
+    assert.equal((await client.query("SELECT to_regprocedure('require_scan_adjustment_cleanup()') AS name")).rows[0].name, null);
     assert.equal(before.scans.length, 1);
     assert.equal(before.jobs.length, 1);
     assert.deepEqual((await retained()).rows[0], before);
     const migration = await readFile(new URL('../prisma/migrations/20261207000000_scan_adjustments/migration.sql', import.meta.url), 'utf8');
     await client.query(migration);
     assert.equal((await client.query('SELECT count(*)::int AS count FROM scan_adjustments')).rows[0].count, 0);
+    assert.ok((await client.query("SELECT to_regprocedure('require_scan_adjustment_cleanup()') AS name")).rows[0].name);
     assert.deepEqual((await retained()).rows[0], before);
   } finally {
     await client.end();

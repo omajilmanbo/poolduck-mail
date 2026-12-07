@@ -47,10 +47,26 @@ CREATE TABLE "scan_adjustments" (
 );
 
 CREATE UNIQUE INDEX "scan_adjustments_scan_event_id_version_key" ON "scan_adjustments" ("scan_event_id", "version");
-CREATE UNIQUE INDEX "scan_adjustments_replay_key" ON "scan_adjustments" ("tenant_id", "actor_user_id", "kind", "idempotency_key_hash");
+CREATE UNIQUE INDEX "scan_adjustments_replay_key" ON "scan_adjustments" ("tenant_id", "actor_user_id", "idempotency_key_hash");
 CREATE INDEX "scan_adjustments_history_idx" ON "scan_adjustments" ("tenant_id", "location_id", "kind", "occurred_at", "id");
 CREATE INDEX "scan_adjustments_person_idx" ON "scan_adjustments" ("tenant_id", "location_id", "person_mapping_id", "occurred_at", "id");
 CREATE INDEX "scan_adjustments_due_at_id_idx" ON "scan_adjustments" (("recorded_at" + interval '1 year'), "id")
     WHERE "kind" = 'insert_missing_action';
+
+-- Older applications can rewrite tenant tombstones without deleting independent adjustments.
+CREATE FUNCTION require_scan_adjustment_cleanup() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM scan_adjustments WHERE tenant_id = NEW.id) THEN
+        RAISE EXCEPTION 'SCAN_ADJUSTMENTS_REMAIN' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER require_scan_adjustment_cleanup BEFORE UPDATE OF status ON tenants
+    FOR EACH ROW WHEN (NEW.status = 'purged' AND OLD.status <> 'purged')
+    EXECUTE FUNCTION require_scan_adjustment_cleanup();
+
+CREATE TRIGGER scan_adjustment_tenant_guard BEFORE INSERT ON scan_adjustments
+    FOR EACH ROW EXECUTE FUNCTION reject_purged_tenant_current_write();
 
 COMMIT;
