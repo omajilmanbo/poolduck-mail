@@ -67,7 +67,7 @@ export class ScanAdjustmentsService {
     const scanEventId = target.kind === 'replace_action' ? target.scanEventId : null;
     return this.prisma.$transaction(async tx => {
       // Preserve the existing scan/cancel advisory lock ordering before touching tenant/resource rows.
-      const replayLock = `scan-adjustment:${tenantId}:${actorUserId}:${target.kind}:${idempotencyKeyHash}`;
+      const replayLock = `scan-adjustment:${tenantId}:${actorUserId}:${idempotencyKeyHash}`;
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${replayLock}))`;
       const location = await tx.location.findFirst({
         where: { tenantId, locationCode: dto.location_id }, select: { id: true },
@@ -119,8 +119,8 @@ export class ScanAdjustmentsService {
         target.kind === 'replace_action' ? target.expectedVersion : target.occurredAt.toISOString(),
       ]));
       const existing = await tx.scanAdjustment.findUnique({
-        where: { tenantId_actorUserId_kind_idempotencyKeyHash: {
-          tenantId, actorUserId, kind: target.kind, idempotencyKeyHash,
+        where: { tenantId_actorUserId_idempotencyKeyHash: {
+          tenantId, actorUserId, idempotencyKeyHash,
         } },
       });
       if (existing) {
@@ -130,13 +130,14 @@ export class ScanAdjustmentsService {
         return { replayed: true, receipt: this.receipt(existing) };
       }
 
+      if (lockedLocation.status === 'purged' || lockedPerson.status === 'purged') throw notFound();
       const subscription = await tx.subscription.findUnique({
-        where: { tenantId }, select: { status: true, endAt: true },
+        where: { tenantId }, select: { status: true, startAt: true, endAt: true },
       });
       const [{ now }] = await tx.$queryRaw<Array<{ now: Date }>>`
         SELECT date_trunc('milliseconds', clock_timestamp()) AS now`;
       if (tenant.status !== 'active' || !subscription || !this.license.canSendForStatus(subscription.status)
-        || subscription.endAt <= now) {
+        || subscription.startAt > now || subscription.endAt <= now) {
         throw new ForbiddenException({ code: 'SUBSCRIPTION_NOT_SENDABLE', message: '当前订阅不允许写入扫码调整' });
       }
       const allowedStatuses = target.kind === 'replace_action' ? ['active', 'inactive'] : ['active'];

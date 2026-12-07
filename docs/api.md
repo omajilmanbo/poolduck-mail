@@ -350,10 +350,10 @@ ADR-017 当前契约：
 | `GET /api/scan-adjustments/missing` | 必填 `location_id`；可选 `occurred_from`（含）、`occurred_before`（不含）、`cursor`、`limit`（默认 25，最大 100） |
 | `GET /api/scan-adjustments/missing/{adjustment_id}` | 独立补录 UUID |
 
-- 写入仅限本租户经理，地点与人员使用规范业务码，动作限 `entry`、`exit`。原因去除首尾空白后须为 1–500 字。请求头 `Idempotency-Key` 必填，使用 8–200 位可见 ASCII 字符；每次操作生成新键，同一次操作重试沿用原键。键范围按租户、经理和操作类型区分。修正首次传 `expected_version=0`，之后传设备详情的 `adjustment_version`。修正可用于停用人员或地点；补录要求两者均启用。
+- 写入仅限本租户经理，地点与人员使用规范业务码，动作限 `entry`、`exit`。原因去除首尾空白后须为 1–500 字。请求头 `Idempotency-Key` 必填，使用 8–200 位可见 ASCII 字符；每次操作生成新键，同一次操作重试沿用原键。同一租户和经理的两种操作共享键范围，跨入口复用已提交的键返回冲突。修正首次传 `expected_version=0`，之后传设备详情的 `adjustment_version`。修正可用于停用人员或地点；补录要求两者均启用。
 - `occurred_at` 和日期筛选边界使用带时区的 ISO 8601 时间，精确到毫秒。补录范围含两端，下限为数据库当前时间减 168 小时、地点创建时间、人员映射创建时间三者中的最晚值，上限为数据库当前时间。按日查询传入显示时区的当日零点及次日零点。
 - 首次成功返回 201，同键同内容且仍获权时返回 200 和原回执。回执包含 `adjustment_id`、`kind`、`scan_event_id`、`original_action`、`action`、`recorded_at`；修正增加 `version`，补录返回空设备 ID 和原动作，并增加 `action_source=manual_adjustment`、`occurred_at`、`mail_job=null`。
-- 400 表示输入或时间范围无效；403 表示角色无权或租户当前缺少有效的 `trial` / `active` 订阅；404 统一保护不存在、跨租户或归属不符的目标；409 表示目标已取消、目标状态禁止写入、版本冲突或同键异内容。只读期间仅已成功且仍保留的请求可按原键取回回执。
+- 400 表示输入或时间范围无效；403 表示角色无权或订阅不可写。新写入要求 `trial` / `active`，且同一个数据库时刻已达到订阅开始时间并早于结束时间。不存在、无权访问、归属不符或已清理的目标统一返回 404；目标已取消、待删除、补录对象停用、版本冲突或同键异内容返回 409。只读期间，同一经理仍获权时可按原键取回已提交且仍保留的回执。
 - 补录列表返回 `{ items, next_cursor }`，按 `occurred_at DESC, adjustment_id DESC` 排序；游标沿用原地点和时间筛选。列表和详情返回补录标记、动作、发生时间及地点人员标识；列表两角色均不含原因、操作者或记录时间，经理详情增加 `reason`、`actor_user_id`、`recorded_at`。operator 只能查询当前获权地点，读取不依赖订阅可写状态。
 - 设备列表、分页及经理的 11 列 CSV 始终只含设备记录。修正后 CSV 的 `action` 和 `effective_action` 分别显示设备原动作和当前生效动作。两种调整都不会创建邮件任务、重发或修改现有邮件事实。
 
