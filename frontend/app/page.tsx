@@ -255,7 +255,7 @@ export default function HomePage() {
   const selectedLocation = locations.find((location) => location.location_id === selectedLocationId);
   const locationReview = locationReviews[selectedLocationId];
   const locationBlocked = Boolean(locationReview && locationReview.status !== 'verified');
-  const locationScope = useMemo(() => ({ token, selectedLocationId, locationReview }), [token, selectedLocationId, locationReview]);
+  const locationScope = useMemo(() => ({ token, user, selectedLocationId, locationReview }), [token, user, selectedLocationId, locationReview]);
   const activeLocationScope = useRef<typeof locationScope | null>(null);
   useLayoutEffect(() => {
     activeLocationScope.current = locationScope;
@@ -360,7 +360,10 @@ export default function HomePage() {
   }, [api, expireSession, resetHistoryPage]);
 
   const handleManualAccessDenied = useCallback(() => {
-    if (activeLocationScope.current !== locationScope || !locationScope.selectedLocationId) return;
+    const active = activeLocationScope.current;
+    if (!active || !locationScope.selectedLocationId || active.user !== locationScope.user ||
+        active.token !== locationScope.token || active.selectedLocationId !== locationScope.selectedLocationId ||
+        active.locationReview !== locationScope.locationReview) return;
     void verifyLocation(locationScope.token, locationScope.selectedLocationId);
   }, [locationScope, verifyLocation]);
 
@@ -591,12 +594,33 @@ export default function HomePage() {
       if (result.same_action_warning) {
         setScanWarning({ id: result.scan_event_id, action: result.action });
       }
-      if (result.server_time && !result.deduplicated) {
-        setScanReceipt({ locationId: selectedLocation.location_id, record: {
+      const locationId = selectedLocation.location_id;
+      const serverOffsetMs = new Date(result.server_time).getTime() - Date.now();
+      setScanReceipt(current => {
+        if (!result.server_time) return null;
+        const lifecycle = {
+          status: result.mail_status,
+          canCancel: result.can_cancel,
+          cancelUntil: result.cancel_until,
+          canceledAt: result.canceled_at,
+          effectiveStatus: result.effective_status,
+          serverOffsetMs,
+        };
+        if (result.deduplicated) {
+          if (current?.locationId !== locationId || current.record.scanEventId !== result.scan_event_id) return null;
+          if (current.record.effectiveStatus === 'canceled') return current;
+          return { locationId, record: {
+            ...current.record,
+            ...lifecycle,
+            effectiveAction: result.effective_status === 'canceled' ? null : current.record.effectiveAction,
+            sameActionWarning: result.same_action_warning,
+          } };
+        }
+        return { locationId, record: {
+          ...lifecycle,
           scanEventId: result.scan_event_id,
           mailJobId: result.mail_job_id,
           mailSubject: result.mail_subject,
-          status: result.mail_status,
           scanCode: scanCode.trim(),
           action: result.action,
           effectiveAction: result.effective_status === 'canceled' ? null : result.action,
@@ -605,13 +629,8 @@ export default function HomePage() {
           sameActionWarning: result.same_action_warning,
           personName: people.find(person => person.person_code === result.person_code)?.person_name ?? result.person_code,
           receivedAt: '',
-          canCancel: result.can_cancel,
-          cancelUntil: result.cancel_until,
-          canceledAt: result.canceled_at,
-          effectiveStatus: result.effective_status,
-          serverOffsetMs: new Date(result.server_time).getTime() - Date.now(),
-        } });
-      } else setScanReceipt(null);
+        } };
+      });
       setHistoryTab('device');
       setHistoryStatus('');
       setHistoryFrom('');

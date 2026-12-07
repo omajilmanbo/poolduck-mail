@@ -214,19 +214,45 @@ describe('authorized scan history adjustments', () => {
     expect(fetch.mock.calls.filter(([input]) => new URL(input).pathname.endsWith('/people'))).toHaveLength(2);
   });
 
+  it('honors a late denial when the same location is selected again in the same session', async () => {
+    let resolveOld!: (value: Response) => void;
+    const oldRead = new Promise<Response>(resolve => { resolveOld = resolve; });
+    let officeReads = 0;
+    let revoked = false;
+    workspace('operator', url => {
+      if (url.pathname === '/api/scan-events') return json({ items: [device], next_cursor: null });
+      if (url.pathname !== missingPath) return undefined;
+      if (url.searchParams.get('location_id') !== office) return json({ items: [], next_cursor: null });
+      if (++officeReads === 1) return oldRead;
+      return revoked ? json({}, 404) : json({ items: [manual], next_cursor: null });
+    });
+    fireEvent.click(await screen.findByRole('tab', { name: '漏扫补录' }));
+    await waitFor(() => expect(officeReads).toBe(1));
+    fireEvent.change(screen.getByTestId('location-select'), { target: { value: inactiveOffice } });
+    await screen.findByText('暂无补录记录');
+    fireEvent.change(screen.getByTestId('location-select'), { target: { value: office } });
+    await screen.findByRole('button', { name: '查看补录详情' });
+    revoked = true;
+    await act(async () => resolveOld(json({}, 404)));
+    await screen.findByText('无权限查看此地点的补录记录');
+    expect(screen.queryByText('Synthetic Person')).toBeNull();
+    expect(screen.queryByRole('button', { name: '查看补录详情' })).toBeNull();
+  });
+
   it('switches from manual history to the new device scan and exposes cancellation before history responds', async () => {
-    let scanned = false;
+    let scans = 0;
     let resolveHistory!: (response: Response) => void;
     const delayedHistory = new Promise<Response>(resolve => { resolveHistory = resolve; });
     const cancelUntil = new Date(Date.now() + 8_000).toISOString();
     const fetch = workspace('operator', (url, init) => {
       if (url.pathname === missingPath) return json({ items: [], next_cursor: null });
       if (url.pathname === '/api/scan-events' && init?.method === 'POST') {
-        scanned = true;
+        scans += 1;
         return json({ ...device, person_code: personCode, scan_event_id: 'new-scan', mail_job_id: 'new-mail',
-          status: 'waiting', mail_status: 'waiting', can_cancel: true, server_time: new Date().toISOString(), cancel_until: cancelUntil }, 201);
+          status: 'waiting', mail_status: 'waiting', can_cancel: true, server_time: new Date().toISOString(),
+          deduplicated: scans > 1, cancel_until: cancelUntil }, 201);
       }
-      if (url.pathname === '/api/scan-events' && scanned) return delayedHistory;
+      if (url.pathname === '/api/scan-events' && scans) return delayedHistory;
       if (url.pathname === '/api/scan-events/new-scan/cancel') return json({
         scan_event_id: 'new-scan', mail_job_id: 'new-mail', mail_status: 'canceled', effective_status: 'canceled',
         canceled_at: new Date().toISOString(), server_time: new Date().toISOString(),
@@ -237,12 +263,20 @@ describe('authorized scan history adjustments', () => {
     fireEvent.change(screen.getByTestId('scan-code-input'), { target: { value: `E${personCode}` } });
     fireEvent.click(screen.getByTestId('scan-submit'));
     expect(await screen.findByRole('tab', { name: '设备扫码', selected: true })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /取消发送/ })).toBeTruthy();
+    fireEvent.change(screen.getByTestId('scan-code-input'), { target: { value: `E${personCode}` } });
+    fireEvent.click(screen.getByTestId('scan-submit'));
+    await waitFor(() => {
+      expect(scans).toBe(2);
+      expect((screen.getByTestId('scan-code-input') as HTMLInputElement).value).toBe('');
+    });
+    expect(screen.getAllByText('new-mail')).toHaveLength(1);
     const cancel = await screen.findByRole('button', { name: /取消发送/ });
     expect((cancel as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(cancel);
     expect(await screen.findByText('无有效动作')).toBeTruthy();
     expect(fetch.mock.calls.filter(([, init]) => init?.method === 'POST').map(([input]) => new URL(input).pathname))
-      .toEqual(['/api/scan-events', '/api/scan-events/new-scan/cancel']);
+      .toEqual(['/api/scan-events', '/api/scan-events', '/api/scan-events/new-scan/cancel']);
     await act(async () => resolveHistory(json({ items: [], next_cursor: null })));
   });
 
