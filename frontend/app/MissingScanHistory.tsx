@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ApiError, LocationItem, MissingScanDetail, MissingScanItem, PersonMapping, createApiClient, scanActionLabel } from '../src/api/client';
 import { AdjustmentAttempts, AdjustmentEvidence, HistoryDetail, HistoryTime, ScanAdjustmentForm, historyButtonClass, historyFieldClass, isHistoryDenied } from './ScanAdjustmentControls';
 
@@ -14,12 +14,45 @@ export function localDayBoundary(value: string, nextDay = false) {
   return new Date(`${nextDate}T00:00:00`).toISOString();
 }
 
-function localOccurrence(input: FormDataEntryValue | null) {
-  if (typeof input !== 'string' || !input) return undefined;
-  const date = new Date(input);
-  if (!Number.isFinite(date.getTime())) return undefined;
-  const wallTime = new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString();
-  return wallTime.startsWith(input) ? date.toISOString() : undefined;
+const MINUTE_MS = 60_000;
+const DAY_MS = 24 * 60 * MINUTE_MS;
+
+function localOccurrences(input: string) {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(input)) return [];
+  const wallTime = Date.parse(`${input}Z`);
+  if (!Number.isFinite(wallTime) || !new Date(wallTime).toISOString().startsWith(input)) return [];
+  // Sample offsets on either side of a local clock change, then verify each exact local projection.
+  const nearbyOffsets = new Set([-DAY_MS, 0, DAY_MS].map(delta => new Date(wallTime + delta).getTimezoneOffset()));
+  return Array.from(nearbyOffsets).sort((a, b) => a - b).flatMap(offset => {
+    const instant = new Date(wallTime + offset * MINUTE_MS);
+    return instant.getTimezoneOffset() === offset ? [{ iso: instant.toISOString(), offset }] : [];
+  });
+}
+
+function offsetLabel(offset: number) {
+  const minutes = Math.abs(offset);
+  const hours = String(Math.floor(minutes / 60)).padStart(2, '0');
+  return `UTC${offset > 0 ? '-' : '+'}${hours}:${String(minutes % 60).padStart(2, '0')}`;
+}
+
+function OccurrenceField() {
+  const [localTime, setLocalTime] = useState('');
+  const instants = localOccurrences(localTime);
+  return <>
+    <label className="text-sm font-medium">发生时间
+      <input name="occurred_at" type="datetime-local" step="1" required className={historyFieldClass}
+        value={localTime} onChange={event => setLocalTime(event.target.value)} />
+    </label>
+    {instants.length > 1 && <div>
+      <label className="text-sm font-medium">UTC 偏移
+        <select key={localTime} name="occurred_offset" required defaultValue="" className={historyFieldClass}>
+          <option value="" disabled>选择发生时的偏移</option>
+          {instants.map(({ iso, offset }) => <option key={iso} value={iso}>{offsetLabel(offset)}</option>)}
+        </select>
+      </label>
+      <p className="mt-1 text-xs text-slate-600">时钟回拨时此时间出现两次，请选择当时的 UTC 偏移。</p>
+    </div>}
+  </>;
 }
 
 type SharedProps = {
@@ -42,9 +75,9 @@ function MissingDetail({ api, token, manager, onSessionExpired, id, locationId, 
       if (item.location_id !== locationId || item.adjustment_id !== id) onDenied();
       else setDetail(item);
     }).catch((failure: unknown) => {
+      if (failure instanceof ApiError && (failure.status === 403 || failure.status === 404)) { onDenied(); return; }
       if (!current) return;
       if (failure instanceof ApiError && failure.status === 401) onSessionExpired();
-      else if (isHistoryDenied(failure)) onDenied();
       else setError('无法读取补录详情，请重新打开。');
     });
     return () => { current = false; };
@@ -58,12 +91,13 @@ function MissingDetail({ api, token, manager, onSessionExpired, id, locationId, 
   </HistoryDetail>;
 }
 
-export function MissingScanHistory({ api, token, manager, onSessionExpired, location, people, writable, attempts, onHistoryChanged }: SharedProps & {
+export function MissingScanHistory({ api, token, manager, onSessionExpired, location, people, writable, attempts, onHistoryChanged, onAccessDenied }: SharedProps & {
   location: LocationItem | undefined;
   people: PersonMapping[];
   writable: boolean;
   attempts: AdjustmentAttempts;
   onHistoryChanged: () => void;
+  onAccessDenied: () => void;
 }) {
   const locationId = location?.location_id;
   const [from, setFrom] = useState('');
@@ -86,11 +120,6 @@ export function MissingScanHistory({ api, token, manager, onSessionExpired, loca
   const scope = `manual:${locationId}`;
   const canInsert = Boolean(manager && writable && location?.is_active && visible && !visible.error);
   const eligiblePeople = people.filter(person => person.is_active);
-  const revokeDetail = useCallback(() => {
-    setDetailId('');
-    setNotice('当前补录无法访问。');
-    setRevision(value => value + 1);
-  }, []);
 
   useEffect(() => {
     if (!locationId || dateError) return;
@@ -101,17 +130,13 @@ export function MissingScanHistory({ api, token, manager, onSessionExpired, loca
       if (!current) return;
       setResult({ request, rows: response.items.filter(item => item.location_id === locationId), nextCursor: response.next_cursor, error: '' });
     }).catch((failure: unknown) => {
+      if (failure instanceof ApiError && (failure.status === 403 || failure.status === 404)) { onAccessDenied(); return; }
       if (!current) return;
       if (failure instanceof ApiError && failure.status === 401) { onSessionExpired(); return; }
-      if (isHistoryDenied(failure)) {
-        setDetailId('');
-        setEditing(false);
-      }
-      setResult({ request, rows: [], nextCursor: null, error: isHistoryDenied(failure)
-        ? '无权限查看此地点的补录记录' : '无法加载补录记录，请刷新重试。' });
+      setResult({ request, rows: [], nextCursor: null, error: '无法加载补录记录，请刷新重试。' });
     });
     return () => { current = false; };
-  }, [api, cursor, dateError, locationId, occurredBefore, occurredFrom, onSessionExpired, request, token]);
+  }, [api, cursor, dateError, locationId, occurredBefore, occurredFrom, onAccessDenied, onSessionExpired, request, token]);
 
   function resetPage() {
     setCursors([null]);
@@ -150,8 +175,12 @@ export function MissingScanHistory({ api, token, manager, onSessionExpired, loca
         prepare={(fields, key, form) => {
           const personCode = form.get('person_code');
           if (typeof personCode !== 'string' || !eligiblePeople.some(person => person.person_code === personCode)) return '请选择在当前地点启用的人员。';
-          const occurredAt = localOccurrence(form.get('occurred_at'));
-          if (!occurredAt) return '请填写此时区中有效的发生时间。';
+          const localTime = form.get('occurred_at');
+          const occurrences = typeof localTime === 'string' ? localOccurrences(localTime) : [];
+          if (!occurrences.length) return '请填写此时区中有效的发生时间。';
+          const occurredAt = occurrences.length === 1 ? occurrences[0].iso
+            : occurrences.find(({ iso }) => iso === form.get('occurred_offset'))?.iso;
+          if (!occurredAt) return '请选择发生时的 UTC 偏移。';
           return () => api.insertMissingScan(token, { ...fields, location_id: locationId, person_code: personCode, occurred_at: occurredAt }, key);
         }}
         onSaved={(receipt) => {
@@ -164,11 +193,7 @@ export function MissingScanHistory({ api, token, manager, onSessionExpired, loca
         }}
         onRejected={(failure) => {
           if (failure.status === 401) onSessionExpired();
-          else if (isHistoryDenied(failure)) {
-            setEditing(false);
-            setNotice('当前地点或人员无法访问。');
-            setRevision(value => value + 1);
-          }
+          else if (isHistoryDenied(failure)) onAccessDenied();
         }}>
         <label className="text-sm font-medium">补录人员
           <select name="person_code" required defaultValue="" className={historyFieldClass}>
@@ -176,13 +201,11 @@ export function MissingScanHistory({ api, token, manager, onSessionExpired, loca
             {eligiblePeople.map(person => <option key={person.person_code} value={person.person_code}>{person.person_name} / {person.person_code}</option>)}
           </select>
         </label>
-        <label className="text-sm font-medium">发生时间
-          <input name="occurred_at" type="datetime-local" step="1" required className={historyFieldClass} />
-        </label>
+        <OccurrenceField />
       </ScanAdjustmentForm>
     </section>}
     {detailId && locationId && <MissingDetail key={detailId} api={api} token={token} manager={manager} id={detailId}
-      locationId={locationId} onClose={() => setDetailId('')} onSessionExpired={onSessionExpired} onDenied={revokeDetail} />}
+      locationId={locationId} onClose={() => setDetailId('')} onSessionExpired={onSessionExpired} onDenied={onAccessDenied} />}
     {visible && !visible.error && visible.rows.length > 0 && <div className="overflow-x-auto">
       <table aria-label="补录记录" className="w-full text-left text-sm">
         <thead className="bg-slate-50 text-slate-600"><tr>

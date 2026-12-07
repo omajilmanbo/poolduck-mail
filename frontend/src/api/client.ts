@@ -507,7 +507,7 @@ export function createApiClient(config: ApiClientConfig = {}) {
     getPeople: (token: string, locationId: string, includeDeleted = false) =>
       request<PersonMapping[]>(
         `/api/locations/${encodeURIComponent(locationId)}/people${includeDeleted ? '?include_deleted=true' : ''}`,
-        { token },
+        { token, cache: 'no-store' },
       ),
     getPerson: (locationId: string, personId: string) =>
       request<PersonMappingDetail>(`/api/locations/${encodeURIComponent(locationId)}/people/${encodeURIComponent(personId)}`),
@@ -602,7 +602,7 @@ export function createApiClient(config: ApiClientConfig = {}) {
       if (query.status) params.set('status', query.status);
       if (query.createdFrom) params.set('created_from', query.createdFrom);
       if (query.createdTo) params.set('created_to', query.createdTo);
-      return request<ScanHistoryResponse>(`/api/scan-events?${params.toString()}`, { token });
+      return request<ScanHistoryResponse>(`/api/scan-events?${params.toString()}`, { token, cache: 'no-store' });
     },
     getScanHistoryDetail: (token: string, eventId: string) =>
       request<ScanHistoryDetail>(`/api/scan-events/${encodeURIComponent(eventId)}`, { token, cache: 'no-store' }),

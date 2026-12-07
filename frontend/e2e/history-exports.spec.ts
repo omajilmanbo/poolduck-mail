@@ -337,6 +337,49 @@ test.describe('manual history on a midnight daylight-saving transition', () => {
   });
 });
 
+test.describe('manual scan at a repeated local time', () => {
+  test.use({ timezoneId: 'America/New_York' });
+
+  test('requires a choice and saves both occurrences of 01:30 with their selected UTC offset', async ({ page }) => {
+    const personCode = '01K0ABC80001';
+    await mockWorkspace(page);
+    await page.route(`**/api/locations/${firstLocation}/people`, route => route.fulfill({ json: [{
+      person_id: personCode, person_code: personCode, person_name: 'Synthetic Person', is_active: true,
+    }] }));
+    const instants: string[] = [];
+    await page.route('**/api/scan-adjustments/missing?*', route => route.fulfill({ json: emptyHistory }));
+    await page.route('**/api/scan-adjustments/missing', route => {
+      expect(route.request().method()).toBe('POST');
+      instants.push(route.request().postDataJSON().occurred_at);
+      return route.fulfill({ status: 201, json: { adjustment_id: 'manual-' + instants.length } });
+    });
+    await page.route('**/api/scan-adjustments/missing/manual-*', route => route.fulfill({ json: {
+      adjustment_id: route.request().url().split('/').at(-1), location_id: firstLocation, occurred_at: instants.at(-1), effective_action: 'entry',
+    } }));
+    await page.goto('/');
+    await page.getByRole('tab', { name: '漏扫补录' }).click();
+    for (const offset of ['UTC-04:00', 'UTC-05:00']) {
+      await page.getByRole('button', { name: '新增补录' }).click();
+      await page.getByLabel('补录人员').selectOption(personCode);
+      await page.getByLabel('发生时间').fill('2026-11-01T01:30');
+      const selection = page.getByLabel('UTC 偏移');
+      await expect(selection).toHaveValue('');
+      await expect(selection.getByRole('option', { name: /UTC-04:00/ })).toBeAttached();
+      await expect(selection.getByRole('option', { name: /UTC-05:00/ })).toBeAttached();
+      await page.getByLabel('调整动作').selectOption('entry');
+      await page.getByLabel('调整原因').fill('Synthetic DST backfill');
+      await page.getByRole('button', { name: '保存补录' }).click();
+      expect(instants).toHaveLength(offset === 'UTC-04:00' ? 0 : 1);
+      await selection.selectOption({ label: offset });
+      const saved = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/api/scan-adjustments/missing'));
+      await page.getByRole('button', { name: '保存补录' }).click();
+      expect((await saved).status()).toBe(201);
+      await expect(page.getByRole('region', { name: '补录详情' })).toBeVisible();
+    }
+    expect(instants).toEqual(['2026-11-01T05:30:00.000Z', '2026-11-01T06:30:00.000Z']);
+  });
+});
+
 test('tenant audit CSV still downloads the original bytes', async ({ page }) => {
   await mockWorkspace(page);
   const csv = '\uFEFF"created_at","action"';
