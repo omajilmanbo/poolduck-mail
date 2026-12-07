@@ -71,6 +71,9 @@ type ScanRecord = {
   serverOffsetMs: number;
 };
 
+type DeviceHistory = { locationId: string; records: ScanRecord[]; lastRead: ScanRecord[]; receipt: ScanRecord | null };
+const emptyDeviceHistory: DeviceHistory = { locationId: '', records: [], lastRead: [], receipt: null };
+
 export function historyItemToRecord(item: ScanHistoryItem): ScanRecord {
   return {
     scanEventId: item.scan_event_id,
@@ -217,8 +220,7 @@ export default function HomePage() {
   const [selectedLocationId, setSelectedLocationId] = useState('');
   const [peopleResult, setPeopleResult] = useState<{ locationId: string; items: PersonMapping[] } | null>(null);
   const [scanCode, setScanCode] = useState('');
-  const [records, setRecords] = useState<ScanRecord[]>([]);
-  const [scanReceipt, setScanReceipt] = useState<{ locationId: string; record: ScanRecord } | null>(null);
+  const [deviceHistory, setDeviceHistory] = useState(emptyDeviceHistory);
   const [workspaceError, setWorkspaceError] = useState('');
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
   const [scanLoading, setScanLoading] = useState(false);
@@ -226,7 +228,6 @@ export default function HomePage() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyTab, setHistoryTab] = useState<'device' | 'manual'>('device');
   const [detailId, setDetailId] = useState('');
-  const [deniedHistoryLocation, setDeniedHistoryLocation] = useState('');
   const [locationReviews, setLocationReviews] = useState<Record<string, LocationReview>>({});
   const [adjustmentAttempts] = useState<AdjustmentAttempts>(() => new Map());
   const [historyError, setHistoryError] = useState('');
@@ -277,10 +278,11 @@ export default function HomePage() {
   const exportDisabled = Boolean(historyDateError || exportDateError);
   const firstUnfilteredPage = historyPage === 0 && !historyStatus && !historyFrom && !historyTo;
   const visibleRecords = useMemo(() => {
-    const receipt = scanReceipt?.locationId === selectedLocationId ? scanReceipt.record : null;
+    if (deviceHistory.locationId !== selectedLocationId) return emptyDeviceHistory.records;
+    const { records, receipt } = deviceHistory;
     return firstUnfilteredPage && receipt && !records.some(record => record.scanEventId === receipt.scanEventId)
       ? [receipt, ...records].slice(0, HISTORY_PAGE_SIZE) : records;
-  }, [firstUnfilteredPage, records, scanReceipt, selectedLocationId]);
+  }, [deviceHistory, firstUnfilteredPage, selectedLocationId]);
 
   const resetHistoryPage = useCallback(() => {
     setDetailId('');
@@ -299,6 +301,7 @@ export default function HomePage() {
   const clearSession = useCallback(
     (message?: string) => {
       workspaceRequestId.current += 1;
+      scanScope.current += 1;
       setWorkspaceLoading(false);
       setToken('');
       setUser(null);
@@ -308,13 +311,11 @@ export default function HomePage() {
       setPeopleResult(null);
       peopleRequestId.current += 1;
       setHistoryTab('device');
-      setDeniedHistoryLocation('');
       activeLocationScope.current = null;
       locationReviewRequests.current.clear();
       setLocationReviews({});
       adjustmentAttempts.clear();
-      setRecords([]);
-      setScanReceipt(null);
+      setDeviceHistory(emptyDeviceHistory);
       historyRequestId.current += 1;
       setHistoryError('');
       resetHistoryPage();
@@ -325,22 +326,25 @@ export default function HomePage() {
   const expireSession = useCallback(() => clearSession('登录已失效，请重新登录'), [clearSession]);
   const refreshDeviceHistory = useCallback(() => setHistoryRefreshKey(value => value + 1), []);
 
-  const verifyLocation = useCallback(async (accessToken: string, locationId: string) => {
+  const blockLocation = useCallback((locationId: string, status: 'checking' | 'denied') => {
     activeLocationScope.current = null;
-    const check = Symbol();
-    locationReviewRequests.current.set(locationId, check);
     historyRequestId.current += 1;
     peopleRequestId.current += 1;
     scanScope.current += 1;
-    setLocationReviews(current => ({ ...current, [locationId]: { status: 'checking' } }));
+    setLocationReviews(current => ({ ...current, [locationId]: { status } }));
     setPeopleResult(null);
-    setRecords([]);
-    setScanReceipt(null);
+    setDeviceHistory(emptyDeviceHistory);
     setScanCode('');
     setScanWarning(null);
     setHistoryLoading(false);
     setHistoryError('');
     resetHistoryPage();
+  }, [resetHistoryPage]);
+
+  const verifyLocation = useCallback(async (accessToken: string, locationId: string) => {
+    const check = Symbol();
+    locationReviewRequests.current.set(locationId, check);
+    blockLocation(locationId, 'checking');
     try {
       await Promise.all([
         api.getPeople(accessToken, locationId),
@@ -357,7 +361,7 @@ export default function HomePage() {
     } finally {
       if (locationReviewRequests.current.get(locationId) === check) locationReviewRequests.current.delete(locationId);
     }
-  }, [api, expireSession, resetHistoryPage]);
+  }, [api, blockLocation, expireSession]);
 
   const handleManualAccessDenied = useCallback(() => {
     const active = activeLocationScope.current;
@@ -411,15 +415,15 @@ export default function HomePage() {
       try {
         const response = await api.getScanHistory(accessToken, locationId, query);
         if (requestId !== historyRequestId.current) return;
-        setDeniedHistoryLocation(current => current === locationId ? '' : current);
         setScanWarning(current => current && response.items.some(item =>
           item.scan_event_id === current.id && !item.same_action_warning) ? null : current);
-        setRecords(response.items.slice(0, HISTORY_PAGE_SIZE).map(historyItemToRecord));
-        setScanReceipt(current => {
-          if (current?.locationId !== locationId) return current;
-          if (response.items.some(item => item.scan_event_id === current.record.scanEventId)) return null;
-          return current.record.status === 'waiting' && cancellationSecondsRemaining(current.record.cancelUntil, current.record.serverOffsetMs) > 0
-            ? current : null;
+        const rows = response.items.slice(0, HISTORY_PAGE_SIZE).map(historyItemToRecord);
+        const checkedAt = Date.now();
+        setDeviceHistory(current => {
+          const receipt = current.locationId === locationId ? current.receipt : null;
+          const keepReceipt = receipt?.status === 'waiting' && !rows.some(row => row.scanEventId === receipt.scanEventId) &&
+            cancellationSecondsRemaining(receipt.cancelUntil, receipt.serverOffsetMs, checkedAt) > 0;
+          return { locationId, records: rows, lastRead: rows, receipt: keepReceipt ? receipt : null };
         });
         setHistoryNextCursor(response.next_cursor);
       } catch (error) {
@@ -429,14 +433,7 @@ export default function HomePage() {
           return;
         }
         if (error instanceof ApiError && [403, 404].includes(error.status)) {
-          scanScope.current += 1;
-          setScanWarning(null);
-          setDetailId('');
-          setDeniedHistoryLocation(locationId);
-          setRecords([]);
-          setScanReceipt(null);
-          setHistoryNextCursor(null);
-          setHistoryError('无权限查看此地点的扫码记录');
+          blockLocation(locationId, 'denied');
         } else {
           setHistoryError(getFriendlyError(error));
         }
@@ -446,7 +443,7 @@ export default function HomePage() {
         }
       }
     },
-    [api, clearSession],
+    [api, blockLocation, clearSession],
   );
 
   useEffect(() => {
@@ -509,13 +506,13 @@ export default function HomePage() {
   useEffect(() => {
     if (!token || !selectedLocationId || locationBlocked) {
       historyRequestId.current += 1;
-      setRecords([]);
+      setDeviceHistory(emptyDeviceHistory);
       setHistoryNextCursor(null);
       setHistoryError('');
       return;
     }
     historyRequestId.current += 1;
-    setRecords([]);
+    setDeviceHistory(current => current.locationId === selectedLocationId ? { ...current, records: [] } : emptyDeviceHistory);
     setHistoryNextCursor(null);
     setHistoryPollAttempts(0);
     if (historyDateError) {
@@ -595,9 +592,11 @@ export default function HomePage() {
         setScanWarning({ id: result.scan_event_id, action: result.action });
       }
       const locationId = selectedLocation.location_id;
-      const serverOffsetMs = new Date(result.server_time).getTime() - Date.now();
-      setScanReceipt(current => {
-        if (!result.server_time) return null;
+      const receivedAt = Date.now();
+      const serverOffsetMs = new Date(result.server_time).getTime() - receivedAt;
+      setDeviceHistory(previous => {
+        const current = previous.locationId === locationId ? previous : emptyDeviceHistory;
+        if (!result.server_time) return { ...current, receipt: null };
         const lifecycle = {
           status: result.mail_status,
           canCancel: result.can_cancel,
@@ -607,16 +606,14 @@ export default function HomePage() {
           serverOffsetMs,
         };
         if (result.deduplicated) {
-          if (current?.locationId !== locationId || current.record.scanEventId !== result.scan_event_id) return null;
-          if (current.record.effectiveStatus === 'canceled') return current;
-          return { locationId, record: {
-            ...current.record,
-            ...lifecycle,
-            effectiveAction: result.effective_status === 'canceled' ? null : current.record.effectiveAction,
-            sameActionWarning: result.same_action_warning,
-          } };
+          const matched = current.receipt?.scanEventId === result.scan_event_id ? current.receipt
+            : current.lastRead.find(record => record.scanEventId === result.scan_event_id);
+          const canStillCancel = matched && matched.effectiveStatus !== 'canceled' && matched.status !== 'canceled' &&
+            lifecycle.status === 'waiting' && lifecycle.effectiveStatus === 'active' && lifecycle.canCancel &&
+            cancellationSecondsRemaining(lifecycle.cancelUntil, serverOffsetMs, receivedAt) > 0;
+          return { ...current, receipt: canStillCancel ? { ...matched, ...lifecycle } : null };
         }
-        return { locationId, record: {
+        return { ...current, locationId, receipt: {
           ...lifecycle,
           scanEventId: result.scan_event_id,
           mailJobId: result.mail_job_id,
@@ -674,8 +671,8 @@ export default function HomePage() {
               serverOffsetMs: new Date(response.server_time).getTime() - Date.now(),
             }
           : item;
-      setRecords(current => current.map(canceled));
-      setScanReceipt(current => current && { ...current, record: canceled(current.record) });
+      setDeviceHistory(current => ({ ...current, records: current.records.map(canceled), lastRead: current.lastRead.map(canceled),
+        receipt: current.receipt ? canceled(current.receipt) : null }));
       if (selectedLocationId) void loadHistory(token, selectedLocationId, historyQuery, true);
     } catch (error) {
       if (scanScope.current !== scope) return;
@@ -876,8 +873,7 @@ export default function HomePage() {
                   historyRequestId.current += 1;
                   peopleRequestId.current += 1;
                   scanScope.current += 1;
-                  setRecords([]);
-                  setScanReceipt(null);
+                  setDeviceHistory(emptyDeviceHistory);
                   setSelectedLocationId(locationId);
                   resetHistoryPage();
                 }}
@@ -979,12 +975,7 @@ export default function HomePage() {
                 }}>{tab === 'device' ? '设备扫码' : '漏扫补录'}</button>)}
             </div>
             <div id="history-panel-manual" role="tabpanel" aria-labelledby="history-tab-manual" hidden={historyTab !== 'manual'}>
-              {historyTab === 'manual' && (locationBlocked ? reviewPanel : selectedLocationId && deniedHistoryLocation === selectedLocationId
-                ? <div className="flex flex-wrap items-center justify-between gap-2 p-4">
-                  <p role="alert" className="text-sm text-red-700">无权限查看此地点的补录记录</p>
-                  <button type="button" className={historyButtonClass} onClick={refreshDeviceHistory}>刷新补录</button>
-                </div>
-                : <MissingScanHistory key={`${selectedLocationId}:${user?.role}`} api={api} token={token}
+              {historyTab === 'manual' && (locationBlocked ? reviewPanel : <MissingScanHistory key={`${selectedLocationId}:${user?.role}`} api={api} token={token}
                   manager={manager} location={selectedLocation} people={people} writable={canSend} onSessionExpired={expireSession}
                   attempts={adjustmentAttempts} onHistoryChanged={refreshDeviceHistory} onAccessDenied={handleManualAccessDenied} />)}
             </div>

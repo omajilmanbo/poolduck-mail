@@ -239,7 +239,45 @@ describe('authorized scan history adjustments', () => {
     expect(screen.queryByRole('button', { name: '查看补录详情' })).toBeNull();
   });
 
-  it('switches from manual history to the new device scan and exposes cancellation before history responds', async () => {
+  it.each([403, 404])('blocks all location data when device history first returns %s and verifies before restoring it', async (status) => {
+    let revoked = false;
+    let peopleReads = 0;
+    let resolvePeople!: (value: Response) => void;
+    const oldPeople = new Promise<Response>(resolve => { resolvePeople = resolve; });
+    const person = (name: string) => json([{ person_id: personCode, person_code: personCode, person_name: name, is_active: true }]);
+    workspace('operator', url => {
+      if (url.pathname.endsWith('/people')) {
+        peopleReads += 1;
+        if (peopleReads === 1) return status === 403 ? person('Cached Mapping') : oldPeople;
+        return revoked ? json({}, 404) : person('Fresh Mapping');
+      }
+      if (url.pathname === '/api/scan-events') return revoked ? json({}, status) : json({ items: [device], next_cursor: null });
+      if (url.pathname === missingPath) return revoked ? json({}, 404) : json({ items: [manual], next_cursor: null });
+    });
+    await screen.findByText('Synthetic Person');
+    if (status === 403) await screen.findByText('Cached Mapping');
+    fireEvent.click(screen.getByRole('tab', { name: '漏扫补录' }));
+    await screen.findByRole('button', { name: '查看补录详情' });
+    fireEvent.click(screen.getByRole('tab', { name: '设备扫码' }));
+    revoked = true;
+    fireEvent.click(screen.getByTestId('history-refresh'));
+    await screen.findByText('无权限查看此地点的扫码记录');
+    await act(async () => resolvePeople(person('Late Mapping')));
+    expect(screen.queryByText('Cached Mapping')).toBeNull();
+    expect(screen.queryByText('Late Mapping')).toBeNull();
+    expect(screen.queryByText('Synthetic Person')).toBeNull();
+    expect((screen.getByTestId('scan-code-input') as HTMLInputElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('tab', { name: '漏扫补录' }));
+    expect(screen.queryByRole('button', { name: '查看补录详情' })).toBeNull();
+
+    revoked = false;
+    fireEvent.click(screen.getByRole('button', { name: '重新核实地点权限' }));
+    await screen.findByText('Fresh Mapping');
+    await screen.findByRole('button', { name: '查看补录详情' });
+    expect((screen.getByTestId('scan-code-input') as HTMLInputElement).disabled).toBe(false);
+  });
+
+  it.each([false, true])('retains the cancellation row after deduplication with an authoritative list already loaded: %s', async (withHistory) => {
     let scans = 0;
     let resolveHistory!: (response: Response) => void;
     const delayedHistory = new Promise<Response>(resolve => { resolveHistory = resolve; });
@@ -252,7 +290,12 @@ describe('authorized scan history adjustments', () => {
           status: 'waiting', mail_status: 'waiting', can_cancel: true, server_time: new Date().toISOString(),
           deduplicated: scans > 1, cancel_until: cancelUntil }, 201);
       }
-      if (url.pathname === '/api/scan-events' && scans) return delayedHistory;
+      if (url.pathname === '/api/scan-events' && scans) {
+        if (withHistory && scans === 1) return json({ items: [{ ...device, scan_event_id: 'new-scan', person_name: 'Authoritative Person',
+          status: 'waiting', mail_status: 'waiting', can_cancel: true, server_time: new Date().toISOString(), cancel_until: cancelUntil,
+          mail_job: { ...device.mail_job, mail_job_id: 'new-mail', status: 'waiting' } }], next_cursor: null });
+        return delayedHistory;
+      }
       if (url.pathname === '/api/scan-events/new-scan/cancel') return json({
         scan_event_id: 'new-scan', mail_job_id: 'new-mail', mail_status: 'canceled', effective_status: 'canceled',
         canceled_at: new Date().toISOString(), server_time: new Date().toISOString(),
@@ -264,6 +307,7 @@ describe('authorized scan history adjustments', () => {
     fireEvent.click(screen.getByTestId('scan-submit'));
     expect(await screen.findByRole('tab', { name: '设备扫码', selected: true })).toBeTruthy();
     expect(await screen.findByRole('button', { name: /取消发送/ })).toBeTruthy();
+    if (withHistory) await screen.findByText('Authoritative Person');
     fireEvent.change(screen.getByTestId('scan-code-input'), { target: { value: `E${personCode}` } });
     fireEvent.click(screen.getByTestId('scan-submit'));
     await waitFor(() => {
@@ -278,6 +322,49 @@ describe('authorized scan history adjustments', () => {
     expect(fetch.mock.calls.filter(([, init]) => init?.method === 'POST').map(([input]) => new URL(input).pathname))
       .toEqual(['/api/scan-events', '/api/scan-events', '/api/scan-events/new-scan/cancel']);
     await act(async () => resolveHistory(json({ items: [], next_cursor: null })));
+  });
+
+  it('does not restore cancellation from a stale waiting receipt after authoritative cancellation', async () => {
+    let scans = 0;
+    let finishRead!: (value: Response) => void;
+    const pendingRead = new Promise<Response>(resolve => { finishRead = resolve; });
+    const canceled = { ...device, status: 'canceled', effective_status: 'canceled', effective_action: null };
+    workspace('operator', (url, init) => {
+      if (url.pathname !== '/api/scan-events') return undefined;
+      if (init?.method !== 'POST') return scans ? pendingRead : json({ items: [canceled], next_cursor: null });
+      scans += 1;
+      return json({ ...device, status: 'waiting', mail_status: 'waiting', deduplicated: true, can_cancel: true,
+        server_time: new Date().toISOString(), cancel_until: new Date(Date.now() + 8_000).toISOString() }, 201);
+    });
+    await screen.findByText('无有效动作');
+    fireEvent.change(screen.getByTestId('scan-code-input'), { target: { value: `E${personCode}` } });
+    fireEvent.click(screen.getByTestId('scan-submit'));
+    await waitFor(() => expect((screen.getByTestId('scan-code-input') as HTMLInputElement).value).toBe(''));
+    expect(scans).toBe(1);
+    expect(screen.queryByRole('button', { name: /取消发送/ })).toBeNull();
+    await act(async () => finishRead(json({ items: [canceled], next_cursor: null })));
+    expect(await screen.findByText('无有效动作')).toBeTruthy();
+  });
+
+  it('does not display a delayed scan receipt in a different location', async () => {
+    let finishScan!: (value: Response) => void;
+    const receipt = new Promise<Response>(resolve => { finishScan = resolve; });
+    const fetch = workspace('operator', (url, init) => {
+      if (url.pathname !== '/api/scan-events') return undefined;
+      if (init?.method === 'POST') return receipt;
+      const atOffice = url.searchParams.get('location_id') === office;
+      return json({ items: [{ ...device, person_name: atOffice ? 'Office History' : 'Other History' }], next_cursor: null });
+    });
+    await screen.findByText('Office History');
+    fireEvent.change(screen.getByTestId('scan-code-input'), { target: { value: `E${personCode}` } });
+    fireEvent.click(screen.getByTestId('scan-submit'));
+    await waitFor(() => expect(fetch.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true));
+    fireEvent.change(screen.getByTestId('location-select'), { target: { value: inactiveOffice } });
+    await screen.findByText('Other History');
+    await act(async () => finishScan(json({ ...device, mail_job_id: 'old-location-mail', status: 'waiting', mail_status: 'waiting', can_cancel: true,
+      server_time: new Date().toISOString(), cancel_until: new Date(Date.now() + 8_000).toISOString() }, 201)));
+    expect(screen.queryByText('old-location-mail')).toBeNull();
+    expect(screen.queryByRole('button', { name: /取消发送/ })).toBeNull();
   });
 
   it('rejects an unsupported calendar date before sending a manual-history query', async () => {
