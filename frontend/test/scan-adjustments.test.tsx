@@ -277,7 +277,33 @@ describe('authorized scan history adjustments', () => {
     expect((screen.getByTestId('scan-code-input') as HTMLInputElement).disabled).toBe(false);
   });
 
-  it.each([false, true])('retains the cancellation row after deduplication with an authoritative list already loaded: %s', async (withHistory) => {
+  it('honors an older device denial while a newer filter in the same location awaits a response', async () => {
+    let rejectEarlier!: (value: Response) => void;
+    let resolveNewer!: (value: Response) => void;
+    const earlier = new Promise<Response>(resolve => { rejectEarlier = resolve; });
+    const newer = new Promise<Response>(resolve => { resolveNewer = resolve; });
+    let holdEarlier = false;
+    const fetch = workspace('operator', url => {
+      if (url.pathname !== '/api/scan-events') return undefined;
+      if (url.searchParams.has('status')) return newer;
+      if (holdEarlier) return earlier;
+      return json({ items: [{ ...device, person_name: 'Cached Device' }], next_cursor: null });
+    });
+    await screen.findByText('Cached Device');
+    await screen.findByText('Synthetic Person');
+    holdEarlier = true;
+    fireEvent.click(screen.getByTestId('history-refresh'));
+    fireEvent.change(screen.getByTestId('history-status-filter'), { target: { value: 'sent' } });
+    await waitFor(() => expect(fetch.mock.calls.some(([input]) => new URL(input).searchParams.has('status'))).toBe(true));
+    await act(async () => rejectEarlier(json({}, 403)));
+    await screen.findByText('无权限查看此地点的扫码记录');
+    await act(async () => resolveNewer(json({ items: [{ ...device, person_name: 'Late Filtered Device' }], next_cursor: null })));
+    expect(screen.queryByText('Late Filtered Device')).toBeNull();
+    expect(screen.queryByText('Synthetic Person')).toBeNull();
+    expect((screen.getByTestId('scan-code-input') as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it.each(['pending', 'loaded', 'filtered'] as const)('retains the cancellation row after deduplication when history is %s', async (history) => {
     let scans = 0;
     let resolveHistory!: (response: Response) => void;
     const delayedHistory = new Promise<Response>(resolve => { resolveHistory = resolve; });
@@ -291,7 +317,8 @@ describe('authorized scan history adjustments', () => {
           deduplicated: scans > 1, cancel_until: cancelUntil }, 201);
       }
       if (url.pathname === '/api/scan-events' && scans) {
-        if (withHistory && scans === 1) return json({ items: [{ ...device, scan_event_id: 'new-scan', person_name: 'Authoritative Person',
+        if (url.searchParams.has('status')) return json({ items: [], next_cursor: null });
+        if (history !== 'pending' && scans === 1) return json({ items: [{ ...device, scan_event_id: 'new-scan', person_name: 'Authoritative Person',
           status: 'waiting', mail_status: 'waiting', can_cancel: true, server_time: new Date().toISOString(), cancel_until: cancelUntil,
           mail_job: { ...device.mail_job, mail_job_id: 'new-mail', status: 'waiting' } }], next_cursor: null });
         return delayedHistory;
@@ -307,7 +334,11 @@ describe('authorized scan history adjustments', () => {
     fireEvent.click(screen.getByTestId('scan-submit'));
     expect(await screen.findByRole('tab', { name: '设备扫码', selected: true })).toBeTruthy();
     expect(await screen.findByRole('button', { name: /取消发送/ })).toBeTruthy();
-    if (withHistory) await screen.findByText('Authoritative Person');
+    if (history !== 'pending') await screen.findByText('Authoritative Person');
+    if (history === 'filtered') {
+      fireEvent.change(screen.getByTestId('history-status-filter'), { target: { value: 'sent' } });
+      await screen.findByText('暂无扫码记录');
+    }
     fireEvent.change(screen.getByTestId('scan-code-input'), { target: { value: `E${personCode}` } });
     fireEvent.click(screen.getByTestId('scan-submit'));
     await waitFor(() => {

@@ -50,6 +50,13 @@ type UserSummary = {
   role: string;
 };
 
+type LocationScope = { token: string; user: UserSummary | null; selectedLocationId: string; locationReview?: LocationReview };
+
+function sameLocationAuthorization(active: LocationScope | null, request: LocationScope | null) {
+  return active !== null && request !== null && active.user === request.user && active.token === request.token &&
+    active.selectedLocationId === request.selectedLocationId && active.locationReview === request.locationReview;
+}
+
 type ScanRecord = {
   scanEventId: string;
   mailJobId: string | null;
@@ -71,8 +78,8 @@ type ScanRecord = {
   serverOffsetMs: number;
 };
 
-type DeviceHistory = { locationId: string; records: ScanRecord[]; lastRead: ScanRecord[]; receipt: ScanRecord | null };
-const emptyDeviceHistory: DeviceHistory = { locationId: '', records: [], lastRead: [], receipt: null };
+type DeviceHistory = { locationId: string; records: ScanRecord[]; cancelCandidates: ScanRecord[]; receipt: ScanRecord | null };
+const emptyDeviceHistory: DeviceHistory = { locationId: '', records: [], cancelCandidates: [], receipt: null };
 
 export function historyItemToRecord(item: ScanHistoryItem): ScanRecord {
   return {
@@ -123,6 +130,11 @@ export function cancellationSecondsRemaining(
         1_000,
     ),
   );
+}
+
+function canCancelAt(record: ScanRecord, time: number) {
+  return record.status === 'waiting' && record.effectiveStatus === 'active' && record.canCancel &&
+    cancellationSecondsRemaining(record.cancelUntil, record.serverOffsetMs, time) > 0;
 }
 
 function formatDateTime(value?: string | null) {
@@ -256,8 +268,8 @@ export default function HomePage() {
   const selectedLocation = locations.find((location) => location.location_id === selectedLocationId);
   const locationReview = locationReviews[selectedLocationId];
   const locationBlocked = Boolean(locationReview && locationReview.status !== 'verified');
-  const locationScope = useMemo(() => ({ token, user, selectedLocationId, locationReview }), [token, user, selectedLocationId, locationReview]);
-  const activeLocationScope = useRef<typeof locationScope | null>(null);
+  const locationScope = useMemo<LocationScope>(() => ({ token, user, selectedLocationId, locationReview }), [token, user, selectedLocationId, locationReview]);
+  const activeLocationScope = useRef<LocationScope | null>(null);
   useLayoutEffect(() => {
     activeLocationScope.current = locationScope;
     return () => { activeLocationScope.current = null; };
@@ -364,10 +376,7 @@ export default function HomePage() {
   }, [api, blockLocation, expireSession]);
 
   const handleManualAccessDenied = useCallback(() => {
-    const active = activeLocationScope.current;
-    if (!active || !locationScope.selectedLocationId || active.user !== locationScope.user ||
-        active.token !== locationScope.token || active.selectedLocationId !== locationScope.selectedLocationId ||
-        active.locationReview !== locationScope.locationReview) return;
+    if (!locationScope.selectedLocationId || !sameLocationAuthorization(activeLocationScope.current, locationScope)) return;
     void verifyLocation(locationScope.token, locationScope.selectedLocationId);
   }, [locationScope, verifyLocation]);
 
@@ -407,6 +416,7 @@ export default function HomePage() {
 
   const loadHistory = useCallback(
     async (accessToken: string, locationId: string, query: ScanHistoryQuery, background = false) => {
+      const authorization = activeLocationScope.current;
       const requestId = ++historyRequestId.current;
       if (!background) {
         setHistoryLoading(true);
@@ -418,25 +428,31 @@ export default function HomePage() {
         setScanWarning(current => current && response.items.some(item =>
           item.scan_event_id === current.id && !item.same_action_warning) ? null : current);
         const rows = response.items.slice(0, HISTORY_PAGE_SIZE).map(historyItemToRecord);
+        const returned = new Set(rows.map(row => row.scanEventId));
         const checkedAt = Date.now();
-        setDeviceHistory(current => {
-          const receipt = current.locationId === locationId ? current.receipt : null;
-          const keepReceipt = receipt?.status === 'waiting' && !rows.some(row => row.scanEventId === receipt.scanEventId) &&
-            cancellationSecondsRemaining(receipt.cancelUntil, receipt.serverOffsetMs, checkedAt) > 0;
-          return { locationId, records: rows, lastRead: rows, receipt: keepReceipt ? receipt : null };
+        setDeviceHistory(previous => {
+          const current = previous.locationId === locationId ? previous : emptyDeviceHistory;
+          const { receipt } = current;
+          const keepReceipt = receipt && !returned.has(receipt.scanEventId) && canCancelAt(receipt, checkedAt);
+          // A different page or filter can omit a still-cancellable event without changing its status.
+          const remembered = current.cancelCandidates.filter(row => !returned.has(row.scanEventId));
+          const cancelCandidates = [...rows, ...remembered].filter(row => canCancelAt(row, checkedAt));
+          return { locationId, records: rows, cancelCandidates, receipt: keepReceipt ? receipt : null };
         });
         setHistoryNextCursor(response.next_cursor);
       } catch (error) {
+        if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+          if (authorization?.selectedLocationId === locationId && sameLocationAuthorization(activeLocationScope.current, authorization)) {
+            blockLocation(locationId, 'denied');
+          }
+          return;
+        }
         if (requestId !== historyRequestId.current) return;
         if (error instanceof ApiError && error.status === 401) {
           clearSession('登录已失效，请重新登录');
           return;
         }
-        if (error instanceof ApiError && [403, 404].includes(error.status)) {
-          blockLocation(locationId, 'denied');
-        } else {
-          setHistoryError(getFriendlyError(error));
-        }
+        setHistoryError(getFriendlyError(error));
       } finally {
         if (!background && requestId === historyRequestId.current) {
           setHistoryLoading(false);
@@ -597,6 +613,7 @@ export default function HomePage() {
       setDeviceHistory(previous => {
         const current = previous.locationId === locationId ? previous : emptyDeviceHistory;
         if (!result.server_time) return { ...current, receipt: null };
+        const others = current.cancelCandidates.filter(row => row.scanEventId !== result.scan_event_id && canCancelAt(row, receivedAt));
         const lifecycle = {
           status: result.mail_status,
           canCancel: result.can_cancel,
@@ -606,14 +623,12 @@ export default function HomePage() {
           serverOffsetMs,
         };
         if (result.deduplicated) {
-          const matched = current.receipt?.scanEventId === result.scan_event_id ? current.receipt
-            : current.lastRead.find(record => record.scanEventId === result.scan_event_id);
-          const canStillCancel = matched && matched.effectiveStatus !== 'canceled' && matched.status !== 'canceled' &&
-            lifecycle.status === 'waiting' && lifecycle.effectiveStatus === 'active' && lifecycle.canCancel &&
-            cancellationSecondsRemaining(lifecycle.cancelUntil, serverOffsetMs, receivedAt) > 0;
-          return { ...current, receipt: canStillCancel ? { ...matched, ...lifecycle } : null };
+          const matched = current.cancelCandidates.find(record => record.scanEventId === result.scan_event_id && record.mailJobId === result.mail_job_id);
+          const updated = matched ? { ...matched, ...lifecycle } : null;
+          const receipt = updated && canCancelAt(updated, receivedAt) ? updated : null;
+          return { ...current, receipt, cancelCandidates: receipt ? [receipt, ...others] : others };
         }
-        return { ...current, locationId, receipt: {
+        const receipt: ScanRecord = {
           ...lifecycle,
           scanEventId: result.scan_event_id,
           mailJobId: result.mail_job_id,
@@ -626,7 +641,8 @@ export default function HomePage() {
           sameActionWarning: result.same_action_warning,
           personName: people.find(person => person.person_code === result.person_code)?.person_name ?? result.person_code,
           receivedAt: '',
-        } };
+        };
+        return { ...current, locationId, receipt, cancelCandidates: canCancelAt(receipt, receivedAt) ? [receipt, ...others] : others };
       });
       setHistoryTab('device');
       setHistoryStatus('');
@@ -671,8 +687,8 @@ export default function HomePage() {
               serverOffsetMs: new Date(response.server_time).getTime() - Date.now(),
             }
           : item;
-      setDeviceHistory(current => ({ ...current, records: current.records.map(canceled), lastRead: current.lastRead.map(canceled),
-        receipt: current.receipt ? canceled(current.receipt) : null }));
+      setDeviceHistory(current => ({ ...current, records: current.records.map(canceled), receipt: current.receipt ? canceled(current.receipt) : null,
+        cancelCandidates: current.cancelCandidates.filter(item => item.scanEventId !== record.scanEventId) }));
       if (selectedLocationId) void loadHistory(token, selectedLocationId, historyQuery, true);
     } catch (error) {
       if (scanScope.current !== scope) return;
