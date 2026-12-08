@@ -141,6 +141,7 @@ export class ScanEventsService {
     user: AuthenticatedUserResponse,
     scanEventId: string,
   ): Promise<ScanEventHistoryItem> {
+    const manager = user.role === 'tenant_manager';
     return this.prisma.$transaction(async (tx) => {
       const row = await tx.scanEvent.findFirst({
         where: {
@@ -148,7 +149,7 @@ export class ScanEventsService {
           tenantId: user.tenant_id,
           ...this.locationAccess.resourceLocationWhere(user, true),
         },
-        select: this.historySelect(),
+        select: this.historySelect(manager),
       });
       if (!row) {
         throw new NotFoundException({
@@ -158,8 +159,18 @@ export class ScanEventsService {
       }
       const warnings = await findSameActionWarnings(tx, user.tenant_id, [row.id]);
       const serverTime = await this.databaseNow(tx, 'wall');
+      const adjustment = row.adjustments?.[0];
       return {
         ...this.historyFields(row, warnings.get(row.id)),
+        ...(manager ? {
+          adjustment_version: adjustment?.version ?? 0,
+          adjustment: adjustment?.recordedAt && adjustment.reason !== undefined && adjustment.actorUserId
+            ? {
+                adjustment_id: adjustment.id, reason: adjustment.reason,
+                actor_user_id: adjustment.actorUserId, recorded_at: adjustment.recordedAt.toISOString(),
+              }
+            : null,
+        } : {}),
         ...cancellationWindow(row.mailJobs[0], serverTime),
       };
     }, { isolationLevel: 'RepeatableRead' });
@@ -984,7 +995,7 @@ export class ScanEventsService {
     return `${part('year')}年${part('month')}月${part('day')}日 ${part('hour')}:${part('minute')}:${part('second')}`;
   }
 
-  private historySelect() {
+  private historySelect(includeAdjustmentDetails = false) {
     return {
       id: true,
       locationId: true,
@@ -997,6 +1008,15 @@ export class ScanEventsService {
       createdAt: true,
       canceledAt: true,
       location: { select: { locationCode: true, name: true } },
+      adjustments: {
+        where: { kind: 'replace_action' },
+        orderBy: { version: 'desc' as const },
+        take: 1,
+        select: {
+          id: true, action: true, version: true,
+          ...(includeAdjustmentDetails ? { reason: true, actorUserId: true, recordedAt: true } : {}),
+        },
+      },
       mailJobs: {
         orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }],
         take: 1,
@@ -1026,6 +1046,7 @@ export class ScanEventsService {
     actionSource: string;
     receivedAt: Date;
     canceledAt: Date | null;
+    adjustments?: Array<{ action: string }>;
     location: { locationCode: string; name: string } | null;
     mailJobs: Array<{
       id: string;
@@ -1045,6 +1066,7 @@ export class ScanEventsService {
       (mailJob?.status as ScanHistoryStatus | undefined) ?? 'queued';
     const canceled = row.canceledAt !== null || status === 'canceled';
     const action = row.action as ScanAction;
+    const adjustment = row.adjustments?.[0];
 
     return {
       scan_event_id: row.id,
@@ -1058,7 +1080,8 @@ export class ScanEventsService {
       scan_type: row.scanType,
       same_action_warning: warning ?? null,
       action,
-      effective_action: canceled ? null : action,
+      effective_action: canceled ? null : (adjustment?.action as ScanAction | undefined) ?? action,
+      adjustment_kind: adjustment ? 'replace_action' : null,
       action_source: row.actionSource as ScanActionSource,
       received_at: row.receivedAt.toISOString(),
       status,

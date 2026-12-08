@@ -11,12 +11,14 @@ const DEFAULT_BATCH_SIZE = 100;
 export type RetentionRun = {
   scanFamilies: number;
   bulkFamilies: number;
+  missingAdjustments: number;
   businessAudits: number;
   platformAudits: number;
   blocked: number;
   unsafeDueFamilies: number;
   scanBacklog: number;
   bulkBacklog: number;
+  missingAdjustmentBacklog: number;
   unsafeBulkFamilies: number;
   businessAuditBacklog: number;
   platformAuditBacklog: number;
@@ -63,9 +65,10 @@ export class RecordRetentionSchedulerService implements OnModuleInit, OnModuleDe
 
   async runOnce(): Promise<RetentionRun> {
     if (process.env.APP_ENV !== 'production') throw new Error('RETENTION_PRODUCTION_ONLY');
-    const summary: RetentionRun = { scanFamilies: 0, bulkFamilies: 0, businessAudits: 0, platformAudits: 0,
+    const summary: RetentionRun = { scanFamilies: 0, bulkFamilies: 0, missingAdjustments: 0, businessAudits: 0, platformAudits: 0,
       blocked: 0, unsafeDueFamilies: 0, scanBacklog: 0, businessAuditBacklog: 0,
-      bulkBacklog: 0, unsafeBulkFamilies: 0, platformAuditBacklog: 0, oldestOverdueSeconds: 0, failed: 0 };
+      bulkBacklog: 0, missingAdjustmentBacklog: 0, unsafeBulkFamilies: 0,
+      platformAuditBacklog: 0, oldestOverdueSeconds: 0, failed: 0 };
     if (this.running) return summary;
     this.running = true;
     try {
@@ -78,6 +81,16 @@ export class RecordRetentionSchedulerService implements OnModuleInit, OnModuleDe
       for (const batch of batches) {
         try { this.count(summary, 'bulkFamilies', await this.retention.purgeBulkFamily(batch.tenantId, batch.id)); }
         catch { summary.failed += 1; this.alert('BULK_FAMILY_FAILED'); break; }
+      }
+      const missingAdjustments = await this.retention.dueMissingAdjustments(this.batchSize);
+      for (const adjustment of missingAdjustments) {
+        try {
+          this.count(summary, 'missingAdjustments', await this.retention.purgeMissingAdjustment(adjustment.tenantId, adjustment.id));
+        } catch {
+          summary.failed += 1;
+          this.alert('MISSING_ADJUSTMENT_FAILED');
+          break;
+        }
       }
       const audits = await this.retention.dueBusinessAudits(this.batchSize);
       for (const row of audits) {
@@ -153,23 +166,28 @@ export class RecordRetentionSchedulerService implements OnModuleInit, OnModuleDe
       summary.scanBacklog = Number(backlog[0].scan_count);
       summary.businessAuditBacklog = Number(backlog[0].business_count);
       summary.platformAuditBacklog = Number(backlog[0].platform_count);
-      summary.oldestOverdueSeconds = Math.floor(Math.max(0, backlog[0].oldest_seconds, bulk.oldest));
+      const missing = await this.retention.missingAdjustmentBacklog();
+      summary.missingAdjustmentBacklog = Number(missing.total);
+      summary.oldestOverdueSeconds = Math.floor(Math.max(0, backlog[0].oldest_seconds, bulk.oldest, missing.oldest));
       if (summary.unsafeBulkFamilies > 0) this.alert('UNSAFE_BULK_FAMILY_OVERDUE');
       if (summary.unsafeDueFamilies > 0) this.alert('UNSAFE_MAIL_FAMILY_OVERDUE');
       if (summary.oldestOverdueSeconds > 900) this.alert('BACKLOG_OVERDUE');
       this.logger.log(JSON.stringify({ event: 'record_retention_metrics', ...summary }));
-      if (summary.scanFamilies + summary.bulkFamilies + summary.businessAudits + summary.platformAudits > 0 || summary.failed > 0) {
+      if (summary.scanFamilies + summary.bulkFamilies + summary.missingAdjustments
+        + summary.businessAudits + summary.platformAudits > 0 || summary.failed > 0) {
         const recorded = await this.audit.record({ action: 'platform.record_retention.run', resourceType: 'retention',
           resourceId: 'production', result: summary.failed > 0 ? 'failure' : 'success',
           metadata: { counts: {
             scan_families: summary.scanFamilies,
             bulk_families: summary.bulkFamilies,
+            missing_adjustments: summary.missingAdjustments,
             business_audits: summary.businessAudits,
             platform_audits: summary.platformAudits,
             blocked: summary.blocked,
             unsafe_due_families: summary.unsafeDueFamilies,
             scan_backlog: summary.scanBacklog,
             bulk_backlog: summary.bulkBacklog,
+            missing_adjustment_backlog: summary.missingAdjustmentBacklog,
             unsafe_bulk_families: summary.unsafeBulkFamilies,
             business_audit_backlog: summary.businessAuditBacklog,
             platform_audit_backlog: summary.platformAuditBacklog,
@@ -185,7 +203,8 @@ export class RecordRetentionSchedulerService implements OnModuleInit, OnModuleDe
     }
   }
 
-  private count(summary: RetentionRun, key: 'scanFamilies' | 'bulkFamilies' | 'businessAudits' | 'platformAudits', outcome: RetentionOutcome) {
+  private count(summary: RetentionRun,
+    key: 'scanFamilies' | 'bulkFamilies' | 'missingAdjustments' | 'businessAudits' | 'platformAudits', outcome: RetentionOutcome) {
     if (outcome === 'deleted') summary[key] += 1;
     if (outcome === 'blocked') summary.blocked += 1;
   }

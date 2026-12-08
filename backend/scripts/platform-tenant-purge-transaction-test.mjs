@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Client } from 'pg';
 
 const source = process.env.DATABASE_URL;
@@ -62,6 +62,15 @@ try {
     const scan = await db.scanEvent.create({ data: { tenantId: tenant.id, deviceId: device.id,
       locationId: location.id, personMappingId: person.id, createdByUserId: manager.id,
       scanCode: person.scanCode, scanType: 'entry', action: 'entry', rawPayload: 'synthetic-payload', receivedAt: new Date() } });
+    const attachment = { tenantId: tenant.id, locationId: location.id, personMappingId: person.id,
+      actorUserId: manager.id, action: 'exit', reason: 'Synthetic adjustment',
+      occurredAt: scan.receivedAt, recordedAt: scan.receivedAt };
+    await db.scanAdjustment.createMany({ data: [
+      { ...attachment, kind: 'replace_action', scanEventId: scan.id, originalAction: 'entry', version: 1,
+        idempotencyKeyHash: 'a'.repeat(64), requestFingerprint: 'b'.repeat(64) },
+      { ...attachment, kind: 'insert_missing_action', idempotencyKeyHash: 'c'.repeat(64),
+        requestFingerprint: 'd'.repeat(64) },
+    ] });
     const mail = await db.mailJob.create({ data: { tenantId: tenant.id, locationId: location.id,
       personMappingId: person.id, scanEventId: scan.id, tenantNameSnapshot: 'Synthetic Tenant',
       locationNameSnapshot: 'Site Name', personNameSnapshot: 'Person Name', personCodeSnapshot: person.personCode,
@@ -82,6 +91,7 @@ try {
       scan: await db.scanEvent.findUniqueOrThrow({ where: { id: scan.id } }),
       mail: await db.mailJob.findUniqueOrThrow({ where: { id: mail.id } }),
       attempt: await db.mailDeliveryAttempt.findFirstOrThrow({ where: { mailJobId: mail.id } }),
+      adjustments: await db.scanAdjustment.findMany({ where: { tenantId: tenant.id }, orderBy: { id: 'asc' } }),
       audit: await db.auditLog.findFirstOrThrow({ where: { tenantId: tenant.id } }),
     });
     let beforeHistory = await historical();
@@ -109,6 +119,27 @@ try {
     await db.mailDeliveryAttempt.updateMany({ where: { mailJobId: mail.id },
       data: { providerCallClosedAt: new Date() } });
     beforeHistory = await historical();
+    const legacyDist = process.env.SCAN_ADJUSTMENT_BASELINE_DIST;
+    if (legacyDist) {
+      const legacyImport = filename => import(pathToFileURL(path.resolve(legacyDist, filename)).href);
+      const { PrismaService: LegacyPrisma } = await legacyImport('prisma.service.js');
+      const { PlatformAuditService: LegacyAudit } = await legacyImport('platform/platform-audit.service.js');
+      const { PlatformTenantPurgeService: LegacyPurge } = await legacyImport('platform/platform-tenant-purge.service.js');
+      const legacyDb = new LegacyPrisma();
+      const beforeTenant = await db.tenant.findUniqueOrThrow({ where: { id: tenant.id } });
+      const beforeManager = await db.user.findUniqueOrThrow({ where: { id: manager.id } });
+      try {
+        await assert.rejects(new LegacyPurge(legacyDb, new LegacyAudit(legacyDb)).purgeDueTenant(tenant.id),
+          /SCAN_ADJUSTMENTS_REMAIN/);
+      } finally {
+        await legacyDb.$disconnect();
+      }
+      assert.deepEqual(await db.tenant.findUniqueOrThrow({ where: { id: tenant.id } }), beforeTenant);
+      assert.deepEqual(await db.user.findUniqueOrThrow({ where: { id: manager.id } }), beforeManager);
+      assert.equal(await db.session.count({ where: { tenantId: tenant.id } }), 1);
+      assert.deepEqual(await historical(), beforeHistory);
+      console.log('Pinned legacy application could not purge a tenant with retained adjustments and rolled back.');
+    }
     await db.$executeRaw`CREATE FUNCTION reject_synthetic_purge() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN IF NEW.status = 'purged' THEN RAISE EXCEPTION 'synthetic rollback'; END IF; RETURN NEW; END $$`;
     await db.$executeRaw`CREATE TRIGGER reject_synthetic_purge BEFORE UPDATE ON tenants
@@ -128,7 +159,12 @@ try {
       bulk_consents: 0, bulk_opt_outs: 0, bulk_eligibility_fences: 0,
       assignments: 1, legacy_identifiers: 1, sessions: 1,
       scan_idempotencies: 1, attempts: 1, mail_jobs: 1,
-      scan_events: 1, audit_logs: 1, platform_idempotencies: 1 });
+      scan_adjustments: 2, scan_events: 1, audit_logs: 1, platform_idempotencies: 1 });
+    assert.equal(await db.scanAdjustment.count({ where: { tenantId: tenant.id } }), 0);
+    await assert.rejects(db.scanAdjustment.create({ data: {
+      ...attachment, kind: 'insert_missing_action', idempotencyKeyHash: 'e'.repeat(64),
+      requestFingerprint: 'f'.repeat(64),
+    } }), /TENANT_CURRENT_WRITE_DISABLED/);
     assert.equal((await service.purgeDueTenant(tenant.id)).outcome, 'already_purged');
     assert.equal((await db.tenant.findUniqueOrThrow({ where: { id: tenant.id } })).tenantCode, tenant.tenantCode);
     assert.equal((await db.tenant.findUniqueOrThrow({ where: { id: tenant.id } })).status, 'purged');

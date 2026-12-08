@@ -35,6 +35,7 @@
     "test:location-person-restore": "npm run build && node scripts/location-person-restore-test.mjs",
     "test:bulk-mail-groups": "npm run build && node scripts/bulk-mail-processor-test.mjs && node scripts/bulk-mail-eligibility-loss-test.mjs",
     "test:scan-action-history": "node --test scripts/synthetic-subscriptions-test-db.test.mjs && npm run build && node scripts/scan-action-history-test.mjs",
+    "test:scan-adjustments": "npm run build && node scripts/scan-adjustment-test.mjs",
     "test:synthetic-subscriptions": "node --test scripts/staging-credentials.test.mjs && npm run build && node scripts/synthetic-subscriptions-test.mjs",
     "validate:adr017": "npm run build && node scripts/adr017-release-validation.mjs",
     "test:oci-pacing-pg16": "npm run build && node scripts/oci-pacing-pg16-test.mjs",

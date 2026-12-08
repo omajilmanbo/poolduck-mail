@@ -68,6 +68,10 @@ try {
     const scan = await db.scanEvent.create({ data: { tenantId: target.id, deviceId: device.id,
       locationId: location.id, personMappingId: person.id, createdByUserId: manager.id,
       scanCode: person.scanCode, scanType: 'entry', action: 'entry', rawPayload: 'synthetic', receivedAt: new Date() } });
+    await db.scanAdjustment.create({ data: { tenantId: target.id, locationId: location.id, personMappingId: person.id,
+      actorUserId: manager.id, action: 'exit', reason: 'Synthetic missing scan', kind: 'insert_missing_action',
+      occurredAt: scan.receivedAt, recordedAt: scan.receivedAt, idempotencyKeyHash: 'a'.repeat(64),
+      requestFingerprint: 'b'.repeat(64) } });
     const mail = await db.mailJob.create({ data: { tenantId: target.id, locationId: location.id,
       personMappingId: person.id, scanEventId: scan.id, tenantNameSnapshot: 'Synthetic Tenant',
       locationNameSnapshot: 'Site', personNameSnapshot: 'Person', personCodeSnapshot: person.personCode,
@@ -104,6 +108,7 @@ try {
     assert.equal((await db.tenant.findUniqueOrThrow({ where: { id: target.id } })).status, 'staging_deleting');
     assert.equal((await db.subscription.findUniqueOrThrow({ where: { tenantId: target.id } })).status, 'suspended');
     assert.equal(await db.mailJob.count({ where: { tenantId: target.id } }), 1);
+    assert.equal(await db.scanAdjustment.count({ where: { tenantId: target.id } }), 1);
     await assert.rejects(db.user.update({ where: { id: manager.id }, data: { email: 'rewrite@example.local' } }));
     await db.$executeRaw`DROP TRIGGER reject_synthetic_delete ON tenants`;
     await db.$executeRaw`DROP FUNCTION reject_synthetic_delete()`;
@@ -113,7 +118,7 @@ try {
     assert.equal(deleted.purge_after, null);
     assert.equal(await db.tenant.count({ where: { id: target.id } }), 0);
     for (const model of ['user', 'device', 'location', 'personMapping', 'session',
-      'operatorLocationAssignment', 'locationLegacyIdentifier', 'scanEvent', 'mailJob',
+      'operatorLocationAssignment', 'locationLegacyIdentifier', 'scanEvent', 'scanAdjustment', 'mailJob',
       'mailDeliveryAttempt', 'scanRequestIdempotency', 'auditLog', 'subscription',
       'platformTenantIdempotency']) {
       assert.equal(await db[model].count({ where: { tenantId: target.id } }), 0, model);

@@ -122,7 +122,6 @@ jobs:
       - name: Verify ADR-024 record retention and tenant purge transactions
         run: |
           npm --prefix backend run test:record-retention
-          npm --prefix backend run test:platform-tenant-purge-transaction
           npm --prefix backend run test:tenant-retention-large
 
       - name: Run ADR-017 database concurrency, SLO and rollback gate
@@ -130,6 +129,24 @@ jobs:
 
       - name: Verify scan warnings through the authorized history API
         run: npm --prefix backend run test:scan-action-history
+
+      - name: Verify ADR-027 scan adjustments on synthetic PG16
+        run: npm --prefix backend run test:scan-adjustments
+
+      - name: Check out the pre-ADR-027 application for terminal cleanup rollback
+        uses: actions/checkout@v4
+        with:
+          ref: 19464298c7e0c7c2faa88ab42e3f31ae423a0fdf
+          path: scan-adjustment-baseline
+          persist-credentials: false
+
+      - name: Verify ADR-027 terminal cleanup with current and pre-migration applications
+        env:
+          SCAN_ADJUSTMENT_BASELINE_DIST: ${{ github.workspace }}/scan-adjustment-baseline/backend/dist
+        run: |
+          npm --prefix scan-adjustment-baseline/backend ci
+          npm --prefix scan-adjustment-baseline/backend run build
+          npm --prefix backend run test:platform-tenant-purge-transaction
 
       - name: Check out pinned application for the bulk retention rollback test
         uses: actions/checkout@v4

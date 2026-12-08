@@ -71,6 +71,7 @@ export class PlatformTenantPurgeService {
           scan_idempotencies: await tx.scanRequestIdempotency.count({ where: { tenantId } }),
           attempts: await tx.mailDeliveryAttempt.count({ where: { tenantId } }),
           mail_jobs: await tx.mailJob.count({ where: { tenantId } }),
+          scan_adjustments: await tx.scanAdjustment.count({ where: { tenantId } }),
           scan_events: await tx.scanEvent.count({ where: { tenantId } }),
           audit_logs: await tx.auditLog.count({ where: { tenantId } }),
           platform_idempotencies: await tx.platformTenantIdempotency.count({ where: { tenantId } }),
@@ -84,6 +85,7 @@ export class PlatformTenantPurgeService {
         const scanIdempotencies = await tx.scanRequestIdempotency.deleteMany({ where: { tenantId } });
         const attempts = await tx.mailDeliveryAttempt.deleteMany({ where: { tenantId } });
         const mailJobs = await tx.mailJob.deleteMany({ where: { tenantId } });
+        const scanAdjustments = await tx.scanAdjustment.deleteMany({ where: { tenantId } });
         const scanEvents = await tx.scanEvent.deleteMany({ where: { tenantId } });
         const auditLogs = await tx.auditLog.deleteMany({ where: { tenantId } });
 
@@ -143,7 +145,7 @@ export class PlatformTenantPurgeService {
           assignments: assignments.count, legacy_identifiers: legacyIdentifiers.count,
           sessions: sessions.count, scan_idempotencies: scanIdempotencies.count,
           attempts: attempts.count, mail_jobs: mailJobs.count,
-          scan_events: scanEvents.count, audit_logs: auditLogs.count,
+          scan_adjustments: scanAdjustments.count, scan_events: scanEvents.count, audit_logs: auditLogs.count,
           platform_idempotencies: platformIdempotencies.count,
         };
         if (Object.keys(expected).some((key) => counts[key as keyof typeof counts] !== expected[key as keyof typeof expected])) {

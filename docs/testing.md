@@ -427,6 +427,14 @@ migration、运行生产取消/领取 SQL 与两个真实 worker 实例、演练
 `backend/` 的 `npm test -- --runTestsByPath test/platform.spec.ts test/cors.spec.ts`。
 模拟 API 的平台 E2E 验证交互。跨端口状态验收时，浏览器需直接访问本机后端。
 
+### 4.13 ADR-027 / Issue #182 扫码调整
+
+使用一次性本地 PostgreSQL 16，设置 `APP_ENV=test`、`MAIL_PROVIDER=mock`、`REAL_MAIL_SEND_ENABLED=false`，然后从仓库根目录运行 `npm --prefix backend run test:scan-adjustments`。合成 HTTP 用例覆盖权限与字段可见性、地点和人员分别清理后的 404、168 小时内外和对象创建时间下限、订阅开始及结束门禁、追加版本竞争、跨入口同键顺序和并发冲突、同键只读重放、审计故障回滚。两个请求分别在真实数据库锁上排队，验证取消与修正按两种先后顺序交错。分页、设备 CSV、原设备和邮件快照、邮件任务、发送尝试及 mock provider 调用也纳入核对。另验证日常清理冻结及恢复、修正随设备根清理、补录按记录时间清理，以及空表结构回退与非空拒绝。
+
+同一隔离环境运行 `npm --prefix backend run test:scan-action-history`、`npm --prefix backend run validate:adr017`、`npm --prefix backend run test:record-retention`、`npm --prefix backend run test:platform-tenant-purge-transaction` 和 `npm --prefix backend run test:staging-tenant-deletion` 复核既有历史、取消、Production 墓碑清理与 Staging 清理事务。
+
+复现应用回退时，先单独构建公开提交 `19464298c7e0c7c2faa88ab42e3f31ae423a0fdf`，将 `SCAN_ADJUSTMENT_BASELINE_DIST` 指向旧应用的 `backend/dist`，再运行新版 `test:platform-tenant-purge-transaction`。测试在新版 schema 插入独立补录，验证旧应用终结整笔回滚，再以新版完成清理。CI 固定执行该组合。
+
 ## 5. Staging seed data
 
 For first-time setup, run the following shell command from the checkout using the private file described in [the Staging manual](staging-manual.md).
