@@ -431,7 +431,7 @@ describe('history workspace', () => {
   });
 
   it('does not query an inverted date range and shows a permission error for forbidden history', async () => {
-    const fetchMock = createWorkspaceFetch((url) => url.searchParams.has('created_from')
+    const fetchMock = createWorkspaceFetch((url) => url.searchParams.has('created_from') && url.searchParams.has('created_to')
       ? { status: 403 }
       : { items: [], next_cursor: null });
     vi.stubGlobal('fetch', fetchMock);

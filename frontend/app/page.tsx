@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiError,
   LicenseCheck,
@@ -16,6 +16,9 @@ import {
   mailStatusLabel,
   scanActionLabel,
 } from '../src/api/client';
+import { DeviceScanDetail } from './DeviceScanDetail';
+import { MissingScanHistory } from './MissingScanHistory';
+import { AdjustmentAttempts, historyButtonClass } from './ScanAdjustmentControls';
 
 const HISTORY_POLL_INTERVAL_MS = 2_000;
 const HISTORY_MAX_POLL_ATTEMPTS = 10;
@@ -25,6 +28,7 @@ const DEFAULT_EXPORT_DAYS = 30;
 const MAX_EXPORT_DAYS = 31;
 
 type HistoryFilters = Pick<ScanHistoryQuery, 'status' | 'createdFrom' | 'createdTo'>;
+type LocationReview = { status: 'checking' | 'denied' | 'unavailable' | 'verified' };
 
 function dateBoundary(value: string, endOfDay: boolean) {
   if (!value) return undefined;
@@ -46,6 +50,13 @@ type UserSummary = {
   role: string;
 };
 
+type LocationScope = { token: string; user: UserSummary | null; selectedLocationId: string; locationReview?: LocationReview };
+
+function sameLocationAuthorization(active: LocationScope | null, request: LocationScope | null) {
+  return active !== null && request !== null && active.user === request.user && active.token === request.token &&
+    active.selectedLocationId === request.selectedLocationId && active.locationReview === request.locationReview;
+}
+
 type ScanRecord = {
   scanEventId: string;
   mailJobId: string | null;
@@ -53,6 +64,8 @@ type ScanRecord = {
   status: MailJobStatus;
   scanCode: string;
   action: ScanAction;
+  effectiveAction: ScanAction | null;
+  adjusted: boolean;
   actionSource: ScanActionSource;
   sameActionWarning: ScanHistoryItem['same_action_warning'];
   personName: string;
@@ -65,6 +78,9 @@ type ScanRecord = {
   serverOffsetMs: number;
 };
 
+type DeviceHistory = { locationId: string; records: ScanRecord[]; cancelCandidates: ScanRecord[]; receipt: ScanRecord | null };
+const emptyDeviceHistory: DeviceHistory = { locationId: '', records: [], cancelCandidates: [], receipt: null };
+
 export function historyItemToRecord(item: ScanHistoryItem): ScanRecord {
   return {
     scanEventId: item.scan_event_id,
@@ -72,6 +88,10 @@ export function historyItemToRecord(item: ScanHistoryItem): ScanRecord {
     status: item.status,
     scanCode: item.scan_code,
     action: item.action,
+    effectiveAction: item.effective_action === undefined
+      ? (item.effective_status === 'canceled' || item.status === 'canceled' ? null : item.action)
+      : item.effective_action,
+    adjusted: item.adjustment_kind === 'replace_action',
     actionSource: item.action_source,
     sameActionWarning: item.same_action_warning,
     personName: item.person_name ?? '-',
@@ -110,6 +130,11 @@ export function cancellationSecondsRemaining(
         1_000,
     ),
   );
+}
+
+function canCancelAt(record: ScanRecord, time: number) {
+  return record.status === 'waiting' && record.effectiveStatus === 'active' && record.canCancel &&
+    cancellationSecondsRemaining(record.cancelUntil, record.serverOffsetMs, time) > 0;
 }
 
 function formatDateTime(value?: string | null) {
@@ -205,14 +230,18 @@ export default function HomePage() {
   const [license, setLicense] = useState<LicenseCheck | null>(null);
   const [locations, setLocations] = useState<LocationItem[]>([]);
   const [selectedLocationId, setSelectedLocationId] = useState('');
-  const [people, setPeople] = useState<PersonMapping[]>([]);
+  const [peopleResult, setPeopleResult] = useState<{ locationId: string; items: PersonMapping[] } | null>(null);
   const [scanCode, setScanCode] = useState('');
-  const [records, setRecords] = useState<ScanRecord[]>([]);
+  const [deviceHistory, setDeviceHistory] = useState(emptyDeviceHistory);
   const [workspaceError, setWorkspaceError] = useState('');
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
   const [scanLoading, setScanLoading] = useState(false);
   const [scanWarning, setScanWarning] = useState<{ id: string; action: ScanAction } | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyTab, setHistoryTab] = useState<'device' | 'manual'>('device');
+  const [detailId, setDetailId] = useState('');
+  const [locationReviews, setLocationReviews] = useState<Record<string, LocationReview>>({});
+  const [adjustmentAttempts] = useState<AdjustmentAttempts>(() => new Map());
   const [historyError, setHistoryError] = useState('');
   const [historyStatus, setHistoryStatus] = useState<MailJobStatus | ''>('');
   const [historyFrom, setHistoryFrom] = useState('');
@@ -226,7 +255,9 @@ export default function HomePage() {
   const [clockTick, setClockTick] = useState(0);
   const workspaceRequestId = useRef(0);
   const historyRequestId = useRef(0);
+  const peopleRequestId = useRef(0);
   const scanScope = useRef(0);
+  const locationReviewRequests = useRef(new Map<string, symbol>());
 
   useEffect(() => {
     setScanWarning(null);
@@ -235,6 +266,17 @@ export default function HomePage() {
 
   const canSend = isSendAllowed(license);
   const selectedLocation = locations.find((location) => location.location_id === selectedLocationId);
+  const locationReview = locationReviews[selectedLocationId];
+  const locationBlocked = Boolean(locationReview && locationReview.status !== 'verified');
+  const locationScope = useMemo<LocationScope>(() => ({ token, user, selectedLocationId, locationReview }), [token, user, selectedLocationId, locationReview]);
+  const activeLocationScope = useRef<LocationScope | null>(null);
+  useLayoutEffect(() => {
+    activeLocationScope.current = locationScope;
+    return () => { activeLocationScope.current = null; };
+  }, [locationScope]);
+  const canScanHere = canSend && Boolean(selectedLocation?.is_active) && !locationBlocked;
+  const manager = user?.role === 'tenant_manager';
+  const people = !locationBlocked && peopleResult?.locationId === selectedLocationId ? peopleResult.items : [];
   const historyDateError = historyFrom && historyTo && historyFrom > historyTo
     ? '起始日期不能晚于结束日期'
     : '';
@@ -246,8 +288,16 @@ export default function HomePage() {
   }), [historyCursors, historyPage, historyStatus, historyFrom, historyTo]);
   const exportDateError = historyDateError ? '' : getExportDateError(historyQuery);
   const exportDisabled = Boolean(historyDateError || exportDateError);
+  const firstUnfilteredPage = historyPage === 0 && !historyStatus && !historyFrom && !historyTo;
+  const visibleRecords = useMemo(() => {
+    if (deviceHistory.locationId !== selectedLocationId) return emptyDeviceHistory.records;
+    const { records, receipt } = deviceHistory;
+    return firstUnfilteredPage && receipt && !records.some(record => record.scanEventId === receipt.scanEventId)
+      ? [receipt, ...records].slice(0, HISTORY_PAGE_SIZE) : records;
+  }, [deviceHistory, firstUnfilteredPage, selectedLocationId]);
 
   const resetHistoryPage = useCallback(() => {
+    setDetailId('');
     setHistoryPage(0);
     setHistoryCursors([null]);
     setHistoryNextCursor(null);
@@ -255,29 +305,80 @@ export default function HomePage() {
   }, []);
 
   useEffect(() => {
-    if (!records.some((record) => record.status === 'waiting')) return;
+    if (!visibleRecords.some((record) => record.status === 'waiting')) return;
     const timer = window.setInterval(() => setClockTick((value) => value + 1), 1_000);
     return () => window.clearInterval(timer);
-  }, [records]);
+  }, [visibleRecords]);
 
   const clearSession = useCallback(
     (message?: string) => {
       workspaceRequestId.current += 1;
+      scanScope.current += 1;
       setWorkspaceLoading(false);
       setToken('');
       setUser(null);
       setLicense(null);
       setLocations([]);
       setSelectedLocationId('');
-      setPeople([]);
-      setRecords([]);
+      setPeopleResult(null);
+      peopleRequestId.current += 1;
+      setHistoryTab('device');
+      activeLocationScope.current = null;
+      locationReviewRequests.current.clear();
+      setLocationReviews({});
+      adjustmentAttempts.clear();
+      setDeviceHistory(emptyDeviceHistory);
       historyRequestId.current += 1;
       setHistoryError('');
       resetHistoryPage();
       setWorkspaceError(message ?? '');
     },
-    [resetHistoryPage],
+    [adjustmentAttempts, resetHistoryPage],
   );
+  const expireSession = useCallback(() => clearSession('登录已失效，请重新登录'), [clearSession]);
+  const refreshDeviceHistory = useCallback(() => setHistoryRefreshKey(value => value + 1), []);
+
+  const blockLocation = useCallback((locationId: string, status: 'checking' | 'denied') => {
+    activeLocationScope.current = null;
+    historyRequestId.current += 1;
+    peopleRequestId.current += 1;
+    scanScope.current += 1;
+    setLocationReviews(current => ({ ...current, [locationId]: { status } }));
+    setPeopleResult(null);
+    setDeviceHistory(emptyDeviceHistory);
+    setScanCode('');
+    setScanWarning(null);
+    setHistoryLoading(false);
+    setHistoryError('');
+    resetHistoryPage();
+  }, [resetHistoryPage]);
+
+  const verifyLocation = useCallback(async (accessToken: string, locationId: string) => {
+    const check = Symbol();
+    locationReviewRequests.current.set(locationId, check);
+    blockLocation(locationId, 'checking');
+    try {
+      await Promise.all([
+        api.getPeople(accessToken, locationId),
+        api.getScanHistory(accessToken, locationId),
+        api.getMissingScans(accessToken, locationId, {}),
+      ]);
+      if (locationReviewRequests.current.get(locationId) !== check) return;
+      setLocationReviews(current => ({ ...current, [locationId]: { status: 'verified' } }));
+    } catch (error) {
+      if (locationReviewRequests.current.get(locationId) !== check) return;
+      if (error instanceof ApiError && error.status === 401) { expireSession(); return; }
+      const denied = error instanceof ApiError && (error.status === 403 || error.status === 404);
+      setLocationReviews(current => ({ ...current, [locationId]: { status: denied ? 'denied' : 'unavailable' } }));
+    } finally {
+      if (locationReviewRequests.current.get(locationId) === check) locationReviewRequests.current.delete(locationId);
+    }
+  }, [api, blockLocation, expireSession]);
+
+  const handleManualAccessDenied = useCallback(() => {
+    if (!locationScope.selectedLocationId || !sameLocationAuthorization(activeLocationScope.current, locationScope)) return;
+    void verifyLocation(locationScope.token, locationScope.selectedLocationId);
+  }, [locationScope, verifyLocation]);
 
   const loadWorkspace = useCallback(
     async (accessToken: string) => {
@@ -292,13 +393,12 @@ export default function HomePage() {
         ]);
         if (requestId !== workspaceRequestId.current) return;
         setLicense(licenseResponse);
-        const activeLocations = locationResponse.filter((location) => location.is_active);
-        setLocations(activeLocations);
+        setLocations(locationResponse);
         setSelectedLocationId((current) => {
-          if (current && activeLocations.some((location) => location.location_id === current)) {
+          if (current && locationResponse.some((location) => location.location_id === current)) {
             return current;
           }
-          return activeLocations[0]?.location_id ?? '';
+          return locationResponse.find(location => location.is_active)?.location_id ?? locationResponse[0]?.location_id ?? '';
         });
       } catch (error) {
         if (requestId !== workspaceRequestId.current) return;
@@ -316,6 +416,7 @@ export default function HomePage() {
 
   const loadHistory = useCallback(
     async (accessToken: string, locationId: string, query: ScanHistoryQuery, background = false) => {
+      const authorization = activeLocationScope.current;
       const requestId = ++historyRequestId.current;
       if (!background) {
         setHistoryLoading(true);
@@ -326,30 +427,39 @@ export default function HomePage() {
         if (requestId !== historyRequestId.current) return;
         setScanWarning(current => current && response.items.some(item =>
           item.scan_event_id === current.id && !item.same_action_warning) ? null : current);
-        setRecords(response.items.slice(0, HISTORY_PAGE_SIZE).map(historyItemToRecord));
+        const rows = response.items.slice(0, HISTORY_PAGE_SIZE).map(historyItemToRecord);
+        const returned = new Set(rows.map(row => row.scanEventId));
+        const checkedAt = Date.now();
+        setDeviceHistory(previous => {
+          const current = previous.locationId === locationId ? previous : emptyDeviceHistory;
+          const { receipt } = current;
+          const keepReceipt = receipt && !returned.has(receipt.scanEventId) && canCancelAt(receipt, checkedAt);
+          // A different page or filter can omit a still-cancellable event without changing its status.
+          const remembered = current.cancelCandidates.filter(row => !returned.has(row.scanEventId));
+          const cancelCandidates = [...rows, ...remembered].filter(row => canCancelAt(row, checkedAt));
+          return { locationId, records: rows, cancelCandidates, receipt: keepReceipt ? receipt : null };
+        });
         setHistoryNextCursor(response.next_cursor);
       } catch (error) {
+        if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+          if (authorization?.selectedLocationId === locationId && authorization === activeLocationScope.current) {
+            blockLocation(locationId, 'denied');
+          }
+          return;
+        }
         if (requestId !== historyRequestId.current) return;
         if (error instanceof ApiError && error.status === 401) {
           clearSession('登录已失效，请重新登录');
           return;
         }
-        if (error instanceof ApiError && [403, 404].includes(error.status)) {
-          scanScope.current += 1;
-          setScanWarning(null);
-          setRecords([]);
-          setHistoryNextCursor(null);
-          setHistoryError('无权限查看此地点的扫码记录');
-        } else {
-          setHistoryError(getFriendlyError(error));
-        }
+        setHistoryError(getFriendlyError(error));
       } finally {
         if (!background && requestId === historyRequestId.current) {
           setHistoryLoading(false);
         }
       }
     },
-    [api, clearSession],
+    [api, blockLocation, clearSession],
   );
 
   useEffect(() => {
@@ -378,48 +488,47 @@ export default function HomePage() {
   }, [api, user]);
 
   useEffect(() => {
-    if (!token || !selectedLocationId) {
-      setPeople([]);
+    if (!token || !selectedLocationId || locationBlocked) {
       return;
     }
 
-    let cancelled = false;
+    const requestId = ++peopleRequestId.current;
     setWorkspaceError('');
 
     api
       .getPeople(token, selectedLocationId)
       .then((peopleResponse) => {
-        if (!cancelled) {
-          setPeople(peopleResponse);
+        if (requestId === peopleRequestId.current) {
+          setPeopleResult({ locationId: selectedLocationId, items: peopleResponse });
         }
       })
       .catch((error) => {
-        if (cancelled) {
+        if (requestId !== peopleRequestId.current) {
           return;
         }
         if (error instanceof ApiError && error.status === 401) {
           clearSession('登录已失效，请重新登录');
           return;
         }
-        setPeople([]);
+        setPeopleResult(null);
         setWorkspaceError(getFriendlyError(error));
       });
 
     return () => {
-      cancelled = true;
+      peopleRequestId.current += 1;
     };
-  }, [api, clearSession, selectedLocationId, token]);
+  }, [api, clearSession, locationBlocked, locationReview, selectedLocationId, token]);
 
   useEffect(() => {
-    if (!token || !selectedLocationId) {
+    if (!token || !selectedLocationId || locationBlocked) {
       historyRequestId.current += 1;
-      setRecords([]);
+      setDeviceHistory(emptyDeviceHistory);
       setHistoryNextCursor(null);
       setHistoryError('');
       return;
     }
     historyRequestId.current += 1;
-    setRecords([]);
+    setDeviceHistory(current => current.locationId === selectedLocationId ? { ...current, records: [] } : emptyDeviceHistory);
     setHistoryNextCursor(null);
     setHistoryPollAttempts(0);
     if (historyDateError) {
@@ -429,14 +538,15 @@ export default function HomePage() {
     }
     void loadHistory(token, selectedLocationId, historyQuery);
     return () => { historyRequestId.current += 1; };
-  }, [historyDateError, historyQuery, historyRefreshKey, loadHistory, selectedLocationId, token]);
+  }, [historyDateError, historyQuery, historyRefreshKey, loadHistory, locationBlocked, locationReview, selectedLocationId, token]);
 
   useEffect(() => {
     if (
       !token ||
       !selectedLocationId ||
+      locationBlocked ||
       historyLoading ||
-      !shouldPollHistory(records, historyPollAttempts)
+      !shouldPollHistory(visibleRecords, historyPollAttempts)
     ) {
       return;
     }
@@ -446,7 +556,7 @@ export default function HomePage() {
       void loadHistory(token, selectedLocationId, historyQuery, true);
     }, HISTORY_POLL_INTERVAL_MS);
     return () => window.clearTimeout(timer);
-  }, [historyLoading, historyPollAttempts, historyQuery, loadHistory, records, selectedLocationId, token]);
+  }, [historyLoading, historyPollAttempts, historyQuery, loadHistory, locationBlocked, selectedLocationId, token, visibleRecords]);
 
   async function handleLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -482,7 +592,7 @@ export default function HomePage() {
 
   async function handleScan(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!token || !selectedLocation || !scanCode.trim() || !canSend) {
+    if (!token || !selectedLocation || !scanCode.trim() || !canScanHere) {
       return;
     }
 
@@ -497,6 +607,44 @@ export default function HomePage() {
       if (result.same_action_warning) {
         setScanWarning({ id: result.scan_event_id, action: result.action });
       }
+      const locationId = selectedLocation.location_id;
+      const receivedAt = Date.now();
+      const serverOffsetMs = new Date(result.server_time).getTime() - receivedAt;
+      setDeviceHistory(previous => {
+        const current = previous.locationId === locationId ? previous : emptyDeviceHistory;
+        if (!result.server_time) return { ...current, receipt: null };
+        const others = current.cancelCandidates.filter(row => row.scanEventId !== result.scan_event_id && canCancelAt(row, receivedAt));
+        const lifecycle = {
+          status: result.mail_status,
+          canCancel: result.can_cancel,
+          cancelUntil: result.cancel_until,
+          canceledAt: result.canceled_at,
+          effectiveStatus: result.effective_status,
+          serverOffsetMs,
+        };
+        if (result.deduplicated) {
+          const matched = current.cancelCandidates.find(record => record.scanEventId === result.scan_event_id && record.mailJobId === result.mail_job_id);
+          const updated = matched ? { ...matched, ...lifecycle } : null;
+          const receipt = updated && canCancelAt(updated, receivedAt) ? updated : null;
+          return { ...current, receipt, cancelCandidates: receipt ? [receipt, ...others] : others };
+        }
+        const receipt: ScanRecord = {
+          ...lifecycle,
+          scanEventId: result.scan_event_id,
+          mailJobId: result.mail_job_id,
+          mailSubject: result.mail_subject,
+          scanCode: scanCode.trim(),
+          action: result.action,
+          effectiveAction: result.effective_status === 'canceled' ? null : result.action,
+          adjusted: false,
+          actionSource: result.action_source,
+          sameActionWarning: result.same_action_warning,
+          personName: people.find(person => person.person_code === result.person_code)?.person_name ?? result.person_code,
+          receivedAt: '',
+        };
+        return { ...current, locationId, receipt, cancelCandidates: canCancelAt(receipt, receivedAt) ? [receipt, ...others] : others };
+      });
+      setHistoryTab('device');
       setHistoryStatus('');
       setHistoryFrom('');
       setHistoryTo('');
@@ -517,30 +665,34 @@ export default function HomePage() {
   }
 
   async function handleCancel(record: ScanRecord) {
-    if (!token || !record.canCancel || record.status !== 'waiting') return;
+    if (!token || locationBlocked || !record.canCancel || record.status !== 'waiting') return;
     setCancelingScanEventId(record.scanEventId);
     const scope = scanScope.current;
     setWorkspaceError('');
     try {
       const response = await api.cancelScanEvent(token, record.scanEventId);
       if (scanScope.current !== scope) return;
+      setDetailId(current => current === record.scanEventId ? '' : current);
       setScanWarning(current => current?.id === record.scanEventId ? null : current);
-      setRecords((current) => current.map((item) =>
+      const canceled = (item: ScanRecord) =>
         item.scanEventId === record.scanEventId
           ? {
               ...item,
               status: response.mail_status,
               effectiveStatus: response.effective_status,
+              effectiveAction: null,
               sameActionWarning: null,
               canCancel: false,
               canceledAt: response.canceled_at,
               serverOffsetMs: new Date(response.server_time).getTime() - Date.now(),
             }
-          : item,
-      ));
+          : item;
+      setDeviceHistory(current => ({ ...current, records: current.records.map(canceled), receipt: current.receipt ? canceled(current.receipt) : null,
+        cancelCandidates: current.cancelCandidates.filter(item => item.scanEventId !== record.scanEventId) }));
       if (selectedLocationId) void loadHistory(token, selectedLocationId, historyQuery, true);
     } catch (error) {
       if (scanScope.current !== scope) return;
+      setDetailId(current => current === record.scanEventId ? '' : current);
       if (error instanceof ApiError && error.status === 401) {
         clearSession('登录已失效，请重新登录');
         return;
@@ -648,6 +800,14 @@ export default function HomePage() {
     );
   }
 
+  const reviewPanel = locationBlocked && <div className="flex flex-wrap items-center justify-between gap-2 p-4">
+    {locationReview?.status === 'checking' ? <p role="status" className="text-sm">正在重新核实地点权限…</p> : <>
+      <p role="alert" className="text-sm text-red-700">{locationReview?.status === 'denied'
+        ? `无权限查看此地点的${historyTab === 'manual' ? '补录记录' : '扫码记录'}` : '暂时无法核实地点权限。'}</p>
+      <button type="button" className={historyButtonClass} onClick={() => void verifyLocation(token, selectedLocationId)}>重新核实地点权限</button>
+    </>}
+  </div>;
+
   return (
     <main className="min-h-screen bg-stone-100 text-slate-950">
       <header className="border-b border-slate-200 bg-white">
@@ -723,14 +883,21 @@ export default function HomePage() {
                 data-testid="location-select"
                 value={selectedLocationId}
                 onChange={(event) => {
-                  setSelectedLocationId(event.target.value);
+                  const locationId = event.target.value;
+                  if (locationId === selectedLocationId) return;
+                  activeLocationScope.current = null;
+                  historyRequestId.current += 1;
+                  peopleRequestId.current += 1;
+                  scanScope.current += 1;
+                  setDeviceHistory(emptyDeviceHistory);
+                  setSelectedLocationId(locationId);
                   resetHistoryPage();
                 }}
                 className="mt-2 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100"
               >
                 {locations.map((location) => (
                   <option key={location.location_id} value={location.location_id}>
-                    {location.location_name} / {location.location_code}
+                    {location.location_name} / {location.location_code}{location.is_active ? '' : '（已停用）'}
                   </option>
                 ))}
               </select>
@@ -779,7 +946,7 @@ export default function HomePage() {
                   value={scanCode}
                   onChange={(event) => setScanCode(event.target.value)}
                   className="mt-2 w-full rounded-md border border-slate-300 px-3 py-3 font-mono text-base outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100"
-                  disabled={!canSend || workspaceLoading}
+                  disabled={!canScanHere || workspaceLoading}
                   autoFocus
                   placeholder="E<person_code> 或 X<person_code>"
                 />
@@ -787,7 +954,7 @@ export default function HomePage() {
               <button
                 data-testid="scan-submit"
                 type="submit"
-                disabled={!canSend || !selectedLocationId || !scanCode.trim() || scanLoading || workspaceLoading}
+                disabled={!canScanHere || !scanCode.trim() || scanLoading || workspaceLoading}
                 className="rounded-md bg-emerald-700 px-5 py-3 text-sm font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-300"
               >
                 {scanLoading ? '提交中' : '提交扫码'}
@@ -800,6 +967,7 @@ export default function HomePage() {
                 {`请联系${user?.role === 'tenant_manager' ? '平台运营' : '租户管理员'}处理订阅状态。`}
               </p>
             ) : null}
+            {selectedLocation && !selectedLocation.is_active && <p className="mt-3 text-sm text-slate-600">此地点已停用，可查看历史。</p>}
             {scanWarning && (
               <p role="status" className="mt-3 text-sm text-amber-800">
                 本次已记录为{scanActionLabel(scanWarning.action)}，与前一次有效扫码相同，请核对动作码。
@@ -808,6 +976,27 @@ export default function HomePage() {
           </form>
 
           <section className="rounded-md border border-slate-200 bg-white">
+            <div role="tablist" aria-label="扫码历史" className="flex gap-1 border-b border-slate-200 px-3 pt-2">
+              {(['device', 'manual'] as const).map(tab => <button type="button" role="tab" key={tab} id={`history-tab-${tab}`}
+                aria-controls={`history-panel-${tab}`} aria-selected={historyTab === tab} tabIndex={historyTab === tab ? 0 : -1}
+                className={`rounded-t-md px-3 py-2 text-sm font-semibold ${historyTab === tab ? 'border-b-2 border-emerald-700 text-emerald-800' : 'text-slate-600 hover:bg-slate-50'}`}
+                onClick={() => { setDetailId(''); setHistoryTab(tab); }}
+                onKeyDown={event => {
+                  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+                  event.preventDefault();
+                  const next = event.key === 'Home' ? 'device' : event.key === 'End' ? 'manual' : tab === 'device' ? 'manual' : 'device';
+                  setDetailId('');
+                  setHistoryTab(next);
+                  document.getElementById(`history-tab-${next}`)?.focus();
+                }}>{tab === 'device' ? '设备扫码' : '漏扫补录'}</button>)}
+            </div>
+            <div id="history-panel-manual" role="tabpanel" aria-labelledby="history-tab-manual" hidden={historyTab !== 'manual'}>
+              {historyTab === 'manual' && (locationBlocked ? reviewPanel : <MissingScanHistory key={`${selectedLocationId}:${user?.role}`} api={api} token={token}
+                  manager={manager} location={selectedLocation} people={people} writable={canSend} onSessionExpired={expireSession}
+                  attempts={adjustmentAttempts} onHistoryChanged={refreshDeviceHistory} onAccessDenied={handleManualAccessDenied} />)}
+            </div>
+            <div id="history-panel-device" role="tabpanel" aria-labelledby="history-tab-device" hidden={historyTab !== 'device'}>
+            {locationBlocked ? historyTab === 'device' && reviewPanel : <>
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 px-4 py-3">
               <h2 className="text-base font-semibold">扫码记录</h2>
               {user?.role === 'tenant_manager' && selectedLocationId ? (
@@ -833,6 +1022,7 @@ export default function HomePage() {
                 data-testid="history-refresh"
                 disabled={historyLoading || !selectedLocationId}
                 onClick={() => {
+                  setDetailId('');
                   setHistoryPollAttempts(0);
                   if (!historyDateError) void loadHistory(token, selectedLocationId, historyQuery);
                 }}
@@ -873,6 +1063,9 @@ export default function HomePage() {
               }} className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50">清除筛选</button>
             </div>
             {historyError ? <p role="alert" className="px-4 py-3 text-sm text-red-700">{historyError}</p> : null}
+            {historyTab === 'device' && detailId && !historyError && <DeviceScanDetail key={`${selectedLocationId}:${user?.role}:${detailId}`}
+              api={api} token={token} eventId={detailId} locationId={selectedLocationId} manager={manager} writable={canSend} attempts={adjustmentAttempts}
+              onClose={() => setDetailId('')} onSessionExpired={expireSession} onHistoryChanged={refreshDeviceHistory} />}
             {user?.role === 'tenant_manager' && selectedLocationId ? (
               <p role="status" className="px-4 py-2 text-sm text-red-700 empty:py-0">{exportDateError}</p>
             ) : null}
@@ -889,33 +1082,36 @@ export default function HomePage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {records.map((record) => (
+                  {visibleRecords.map((record) => (
                     <tr key={record.scanEventId}>
                       <td className="border-t border-slate-100 px-4 py-3">{record.personName}</td>
                       <td className="border-t border-slate-100 px-4 py-3 font-mono text-xs">{record.scanCode}</td>
                       <td className="border-t border-slate-100 px-4 py-3">
+                        <div data-testid="scan-action">
                         <span
-                          data-testid="scan-action"
                           title={record.actionSource}
                           className={`rounded-md px-2 py-1 text-xs font-semibold ${
-                            record.action === 'entry'
+                            record.effectiveAction === 'entry'
                               ? 'bg-sky-100 text-sky-800'
-                              : record.action === 'exit'
+                              : record.effectiveAction === 'exit'
                                 ? 'bg-violet-100 text-violet-800'
                                 : 'bg-slate-200 text-slate-700'
                           }`}
                         >
-                          {scanActionLabel(record.action)}
+                          {record.effectiveAction === null ? '无有效动作' : scanActionLabel(record.effectiveAction)}
                         </span>
+                        {record.adjusted && <span className="ml-2 text-xs text-emerald-800">已更正</span>}
+                        {(record.adjusted || record.effectiveAction === null) && <p className="mt-1 text-xs text-slate-600">设备原始动作：{scanActionLabel(record.action)}</p>}
+                        </div>
                         {record.sameActionWarning && (
                           <div className="mt-2 text-xs text-amber-800">
-                            <p>连续{scanActionLabel(record.action)}，可能漏扫或选错动作码。</p>
+                            <p>连续{scanActionLabel(record.effectiveAction ?? record.action)}，可能漏扫或选错动作码。</p>
                             <details>
-                              <summary className="cursor-pointer">前一次有效扫码</summary>
+                              <summary className="cursor-pointer">{record.sameActionWarning.previous_adjustment_id ? '前一次有效动作（人工补录）' : '前一次有效扫码'}</summary>
                               <time dateTime={record.sameActionWarning.previous_received_at}>
                                 {formatDateTime(record.sameActionWarning.previous_received_at)}
                               </time>
-                              <div className="font-mono">{record.sameActionWarning.previous_scan_event_id}</div>
+                              <div className="font-mono">{record.sameActionWarning.previous_adjustment_id ?? record.sameActionWarning.previous_scan_event_id}</div>
                             </details>
                           </div>
                         )}
@@ -944,6 +1140,7 @@ export default function HomePage() {
                           {mailStatusLabel(record.status)}
                         </span>
                         <div className="mt-2">
+                          <button type="button" className={historyButtonClass} onClick={() => setDetailId(record.scanEventId)}>查看扫码详情</button>
                           {record.status === 'waiting' ? (() => {
                             const remaining = cancellationSecondsRemaining(
                               record.cancelUntil,
@@ -972,20 +1169,23 @@ export default function HomePage() {
                   ))}
                 </tbody>
               </table>
-              {!records.length && !historyError ? (
+              {!visibleRecords.length && !historyError ? (
                 <p className="px-4 py-8 text-sm text-slate-500">
                   {historyLoading ? '正在加载扫码记录…' : '暂无扫码记录'}
                 </p>
               ) : null}
             </div>
             <div className="flex items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-sm">
-              <button type="button" data-testid="history-previous" disabled={historyLoading || historyPage === 0} onClick={() => setHistoryPage((page) => page - 1)} className="rounded-md border border-slate-300 px-3 py-2 disabled:cursor-not-allowed disabled:text-slate-400">上一页</button>
+              <button type="button" data-testid="history-previous" disabled={historyLoading || historyPage === 0} onClick={() => { setDetailId(''); setHistoryPage((page) => page - 1); }} className="rounded-md border border-slate-300 px-3 py-2 disabled:cursor-not-allowed disabled:text-slate-400">上一页</button>
               <span>第 {historyPage + 1} 页 · 每页最多 {HISTORY_PAGE_SIZE} 条</span>
               <button type="button" data-testid="history-next" disabled={historyLoading || !!historyError || !historyNextCursor} onClick={() => {
                 if (!historyNextCursor) return;
+                setDetailId('');
                 setHistoryCursors((current) => [...current.slice(0, historyPage + 1), historyNextCursor]);
                 setHistoryPage((page) => page + 1);
               }} className="rounded-md border border-slate-300 px-3 py-2 disabled:cursor-not-allowed disabled:text-slate-400">下一页</button>
+            </div>
+            </>}
             </div>
           </section>
         </section>

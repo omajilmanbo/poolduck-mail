@@ -275,6 +275,111 @@ test('operator can view history but has neither CSV export button', async ({ pag
   await expect(page.getByRole('button', { name: '导出邮件' })).toHaveCount(0);
 });
 
+test('manual occurrence uses its own JST dates and the device CSV keeps all 11 columns', async ({ page }) => {
+  await mockWorkspace(page);
+  const deviceCsv = '\uFEFF' + exports[0].header + '\r\n' + exports[0].row.replace(/"entry"$/, '"exit"');
+  const occurrences: Record<string, string>[] = [];
+  const exportsRequested: Record<string, string>[] = [];
+  await page.route('**/api/scan-adjustments/missing?*', route => {
+    const query = new URL(route.request().url()).searchParams;
+    occurrences.push(Object.fromEntries(query));
+    const occurred = '2026-11-18T14:59:59.999Z';
+    const from = query.get('occurred_from');
+    const before = query.get('occurred_before');
+    return route.fulfill({ json: {
+      items: (!from || occurred >= from) && (!before || occurred < before) ? [{
+        adjustment_id: 'manual-1', kind: 'insert_missing_action', action_source: 'manual_adjustment',
+        occurred_at: occurred, effective_action: 'entry', location_id: firstLocation, person_name: 'Synthetic Manual Only',
+      }] : [], next_cursor: null,
+    } });
+  });
+  await page.route('**/api/scan-events/export?*', route => {
+    exportsRequested.push(Object.fromEntries(new URL(route.request().url()).searchParams));
+    return route.fulfill({ contentType: 'text/csv; charset=utf-8', body: deviceCsv });
+  });
+
+  await page.goto('/');
+  await page.getByTestId('history-from-filter').fill('2026-11-18');
+  await page.getByTestId('history-to-filter').fill('2026-11-18');
+  await page.getByRole('tab', { name: '漏扫补录' }).click();
+  await page.getByLabel('发生起始日期').fill('2026-11-18');
+  await page.getByLabel('发生结束日期').fill('2026-11-18');
+  await expect(page.getByText('Synthetic Manual Only')).toBeVisible();
+  await expect.poll(() => occurrences.at(-1)).toEqual({
+    location_id: firstLocation, limit: '25', occurred_from: '2026-11-17T15:00:00.000Z', occurred_before: '2026-11-18T15:00:00.000Z',
+  });
+  await expect(page.getByRole('button', { name: /导出/ })).toHaveCount(0);
+  await expect(page.getByLabel('邮件状态')).toBeHidden();
+
+  await page.getByRole('tab', { name: '设备扫码' }).click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: '导出扫描' }).click();
+  expect(await readFile(await (await download).path())).toEqual(Buffer.from(deviceCsv));
+  expect(exportsRequested).toEqual([{
+    location_id: firstLocation, created_from: '2026-11-17T15:00:00.000Z', created_to: '2026-11-18T14:59:59.999Z',
+  }]);
+});
+
+test.describe('manual history on a midnight daylight-saving transition', () => {
+  test.use({ timezoneId: 'America/Santiago' });
+
+  test('ends the filter at local midnight of the following calendar date', async ({ page }) => {
+    await mockWorkspace(page, 'operator');
+    await page.route('**/api/scan-adjustments/missing?*', route => route.fulfill({ json: emptyHistory }));
+    await page.goto('/');
+    await page.getByRole('tab', { name: '漏扫补录' }).click();
+    await page.getByLabel('发生起始日期').fill('2024-09-08');
+    const query = page.waitForRequest(request => new URL(request.url()).searchParams.has('occurred_before'));
+    await page.getByLabel('发生结束日期').fill('2024-09-08');
+    expect(Object.fromEntries(new URL((await query).url()).searchParams)).toEqual({
+      location_id: firstLocation, limit: '25', occurred_from: '2024-09-08T04:00:00.000Z', occurred_before: '2024-09-09T03:00:00.000Z',
+    });
+  });
+});
+
+test.describe('manual scan at a repeated local time', () => {
+  test.use({ timezoneId: 'America/New_York' });
+
+  test('requires a choice and saves both occurrences of 01:30 with their selected UTC offset', async ({ page }) => {
+    const personCode = '01K0ABC80001';
+    await mockWorkspace(page);
+    await page.route(`**/api/locations/${firstLocation}/people`, route => route.fulfill({ json: [{
+      person_id: personCode, person_code: personCode, person_name: 'Synthetic Person', is_active: true,
+    }] }));
+    const instants: string[] = [];
+    await page.route('**/api/scan-adjustments/missing?*', route => route.fulfill({ json: emptyHistory }));
+    await page.route('**/api/scan-adjustments/missing', route => {
+      expect(route.request().method()).toBe('POST');
+      instants.push(route.request().postDataJSON().occurred_at);
+      return route.fulfill({ status: 201, json: { adjustment_id: 'manual-' + instants.length } });
+    });
+    await page.route('**/api/scan-adjustments/missing/manual-*', route => route.fulfill({ json: {
+      adjustment_id: route.request().url().split('/').at(-1), location_id: firstLocation, occurred_at: instants.at(-1), effective_action: 'entry',
+    } }));
+    await page.goto('/');
+    await page.getByRole('tab', { name: '漏扫补录' }).click();
+    for (const offset of ['UTC-04:00', 'UTC-05:00']) {
+      await page.getByRole('button', { name: '新增补录' }).click();
+      await page.getByLabel('补录人员').selectOption(personCode);
+      await page.getByLabel('发生时间').fill('2026-11-01T01:30');
+      const selection = page.getByLabel('UTC 偏移');
+      await expect(selection).toHaveValue('');
+      await expect(selection.getByRole('option', { name: /UTC-04:00/ })).toBeAttached();
+      await expect(selection.getByRole('option', { name: /UTC-05:00/ })).toBeAttached();
+      await page.getByLabel('调整动作').selectOption('entry');
+      await page.getByLabel('调整原因').fill('Synthetic DST backfill');
+      await page.getByRole('button', { name: '保存补录' }).click();
+      expect(instants).toHaveLength(offset === 'UTC-04:00' ? 0 : 1);
+      await selection.selectOption({ label: offset });
+      const saved = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/api/scan-adjustments/missing'));
+      await page.getByRole('button', { name: '保存补录' }).click();
+      expect((await saved).status()).toBe(201);
+      await expect(page.getByRole('region', { name: '补录详情' })).toBeVisible();
+    }
+    expect(instants).toEqual(['2026-11-01T05:30:00.000Z', '2026-11-01T06:30:00.000Z']);
+  });
+});
+
 test('tenant audit CSV still downloads the original bytes', async ({ page }) => {
   await mockWorkspace(page);
   const csv = '\uFEFF"created_at","action"';
