@@ -37,7 +37,7 @@ async function exercise(db, finishUpgrade) {
     const p = await db.personMapping.create({ data: { tenantId, locationId: l.id, personName: 'Test',
       personCode, scanCode: personCode, email: 'shared@example.invalid' } });
     const consent = { tenantId, locationId: l.id, personId: p.id, email: p.email };
-    await db.bulkMailConsent.create({ data: consent });
+    await db.bulkMailConsent.create({ data: consent, select: { personId: true } });
     const user = { user_id: u.id, role: u.role, tenant_id: tenantId };
     async function confirm(actor = user) {
       const preview = await api.preview(actor, { person_ids: [p.id], subject: 'Notice', body: 'Synthetic content' });
@@ -50,13 +50,15 @@ async function exercise(db, finishUpgrade) {
   const { tenantId, l, u, p, consent, assignment } = f;
   // Reproduce an existing raw preference and an unsettled group from before
   // address keys were introduced. No temporary deletion of preferences.
-  const oldBatch = await db.bulkMailBatch.create({ data: { tenantId, actorId: u.id, subject: 'Legacy', body: 'Synthetic' } });
+  const oldBatch = await db.bulkMailBatch.create({ data: { tenantId, actorId: u.id, subject: 'Legacy', body: 'Synthetic' },
+    select: { id: true } });
   const oldGroup = await db.bulkMailGroup.create({ data: { tenantId, batchId: oldBatch.id, position: 0 } });
   await db.bulkMailRecipient.create({ data: { tenantId, batchId: oldBatch.id, groupId: oldGroup.id,
     locationId: l.id, locationName: l.name, personId: p.id, personName: p.personName, email: p.email } });
   const oldPreference = { tenantId, email: '\t ' + p.email.toUpperCase() + ' \n' };
   await db.bulkMailOptOut.create({ data: oldPreference });
-  assert.equal((await db.bulkMailBatch.findUniqueOrThrow({ where: { id: oldBatch.id } })).eligibilityLossReason, null);
+  const original = await db.bulkMailBatch.findUniqueOrThrow({ where: { id: oldBatch.id }, select: { eligibilityLossReason: true } });
+  assert.equal(original.eligibilityLossReason, null);
   await finishUpgrade();
   assert.equal(await db.bulkMailOptOut.count({ where: oldPreference }), 1);
   await assert.rejects(f.confirm(), error => error.getStatus() === 409);
