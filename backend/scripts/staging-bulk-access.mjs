@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Client } from 'pg';
 import {
-  parseStagingBulkScope, readStagingBulkConfig, stagingBulkScopeKey,
+  parseStagingBulkScope, readStagingBulkConfig, stagingBulkScanConfig, stagingBulkScopeKey,
 } from '../dist/bulk-mail/staging-bulk-config.js';
 
 class AccessError extends Error {}
@@ -113,9 +113,7 @@ export async function runStagingBulkAccess(db, action, env) {
   const scope = parseStagingBulkScope(env.STAGING_BULK_OCI_SCOPE);
   let configured = false;
   if (action !== 'revoke') {
-    if ((env.MAIL_PROVIDER ?? 'mock') !== 'mock' || (env.REAL_MAIL_SEND_ENABLED ?? 'false') !== 'false') {
-      throw new AccessError('SCAN_MOCK_REQUIRED');
-    }
+    stagingBulkScanConfig(env);
     configured = Boolean(readStagingBulkConfig(env));
   }
   for (let retry = 0; ; retry++) {

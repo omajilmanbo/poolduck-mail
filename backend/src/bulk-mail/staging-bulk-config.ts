@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isEmail, isUUID } from 'class-validator';
-import { parseOciIdentity } from '../mail-jobs/mail-provider.config';
+import { parseMailProviderConfig, parseOciIdentity } from '../mail-jobs/mail-provider.config';
 
 export type StagingBulkScope = {
   tenantId: string; actorId: string; locationId: string; recipients: { personId: string; email: string }[];
@@ -35,15 +35,24 @@ export function stagingBulkScopeKey(scope: StagingBulkScope) {
     scope.recipients.map(p => [p.personId, p.email]).sort()]);
 }
 
+export function stagingBulkScanConfig(env: NodeJS.ProcessEnv) {
+  const scan = parseMailProviderConfig(env);
+  if (scan.kind === 'mock' && (env.REAL_MAIL_SEND_ENABLED ?? 'false') !== 'false') {
+    throw new Error('STAGING_BULK_MODE_INVALID');
+  }
+  return scan;
+}
+
 export function readStagingBulkConfig(env: NodeJS.ProcessEnv = process.env): StagingBulkConfig | null {
   const enabled = env.STAGING_BULK_OCI_ENABLED;
   if (enabled === undefined || enabled === 'false') return null;
   if (enabled !== 'true' || env.APP_ENV !== 'staging' || env.NODE_ENV === 'test'
-    || (env.CI && env.CI !== 'false') || env.MAIL_PROVIDER !== 'mock' || env.REAL_MAIL_SEND_ENABLED !== 'false') {
+    || (env.CI && env.CI !== 'false') || !env.MAIL_PROVIDER || !env.REAL_MAIL_SEND_ENABLED) {
     throw new Error('STAGING_BULK_MODE_INVALID');
   }
   const scope = parseStagingBulkScope(env.STAGING_BULK_OCI_SCOPE);
-  const oci = parseOciIdentity(env);
+  const scan = stagingBulkScanConfig(env);
+  const oci = scan.kind === 'mock' ? parseOciIdentity(env) : scan;
   const maxMessageBytes = Number(env.STAGING_BULK_OCI_MAX_MESSAGE_BYTES);
   if (!Number.isSafeInteger(maxMessageBytes) || maxMessageBytes < 1) throw new Error('STAGING_BULK_SIZE_INVALID');
   return { ...scope, oci, maxMessageBytes, routeKey: digest([stagingBulkScopeKey(scope), oci, maxMessageBytes]) };

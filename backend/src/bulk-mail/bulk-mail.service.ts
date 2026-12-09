@@ -9,9 +9,9 @@ import { AuthenticatedUserResponse } from '../auth/auth.types';
 import { LocationAccessService } from '../location-access/location-access.service';
 import { PrismaService } from '../prisma.service';
 import { initialMockGroupCapacity } from '../mail-jobs/mock-mail-quota';
-import { BULK_MAIL_GROUP_CAPACITY, isBulkMailMockEnabled } from './bulk-mail-mode';
+import { BULK_MAIL_GROUP_CAPACITY, isBulkMailMockEnabled, isBulkMailWorkspaceEnabled } from './bulk-mail-mode';
 import { BulkMailPreviewDto } from './dto';
-import { matchesStagingBulkSelection, readStagingBulkConfig, stagingBulkRouteKey } from './staging-bulk-config';
+import { matchesStagingBulkSelection, parseStagingBulkScope, readStagingBulkConfig, stagingBulkRouteKey, StagingBulkScope } from './staging-bulk-config';
 
 type Actor = AuthenticatedUserResponse;
 type Tx = Prisma.TransactionClient;
@@ -89,10 +89,25 @@ function masked(email: string) {
   return local.length === 1 ? '*@' + domain : local[0] + '***' + local.at(-1) + '@' + domain;
 }
 
+function belongsToActor(scope: StagingBulkScope, user: Actor) {
+  return scope.tenantId === user.tenant_id && scope.actorId === user.user_id;
+}
+
+function recipientScopeFor(user: Actor) {
+  if (process.env.APP_ENV !== 'staging' || process.env.STAGING_BULK_OCI_ENABLED !== 'true') return null;
+  try {
+    const scope = parseStagingBulkScope(process.env.STAGING_BULK_OCI_SCOPE);
+    return belongsToActor(scope, user) ? scope : null;
+  } catch {
+    // A broken delivery configuration cannot remove access to the authorized directory.
+    return null;
+  }
+}
+
 function stagingConfigFor(user: Actor) {
   try {
     const config = readStagingBulkConfig();
-    return config && config.tenantId === user.tenant_id && config.actorId === user.user_id ? config : null;
+    return config && belongsToActor(config, user) ? config : null;
   } catch {
     throw new ServiceUnavailableException('群发投递配置暂不可用。');
   }
@@ -102,18 +117,23 @@ function snapshotHash(user: Actor, people: Snapshot[], routeKey: string | null) 
   return signature(user, routeKey ? 'snapshot-oci:' + routeKey : 'snapshot', JSON.stringify(people));
 }
 
+function deliveryModeFor(route: StagingBulkScope | null): DeliveryMode | undefined {
+  if (route) return 'staging_oci';
+  return isBulkMailMockEnabled() ? 'mock' : undefined;
+}
+
 @Injectable()
 export class BulkMailService {
   constructor(private readonly prisma: PrismaService, private readonly access: LocationAccessService) {}
 
   private assertEnabled(user: Actor) {
-    if (!isBulkMailMockEnabled()) throw new NotFoundException();
+    if (!isBulkMailWorkspaceEnabled()) throw new NotFoundException();
     if (!['tenant_manager', 'operator'].includes(user.role)) throw new ForbiddenException();
   }
 
   async recipients(user: Actor) {
     this.assertEnabled(user);
-    const route = stagingConfigFor(user);
+    const route = recipientScopeFor(user);
     const rows = await this.transaction(tx => tx.location.findMany({
       where: this.access.locationWhere(user, { status: 'active', deletedAt: null, ...(route && { id: route.locationId }) }),
       orderBy: [{ name: 'asc' }, { id: 'asc' }],
@@ -123,8 +143,7 @@ export class BulkMailService {
         orderBy: [{ personName: 'asc' }, { id: 'asc' }], select: { id: true, personName: true },
       } },
     }));
-    const delivery_mode: DeliveryMode = route ? 'staging_oci' : 'mock';
-    return { delivery_mode, locations: rows.map(row => ({
+    return { delivery_mode: deliveryModeFor(route), locations: rows.map(row => ({
       id: row.id, name: row.name, people: row.personMappings.map(p => ({ id: p.id, name: p.personName })),
     })) };
   }
@@ -136,7 +155,8 @@ export class BulkMailService {
       throw new BadRequestException('请填写单行标题与纯文本正文。');
     }
     const route = stagingConfigFor(user);
-    const delivery_mode: DeliveryMode = route ? 'staging_oci' : 'mock';
+    const delivery_mode = deliveryModeFor(route);
+    if (!delivery_mode) throw new ForbiddenException({ code: 'BULK_DELIVERY_UNAVAILABLE', message: '当前账号未配置群发投递通道。' });
     const { people, routeKey } = await this.transaction(async tx => {
       await this.currentActor(tx, user);
       return this.snapshot(tx, user, draft.person_ids, draft.subject, route);
@@ -170,7 +190,7 @@ export class BulkMailService {
       if (existing) return result(existing.id);
       if (Date.now() >= preview.expiresAt) throw previewChanged();
       const route = stagingConfigFor(user);
-      if (deliveryMode !== (route ? 'staging_oci' : 'mock')) throw previewChanged();
+      if (deliveryMode !== deliveryModeFor(route)) throw previewChanged();
       const { people, routeKey } = await this.snapshot(tx, user, preview.person_ids, preview.subject, route);
       if (snapshotHash(user, people, routeKey) !== preview.snapshotHash) throw previewChanged();
       await this.createBatch(tx, user, preview, people, routeKey);

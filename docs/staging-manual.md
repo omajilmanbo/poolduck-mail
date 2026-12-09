@@ -602,7 +602,7 @@ test "$(pg_volume)" = "$(cat "$LEGACY/postgres.volume")"
 按 [ADR-032](decisions/ADR-032-staging-bulk-mail-self-test.md) 在 Staging 的受保护配置内绑定负责人、专用租户和虚构人员。先按 §3.4 校验新版本及两个镜像，在群发开关关闭时安装。使用同节的 `dc` 指向已核对的项目与发布归档。
 
 1. 在专用租户确认负责人账号可登录、订阅有效、地点启用。普通 operator 需要该地点授权。用现有人员管理页在该地点创建或核对两条虚构人员记录。姓名、扫码资料和正文均使用虚构数据。私下逐一核对两条记录的原始邮箱、本人同意的用途及邮箱无外部转发。对已有退订或用途许可冲突，保留原记录。
-2. 在 Backend 的私有部署环境设置 `APP_ENV=staging`、`MAIL_PROVIDER=mock`、`REAL_MAIL_SEND_ENABLED=false`，先保持 `STAGING_BULK_OCI_ENABLED=false`。`STAGING_BULK_OCI_SCOPE` 为单行 JSON，包含 `tenantId`、`actorId`、`locationId` 三个 UUID 和 `recipients` 数组。数组正好有两项，每项为该人员的 `personId` 和逐字核对的 `email`。Compose 的私有 dotenv 值使用单引号包裹 JSON，避免地址内的美元符号被替换。按既有上限核实后填写正整数 `STAGING_BULK_OCI_MAX_MESSAGE_BYTES`，沿用已验证的 `OCI_EMAIL_REGION`、`OCI_EMAIL_SENDER_COMPARTMENT_ID`、`OCI_EMAIL_FROM_ADDRESS` 和 `OCI_EMAIL_MESSAGE_ID_DOMAIN`。保留既有日志、告警与节流。云端无实时剩余额度读数。
+2. 在 Backend 的私有部署环境设置 `APP_ENV=staging`。保留当前获准的扫码组合（默认 `mock/false`，已批准的 OCI 为 `oci_email_delivery_https/true`），准备资料时保持 `STAGING_BULK_OCI_ENABLED=false`。`STAGING_BULK_OCI_SCOPE` 为单行 JSON，包含 `tenantId`、`actorId`、`locationId` 三个 UUID 和 `recipients` 数组。数组正好有两项，每项为该人员的 `personId` 和逐字核对的 `email`。Compose 的私有 dotenv 值使用单引号包裹 JSON，避免地址内的美元符号被替换。按既有上限核实后填写正整数 `STAGING_BULK_OCI_MAX_MESSAGE_BYTES`，沿用已验证的 `OCI_EMAIL_REGION`、`OCI_EMAIL_SENDER_COMPARTMENT_ID`、`OCI_EMAIL_FROM_ADDRESS` 和 `OCI_EMAIL_MESSAGE_ID_DOMAIN`。保留既有日志、告警与节流。云端无实时剩余额度读数。
 3. 使配置在新 Backend 容器内生效。执行下方 `check`。核对 `actor_authorized=true`、`matching_active_mappings=2`、`opted_out=0`、首次准备时 `existing_consents=0`。私下确认资料后执行 `grant`，要求 `paired=true`、`owned_consents=2`。相同配置可重复执行。其他来源的用途许可会阻止成对登记。此时 `route_configured=false`、`ready=false`。
 
    ```sh
@@ -610,7 +610,7 @@ test "$(pg_volume)" = "$(cat "$LEGACY/postgres.volume")"
    dc exec -T backend node scripts/staging-bulk-access.mjs grant
    ```
 
-4. 启用前记录 `pending_real_groups`、`in_flight_real_groups`、`real_call_reservations`。待领取或在途组非零时，先按批号与历史记录对账。确认可以上线后，仅将 `STAGING_BULK_OCI_ENABLED=true`，按 §3.4 的固定镜像重建后端。使用健康端点、镜像 ID、迁移状态和下方只读检查。要求 `route_configured=true`、`processor_enabled=true`、`ready=true`。现有平台控制台显示全局邮件通道（此配置下为 mock）。专用群发通道的启用状态以本节的只读检查为准。使用负责人账号进入群发页，只读核对可选地点、人员与初始零选中状态。验证期间保留上述三个计数，禁止执行会创建发信任务的 smoke 或代点最终确认。常规自动部署脚本仅支持全 mock 配置。
+4. 启用前记录 `pending_real_groups`、`in_flight_real_groups`、`real_call_reservations`。待领取或在途组非零时，先按批号与历史记录对账。确认可以上线后，仅将 `STAGING_BULK_OCI_ENABLED=true`，按 §3.4 的固定镜像重建后端。使用健康端点、镜像 ID、迁移状态和下方只读检查。要求 `route_configured=true`、`processor_enabled=true`、`ready=true`。现有平台控制台显示全局邮件通道。专用群发通道的启用状态以本节的只读检查为准。使用负责人账号进入群发页，只读核对可选地点、人员与初始零选中状态。验证期间保留上述三个计数，禁止执行会创建发信任务的 smoke 或代点最终确认。常规自动部署脚本仅支持全 mock 配置。
 
    ```sh
    dc exec -T backend node scripts/staging-bulk-access.mjs check
