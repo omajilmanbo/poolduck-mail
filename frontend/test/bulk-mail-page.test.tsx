@@ -7,8 +7,8 @@ const locations = [
   { id: 'bamboo', name: '竹馆', people: [{ id: 'c', name: '竹一' }] },
 ];
 const records = [
-  { id: 'later', created_at: '2026-11-30T16:00:00Z', can_stop: false },
-  { id: 'earlier', created_at: '2026-11-30T15:00:00Z', can_stop: false },
+  { id: 'later', created_at: '2026-11-30T16:00:00Z', can_stop: false, delivery_mode: 'staging_oci' },
+  { id: 'earlier', created_at: '2026-11-30T15:00:00Z', can_stop: false, delivery_mode: 'mock' },
 ];
 const subject = '虚构接待通知';
 const body = '第一段\n\n<请在两点抵达>';
@@ -58,10 +58,7 @@ function previewResponse() {
   return json({ ...previewData, delivery_mode: 'mock' });
 }
 
-it.each([
-  ['mock', '本次为模拟发送'],
-  ['staging_oci', '本次为真实投递'],
-])('shows the server-selected %s mode before allowing confirmation', async (mode, label) => {
+it.each(['mock', 'staging_oci', undefined])('submits the preview with the original confirmation dialog (%s)', async mode => {
   const confirm = vi.fn<(options?: RequestInit) => Response>(() => json({ id: 'sent' }));
   server({
     '/api/bulk-mail/preview': () => json({ ...previewData, delivery_mode: mode }),
@@ -72,7 +69,8 @@ it.each([
   selectAllAndWrite();
   fireEvent.click(screen.getByRole('button', { name: '确认并发送' }));
   const dialog = within(await screen.findByRole('dialog'));
-  expect(dialog.getByText(label)).toBeTruthy();
+  expect(dialog.queryByText(/本次为真实投递|本次为模拟发送/)).toBeNull();
+  expect(screen.getByRole('dialog').textContent).toContain(body);
   const submit = dialog.getByRole<HTMLButtonElement>('button', { name: '提交群发' });
   expect(submit.disabled).toBe(false);
   expect(confirm).not.toHaveBeenCalled();
@@ -82,24 +80,26 @@ it.each([
     .toEqual({ preview_id: 'preview-one', delivery_mode: mode });
 });
 
-it.each([undefined, 'unexpected'])('blocks confirmation for an unrecognized delivery mode (%s)', async mode => {
-  const confirm = vi.fn(() => json({ id: 'sent' }));
+it('explains the test title before preview and discards a real preview if the account switches to mock', async () => {
+  let mode = 'staging_oci';
+  const realSubject = '[POOLDUCK TEST] 虚构接待通知';
   server({
-    '/api/bulk-mail/preview': () => json({ ...previewData, delivery_mode: mode }),
-    '/api/bulk-mail/confirm': confirm,
+    '/api/bulk-mail/recipients': () => json({ locations, delivery_mode: mode }),
+    '/api/bulk-mail/preview': () => json({ ...previewData, subject: realSubject, delivery_mode: mode }),
   });
   render(<BulkMailPage />);
-  await screen.findByRole('checkbox', { name: '选择松馆全部人员' });
+  await screen.findByText(/标题须以 \[POOLDUCK TEST\] 开头/);
+  expect(screen.queryByText(/发信模式：/)).toBeNull();
   selectAllAndWrite();
-  fireEvent.click(screen.getByRole('button', { name: '确认并发送' }));
-  const dialog = within(await screen.findByRole('dialog'));
-  expect(dialog.getByText('无法确认发信模式，请返回后重新预览。')).toBeTruthy();
-  const submit = dialog.getByRole<HTMLButtonElement>('button', { name: '提交群发' });
-  expect(submit.disabled).toBe(true);
-  fireEvent.click(submit);
-  expect(confirm).not.toHaveBeenCalled();
-  fireEvent.click(dialog.getByRole('button', { name: '返回修改' }));
-  expect(screen.queryByRole('dialog')).toBeNull();
+  const review = screen.getByRole<HTMLButtonElement>('button', { name: '确认并发送' });
+  expect(review.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText('标题'), { target: { value: realSubject } });
+  fireEvent.click(review);
+  await screen.findByRole('dialog');
+  mode = 'mock';
+  fireEvent.focus(window);
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(screen.queryByText(/发信模式：/)).toBeNull();
 });
 
 it('starts empty on each visit, expands without selecting, and fixes selection to individual people', async () => {
@@ -183,6 +183,7 @@ it('shows each batch separately on its Japan date; opening details is independen
   expect(rows).toHaveLength(2);
   const row = rows[0].closest('tr')!;
   expect(within(row).getAllByRole('cell')).toHaveLength(3);
+  expect(screen.queryByText(/真实投递|模拟发送|发信模式/)).toBeNull();
   expect(recipients).not.toHaveBeenCalled();
   expect(content).not.toHaveBeenCalled();
   const showPeople = within(row).getByRole('button', { name: '收件人' });

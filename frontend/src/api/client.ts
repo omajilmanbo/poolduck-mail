@@ -85,7 +85,10 @@ export type BulkMailPreview = BulkMailContent & {
   person_count: number;
   address_count: number;
 };
-export type BulkRecords = { records: { id: string; created_at: string; can_stop: boolean }[]; next_cursor: string | null };
+export type BulkRecords = {
+  records: { id: string; created_at: string; can_stop: boolean; delivery_mode?: BulkMailDeliveryMode }[];
+  next_cursor: string | null;
+};
 
 type SameActionWarning = {
   previous_scan_event_id: string | null;
@@ -561,11 +564,12 @@ export function createApiClient(config: ApiClientConfig = {}) {
     logout: () => request<{ status: string }>('/api/auth/logout', { method: 'POST', retry: false }),
     getMe: () => request<MeResponse>('/api/auth/me', { cache: 'no-store' }),
     getBulkMailAvailability: () => request<{ available: boolean }>('/api/bulk-mail/availability', { cache: 'no-store', retry: false }),
-    getBulkRecipients: () => request<{ locations: BulkLocation[] }>('/api/bulk-mail/recipients', { cache: 'no-store' }),
+    getBulkRecipients: () => request<{ locations: BulkLocation[]; delivery_mode?: BulkMailDeliveryMode }>(
+      '/api/bulk-mail/recipients', { cache: 'no-store' }),
     previewBulkMail: (body: BulkMailContent & { person_ids: string[] }) =>
       request<BulkMailPreview>('/api/bulk-mail/preview', { method: 'POST', body }),
-    confirmBulkMail: (previewId: string, deliveryMode: BulkMailDeliveryMode) =>
-      request<{ id: string }>('/api/bulk-mail/confirm', {
+    confirmBulkMail: (previewId: string, deliveryMode?: BulkMailDeliveryMode) =>
+      request<{ id: string; delivery_mode?: BulkMailDeliveryMode }>('/api/bulk-mail/confirm', {
         method: 'POST', body: { preview_id: previewId, delivery_mode: deliveryMode },
       }),
     stopBulkMail: (id: string) =>

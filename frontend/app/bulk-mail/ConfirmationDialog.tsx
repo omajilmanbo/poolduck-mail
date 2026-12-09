@@ -1,17 +1,15 @@
 import { useEffect, useRef } from 'react';
-import type { BulkMailDeliveryMode, BulkMailPreview } from '../../src/api/client';
+import type { BulkMailPreview } from '../../src/api/client';
 
 type Props = {
   preview: BulkMailPreview;
   submitting: boolean;
   error: string;
   onBack: () => void;
-  onConfirm: (mode: BulkMailDeliveryMode) => void;
+  onConfirm: () => void;
 };
 
 export default function ConfirmationDialog({ preview, submitting, error, onBack, onConfirm }: Props) {
-  const mode = preview.delivery_mode;
-  const knownMode = mode === 'staging_oci' || mode === 'mock';
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = ref.current!;
@@ -19,16 +17,11 @@ export default function ConfirmationDialog({ preview, submitting, error, onBack,
     return () => dialog.close();
   }, []);
   return (
-    <dialog ref={ref} aria-labelledby="bulk-confirm-title" aria-describedby="bulk-delivery-mode" aria-modal="true"
+    <dialog ref={ref} aria-labelledby="bulk-confirm-title" aria-modal="true"
       onCancel={(event) => { event.preventDefault(); if (!submitting) onBack(); }}
       className="max-h-[90dvh] w-[min(36rem,94vw)] overflow-y-auto rounded-lg p-0 text-slate-900 shadow-xl backdrop:bg-slate-950/60">
       <header className="border-b px-5 py-4">
         <h2 id="bulk-confirm-title" className="text-xl font-semibold">确认群发邮件</h2>
-        <p id="bulk-delivery-mode" className="mt-1 font-medium">
-          {mode === 'staging_oci' && '本次为真实投递'}
-          {mode === 'mock' && '本次为模拟发送'}
-          {!knownMode && '无法确认发信模式，请返回后重新预览。'}
-        </p>
       </header>
       <div className="space-y-4 px-5 py-4">
         <section>
@@ -46,7 +39,7 @@ export default function ConfirmationDialog({ preview, submitting, error, onBack,
       </div>
       <footer className="flex justify-end gap-3 border-t p-4">
         <button type="button" autoFocus onClick={onBack} disabled={submitting} className="rounded border px-4 py-2">返回修改</button>
-        <button type="button" onClick={() => { if (knownMode) onConfirm(mode); }} disabled={submitting || !knownMode}
+        <button type="button" onClick={onConfirm} disabled={submitting}
           className="rounded bg-emerald-700 px-4 py-2 font-medium text-white disabled:opacity-60">{submitting ? '提交中…' : '提交群发'}</button>
       </footer>
     </dialog>
