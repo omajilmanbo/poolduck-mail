@@ -12,7 +12,7 @@ type Tx = Prisma.TransactionClient;
 type GroupKey = { tenantId: string; batchId: string; groupId: string };
 type Claim = GroupKey & { attemptId: string; reservedAt: Date };
 type Target = { id: string; email: string };
-const retryDelays = [30_000, 120_000, 600_000];
+export const bulkRetryDelays = [30_000, 120_000, 600_000];
 
 // Each deduplicated address has one stable representative snapshot ID in the attempt.
 function uniqueTargets(rows: Target[]): Target[] {
@@ -82,19 +82,19 @@ async function sizePendingGroup(tx: Tx, key: GroupKey, targets: Target[], capaci
   return targets.slice(0, capacity);
 }
 
-async function stopRemaining(tx: Tx, key: GroupKey, at: Date) {
+export async function stopRemaining(tx: Tx, key: GroupKey, at: Date) {
   await tx.bulkMailBatch.updateMany({
     where: { tenantId: key.tenantId, id: key.batchId, stoppedAt: null }, data: { stoppedAt: at },
   });
   await tx.bulkMailGroup.updateMany({
-    where: { tenantId: key.tenantId, batchId: key.batchId, status: 'queued' },
+    where: { tenantId: key.tenantId, batchId: key.batchId, status: { in: ['queued', 'oci_queued'] } },
     data: { status: 'stopped', scheduledAt: null },
   });
 }
 
 // One database snapshot immediately before each call. Check the entire confirmed
 // scope, including operators who have since lost just one of several locations.
-async function checkEligibility(tx: Tx, key: GroupKey) {
+export async function checkBulkEligibility(tx: Tx, key: GroupKey) {
   const [check] = await tx.$queryRaw<Array<{ reason: string | null; now: Date }>>`
     SELECT statement_timestamp() AT TIME ZONE 'UTC' AS now, CASE
       WHEN b.stopped_at IS NOT NULL THEN 'batch_stopped'
@@ -111,14 +111,16 @@ async function checkEligibility(tx: Tx, key: GroupKey) {
         LEFT JOIN operator_location_assignments a
           ON (a.tenant_id,a.location_id,a.operator_id) = (r.tenant_id,r.location_id,u.id)
         LEFT JOIN bulk_mail_consents c ON (c.tenant_id,c.person_id,c.location_id,c.email)
-          = (r.tenant_id,r.person_id,r.location_id,r.email)
+          = (r.tenant_id,r.person_id,r.location_id,bulk_mail_address_key(r.email))
         WHERE (r.tenant_id,r.batch_id) = (b.tenant_id,b.id)
           AND (l.id IS NULL OR l.status <> 'active' OR l.deleted_at IS NOT NULL
             OR p.id IS NULL OR p.status <> 'active' OR p.deleted_at IS NOT NULL
-            OR LOWER(BTRIM(p.email)) <> r.email OR c.person_id IS NULL
+            OR bulk_mail_address_key(p.email) <> bulk_mail_address_key(r.email)
+            OR (b.delivery_mode = 'oci' AND p.email IS DISTINCT FROM r.email)
+            OR c.person_id IS NULL
             OR (u.role = 'operator' AND a.id IS NULL)
             OR EXISTS (SELECT 1 FROM bulk_mail_opt_outs o
-              WHERE o.tenant_id = r.tenant_id AND bulk_mail_address_key(o.email) = r.email))
+              WHERE o.tenant_id = r.tenant_id AND bulk_mail_address_key(o.email) = bulk_mail_address_key(r.email)))
       ) THEN 'recipient_scope_changed'
       WHEN EXISTS (SELECT 1 FROM bulk_mail_recipients r
         WHERE r.tenant_id = b.tenant_id AND r.batch_id = b.id
@@ -176,7 +178,7 @@ export class BulkMailProcessor implements OnModuleInit, OnModuleDestroy {
     const [key] = await tx.$queryRaw<Array<GroupKey & { now: Date }>>`
       SELECT b.tenant_id AS "tenantId", b.id AS "batchId", g.id AS "groupId", statement_timestamp() AT TIME ZONE 'UTC' AS now
       FROM bulk_mail_batches b JOIN bulk_mail_groups g ON (g.tenant_id,g.batch_id) = (b.tenant_id,b.id)
-      WHERE ((b.stopped_at IS NULL AND g.status = 'queued'
+      WHERE b.delivery_mode = 'mock' AND ((b.stopped_at IS NULL AND g.status = 'queued'
           AND (g.scheduled_at IS NULL OR g.scheduled_at <= (statement_timestamp() AT TIME ZONE 'UTC')))
         OR (g.status = 'processing' AND g.claimed_at < (statement_timestamp() AT TIME ZONE 'UTC') - INTERVAL '60 seconds'))
         AND NOT EXISTS (SELECT 1 FROM bulk_mail_groups earlier WHERE earlier.batch_id = b.id
@@ -250,7 +252,7 @@ export class BulkMailProcessor implements OnModuleInit, OnModuleDestroy {
       if (!group) return;
       const targets = await groupTargets(tx, claim);
       const bcc = targets.map(row => row.email);
-      const check = await checkEligibility(tx, claim);
+      const check = await checkBulkEligibility(tx, claim);
       const reason = check.reason
         ?? (!isBulkMailMockEnabled() ? 'environment_blocked' : null)
         ?? (bcc.length === 0 || bcc.length > BULK_MAIL_GROUP_CAPACITY || bcc.some(email => !isEmail(email))
@@ -287,7 +289,7 @@ export class BulkMailProcessor implements OnModuleInit, OnModuleDestroy {
       }
       const outcome = classifyMockBulkReceipt(input, receipt);
       const accepted = ['accepted', 'partial', 'suppressed'].includes(outcome);
-      const retry = outcome === 'temporary_rejection' && group.retryCount < retryDelays.length;
+      const retry = outcome === 'temporary_rejection' && group.retryCount < bulkRetryDelays.length;
       const rejected = outcome === 'temporary_rejection' || outcome === 'permanent_rejection';
       await tx.bulkMailAttempt.update({ where: { id: attemptId, tenantId }, data: {
         status: outcome, completedAt: now, providerCallClosedAt: receipt ? now : null,
@@ -297,7 +299,7 @@ export class BulkMailProcessor implements OnModuleInit, OnModuleDestroy {
       } });
       await tx.bulkMailGroup.update({ where, data: {
         status: retry ? 'queued' : rejected ? 'failed' : outcome,
-        scheduledAt: retry ? new Date(now.getTime() + retryDelays[group.retryCount]) : null,
+        scheduledAt: retry ? new Date(now.getTime() + bulkRetryDelays[group.retryCount]) : null,
         retryCount: retry ? { increment: 1 } : undefined,
         claimedAt: retry ? null : group.claimedAt,
       } });

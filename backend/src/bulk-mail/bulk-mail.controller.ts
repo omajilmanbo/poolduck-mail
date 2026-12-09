@@ -36,7 +36,7 @@ export class BulkMailController {
 
   @Post('confirm')
   confirm(@CurrentUser() user: AuthenticatedUserResponse, @Body() body: BulkMailConfirmDto) {
-    return this.bulk.confirm(user, body.preview_id);
+    return this.bulk.confirm(user, body.preview_id, body.delivery_mode);
   }
 
   @Get('records')

@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Client } from 'pg';
 import { syntheticSeedDatabaseUrls } from './synthetic-subscriptions-test-db.mjs';
+import { exerciseStagingBulkDispatch } from './staging-bulk-dispatch-check.mjs';
 import { PrismaService } from '../dist/prisma.service.js';
 import { BulkMailService } from '../dist/bulk-mail/bulk-mail.service.js';
 import { BulkMailProcessor } from '../dist/bulk-mail/bulk-mail-processor.service.js';
@@ -497,6 +498,7 @@ async function exercise(db, otherDb) {
   assert.equal((await db.mailDeliveryAttempt.findFirstOrThrow({ where: { mailJobId: unreadableScan.id } })).errorCode, 'mock_quota_unavailable');
   assert.equal(calls.length + scanCalls, 0);
   await db.$executeRawUnsafe('ALTER TABLE synthetic_unavailable_policy RENAME TO mock_mail_quotas');
+  await exerciseStagingBulkDispatch(db, otherDb, service, batch, readyScan);
   console.log('UTC stored timestamps in Honolulu session: due/expiry/retry passed. Scan + bulk share 1 request slot; minute/day address limits, rollover, unreadable configuration and no-call release passed.');
 }
 

@@ -37,7 +37,11 @@ export function parseMailProviderConfig(env: NodeJS.ProcessEnv): MailProviderCon
     invalid('REAL_MAIL_ENV_NOT_ALLOWED');
   }
   if (env.REAL_MAIL_SEND_ENABLED !== 'true') invalid('REAL_MAIL_SEND_DISABLED');
+  if (env.STAGING_BULK_OCI_ENABLED === 'true') invalid('STAGING_BULK_SCAN_MODE_CONFLICT');
+  return parseOciIdentity(env);
+}
 
+export function parseOciIdentity(env: NodeJS.ProcessEnv): Extract<MailProviderConfig, { kind: 'oci_email_delivery_https' }> {
   const region = env.OCI_EMAIL_REGION ?? '';
   const senderCompartmentId = env.OCI_EMAIL_SENDER_COMPARTMENT_ID ?? '';
   const fromAddress = env.OCI_EMAIL_FROM_ADDRESS ?? '';

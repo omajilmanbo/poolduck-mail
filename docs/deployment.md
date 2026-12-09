@@ -12,7 +12,7 @@
 - npm 10+
 - Docker / Docker Compose（Local PostgreSQL 16 与本地应用容器组）
 - PostgreSQL 16（Local 由 `docker-compose.yml` 提供；Staging/Production 数据库与 secrets 策略仍需按对应 Issue 明确）
-- Local 与常规 Staging 部署使用 mock。Staging OCI HTTPS 真实发信仅用于独立批准的窗口。
+- Local 与常规 Staging 发信默认使用 mock。Staging 扫码实发按既有窗口执行。指定账号的常设群发自测使用独立配置，见 [Staging 手册 §3.10](staging-manual.md#310-指定账号群发自测)。
 
 ## 3. 环境变量
 
@@ -37,13 +37,14 @@
   `AUTH_LOGIN_MAX_PER_TENANT` / `AUTH_LOGIN_MAX_PER_IDENTIFIER` /
   `AUTH_LOGIN_MAX_PER_COMPOSITE`
 - `MAIL_PROVIDER`
+- `STAGING_BULK_OCI_ENABLED`（默认 `false`）、`STAGING_BULK_OCI_SCOPE`、`STAGING_BULK_OCI_MAX_MESSAGE_BYTES`。仅在 Staging Backend 注入。启用时扫码保持 `mock/false`。
 - `REAL_MAIL_SEND_ENABLED` / `OCI_EMAIL_REGION` / `OCI_EMAIL_SENDER_COMPARTMENT_ID` / `OCI_EMAIL_FROM_ADDRESS` /
   `OCI_EMAIL_MESSAGE_ID_DOMAIN`（Staging 历史预检已验证四项非秘密值；真实模式须独立启用）
 - `LOG_LEVEL`
 - `CORS_ORIGIN`
 - `TENANT_CONTEXT_ENFORCED`
 
-当前 `MAIL_PROVIDER` 只接受 `mock` 与 `oci_email_delivery_https`。默认 `mock`；未知值启动失败。
+扫码通道的 `MAIL_PROVIDER` 接受 `mock` 与 `oci_email_delivery_https`。默认 `mock`，未知值启动失败。
 OCI 模式要求 `APP_ENV=staging`、`REAL_MAIL_SEND_ENABLED=true` 及有效的 region/approved sender compartment/From/Message-ID domain；
 这些非秘密配置只放在容器运行环境，不落数据库。Local、CI、Production 不可启用。#137 已实现 OCI adapter 与提交标识持久化，
 现已实现 #139 阶段性全局 20 次/秒应用节流。OCI Limits API 返回 `18000/分钟`、`50000/24 小时`、单封 `2008192` 字节，但 compartment 有效 quota 未返回数值，#139 保持开放。本地代码已接通真实 selector；2026-10-14 预置四项 OCI 非秘密参数并重建 Backend，当时实测为 `MAIL_PROVIDER=mock`、`REAL_MAIL_SEND_ENABLED=false`，健康检查返回 200。真实切换须完成当次身份/IAM、备份及回滚预检，并取得独立窗口批准。该应用上限不代表 OCI tenancy 可持续配额，且没有应用侧日上限。#138 结果分类已在本地实现。ADR-019 已取消独立收件地址清单；

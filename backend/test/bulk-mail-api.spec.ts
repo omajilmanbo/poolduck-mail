@@ -4,14 +4,15 @@ import { Test } from '@nestjs/testing';
 import { Prisma } from '@prisma/client';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
-import { randomUUID } from 'node:crypto';
-import { inflateRawSync } from 'node:zlib';
+import { createHmac, randomUUID } from 'node:crypto';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import request from 'supertest';
 import { AuditModule } from '../src/audit/audit.module';
 import { AuthModule } from '../src/auth/auth.module';
 import { BulkMailController } from '../src/bulk-mail/bulk-mail.controller';
 import { BulkMailService } from '../src/bulk-mail/bulk-mail.service';
 import { BulkMailConfirmDto, BulkMailPreviewDto } from '../src/bulk-mail/dto';
+import * as stagingBulk from '../src/bulk-mail/staging-bulk-config';
 import { LocationAccessService } from '../src/location-access/location-access.service';
 import { LocationAccessModule } from '../src/location-access/location-access.module';
 import { PrismaModule } from '../src/prisma.module';
@@ -54,7 +55,7 @@ describe('bulk mail preview, confirmation and records', () => {
   beforeEach(() => {
     process.env = { ...env, APP_ENV: 'test', MAIL_PROVIDER: 'mock', REAL_MAIL_SEND_ENABLED: 'false' };
   });
-  afterEach(() => { process.env = env; });
+  afterEach(() => { jest.restoreAllMocks(); process.env = env; });
 
   it('applies tenant JWT, role and input allowlists to the HTTP endpoints', async () => {
     const { db } = setup();
@@ -92,7 +93,7 @@ describe('bulk mail preview, confirmation and records', () => {
       expect(db.personMapping.findMany).not.toHaveBeenCalled();
       db.user.findFirst.mockResolvedValue(current);
       process.env.APP_ENV = 'staging';
-      await http.get('/api/bulk-mail/recipients').set('Authorization', auth).expect(200, { locations: [] });
+      await http.get('/api/bulk-mail/recipients').set('Authorization', auth).expect(200, { locations: [], delivery_mode: 'mock' });
       await http.post('/api/bulk-mail/preview').set('Authorization', auth)
         .send({ ...draft, tenant_id: randomUUID() }).expect(400);
       await http.post('/api/bulk-mail/confirm').set('Authorization', auth)
@@ -100,6 +101,125 @@ describe('bulk mail preview, confirmation and records', () => {
       await http.get('/api/bulk-mail/records/invalid/content').set('Authorization', auth).expect(400);
       expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
     } finally { await app.close(); }
+  });
+
+  function stagingSetup() {
+    const { db, service } = setup();
+    process.env.APP_ENV = 'staging';
+    const pair = people.slice(0, 2);
+    const selected = pair.map(p => ({ personId: p.id, email: p.email }));
+    const config = { tenantId: user.tenant_id, actorId: user.user_id, locationId: sites[0].id,
+      recipients: selected, routeKey: 'a'.repeat(64), maxMessageBytes: 2_000_000 } as
+      NonNullable<ReturnType<typeof stagingBulk.readStagingBulkConfig>>;
+    const grantKey = stagingBulk.stagingBulkScopeKey(config) + ':' + randomUUID();
+    const consents = pair.map(p => ({ personId: p.id, email: p.email, locationId: p.locationId, stagingGrantKey: grantKey }));
+    const setting = jest.spyOn(stagingBulk, 'readStagingBulkConfig').mockReturnValue(config);
+    db.personMapping.findMany.mockResolvedValue(pair);
+    db.bulkMailConsent.findMany.mockResolvedValue(consents);
+    const realDraft = { ...draft, person_ids: pair.map(p => p.id), subject: '[POOLDUCK TEST] Fictional notice' };
+    return { db, service, config, setting, consents, pair, realDraft };
+  }
+
+  it('binds a new real preview to the exact account, content and one unsplit group; a second preview can form a new batch', async () => {
+    const { db, service, realDraft, config } = stagingSetup();
+    db.mockMailQuota.findUnique.mockResolvedValue({ addressesPerMinute: 1, addressesPerDay: 1 });
+    const first = await service.preview(user, realDraft);
+    expect(first).toMatchObject({ delivery_mode: 'staging_oci', address_count: 2 });
+    expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
+    await expect(service.confirm(user, first.preview_id)).rejects.toThrow();
+    await expect(service.confirm(user, first.preview_id, 'mock')).rejects.toThrow();
+    const submitted = await service.confirm(user, first.preview_id, 'staging_oci');
+    const batch = db.bulkMailBatch.create.mock.calls[0][0].data;
+    expect(batch).toMatchObject({ deliveryMode: 'oci', actorId: user.user_id, tenantId: user.tenant_id,
+      routeKey: expect.any(String), subject: realDraft.subject, body: realDraft.body });
+    expect(batch.routeKey).not.toEqual(config.routeKey);
+    expect(db.bulkMailGroup.createMany.mock.calls[0][0].data).toEqual([expect.objectContaining({ status: 'oci_queued' })]);
+    expect(db.mockMailQuota.findUnique).not.toHaveBeenCalled();
+    db.bulkMailBatch.findFirst.mockResolvedValueOnce({ id: submitted.id, deliveryMode: 'oci' });
+    expect(await service.confirm(user, first.preview_id, 'staging_oci')).toEqual(submitted);
+    const second = await service.preview(user, realDraft);
+    expect((await service.confirm(user, second.preview_id, 'staging_oci')).id).not.toEqual(submitted.id);
+    expect(db.bulkMailBatch.create).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects stale real and legacy mock previews across configuration or consent changes', async () => {
+    const { db, service, config, setting, realDraft, consents } = stagingSetup();
+    setting.mockReturnValue(null);
+    const mock = await service.preview(user, realDraft);
+    // Reproduce the original 031 signed wire format before a delivery mode existed.
+    const original = JSON.parse(inflateRawSync(Buffer.from(mock.preview_id.split('.')[0], 'base64url')).toString());
+    delete original.deliveryMode;
+    const payload = deflateRawSync(JSON.stringify(original)).toString('base64url');
+    const mac = createHmac('sha256', process.env.JWT_SECRET!).update(JSON.stringify([
+      'bulk-mail-v1', 'preview', user.tenant_id, user.user_id, user.role, payload,
+    ])).digest('base64url');
+    const legacyToken = payload + '.' + mac;
+    setting.mockReturnValue(config);
+    for (const token of [mock.preview_id, legacyToken]) {
+      await expect(service.confirm(user, token)).rejects.toThrow();
+      await expect(service.confirm(user, token, 'staging_oci')).rejects.toThrow();
+    }
+    const pending = await service.preview(user, realDraft);
+    setting.mockReturnValue(null);
+    await expect(service.confirm(user, pending.preview_id, 'staging_oci')).rejects.toThrow();
+    setting.mockReturnValue(config);
+    const replacement = stagingBulk.stagingBulkScopeKey(config) + ':' + randomUUID();
+    db.bulkMailConsent.findMany.mockResolvedValue(consents.map(row => ({ ...row, stagingGrantKey: replacement })));
+    await expect(service.confirm(user, pending.preview_id, 'staging_oci')).rejects.toThrow();
+    expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
+    setting.mockReturnValue(null);
+    await expect(service.confirm(user, legacyToken)).resolves.toEqual({ id: original.id });
+  });
+
+  it('rejects an unapproved person, changed raw address, missing grant or wrong subject without creating a batch', async () => {
+    const { db, service, realDraft, consents, pair } = stagingSetup();
+    await expect(service.preview(user, { ...realDraft, subject: 'Fictional notice' })).rejects.toThrow();
+    db.personMapping.findMany.mockResolvedValueOnce([{ ...pair[0], email: pair[0].email.toUpperCase() }, pair[1]]);
+    await expect(service.preview(user, realDraft)).rejects.toThrow();
+    db.personMapping.findMany.mockResolvedValueOnce([pair[0], people[2]]);
+    await expect(service.preview(user, { ...realDraft, person_ids: [pair[0].id, people[2].id] })).rejects.toThrow();
+    db.bulkMailConsent.findMany.mockResolvedValueOnce(consents.map(row => ({ ...row, stagingGrantKey: null })));
+    await expect(service.preview(user, realDraft)).rejects.toThrow();
+    expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
+  });
+
+  it('keeps other sessions on mock and restricts the real recipient tree to the configured, authorized records', async () => {
+    const { db, service, config, realDraft } = stagingSetup();
+    const restricted = await service.recipients(user);
+    expect(restricted.delivery_mode).toEqual('staging_oci');
+    const tree = db.location.findMany.mock.calls[0][0];
+    expect(tree.where).toMatchObject({ id: config.locationId, tenantId: config.tenantId,
+      operatorLocationAssignments: { some: { operatorId: user.user_id } } });
+    expect(tree.select.personMappings.where.id.in).toEqual(config.recipients.map(p => p.personId));
+    for (const other of [{ ...user, user_id: randomUUID() }, { ...user, tenant_id: randomUUID() }]) {
+      expect((await service.recipients(other)).delivery_mode).toEqual('mock');
+      expect((await service.preview(other, realDraft)).delivery_mode).toEqual('mock');
+    }
+  });
+
+  it('preserves the approved address spelling and requires the full grant even for a single recipient', async () => {
+    const { db, service, config, setting, realDraft, consents, pair } = stagingSetup();
+    const email = pair[0].email.toUpperCase();
+    const current = { ...config, recipients: [{ personId: pair[0].id, email }, config.recipients[1]] };
+    setting.mockReturnValue(current);
+    const marker = stagingBulk.stagingBulkScopeKey(current) + ':' + randomUUID();
+    const fullGrant = consents.map(row => ({ ...row, stagingGrantKey: marker }));
+    db.personMapping.findMany.mockResolvedValue([{ ...pair[0], email }]);
+    db.bulkMailConsent.findMany.mockResolvedValueOnce(fullGrant.slice(0, 1)).mockResolvedValue(fullGrant);
+    const selected = { ...realDraft, person_ids: [pair[0].id] };
+    await expect(service.preview(user, selected)).rejects.toThrow();
+    const preview = await service.preview(user, selected);
+    expect(preview).toMatchObject({ person_count: 1, address_count: 1 });
+    await service.confirm(user, preview.preview_id, 'staging_oci');
+    expect(db.bulkMailRecipient.createMany.mock.calls[0][0].data).toEqual([expect.objectContaining({ email })]);
+  });
+
+  it('rejects invalid enabled configuration without silently creating a mock batch', async () => {
+    const { db, service, realDraft, setting } = stagingSetup();
+    setting.mockImplementation(() => { throw new Error('STAGING_BULK_SCOPE_INVALID'); });
+    await expect(service.recipients(user)).rejects.toMatchObject({ status: 503 });
+    await expect(service.preview(user, realDraft)).rejects.toMatchObject({ status: 503 });
+    expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
   });
 
   it('shows two distinct addresses for three people, writes only on final confirmation, and replays the same batch', async () => {
@@ -273,14 +393,16 @@ describe('bulk mail preview, confirmation and records', () => {
     const manager = { ...user, role: 'tenant_manager' };
     const createdAt = new Date();
     const rows = Array.from({length: 26}, (_, i) => ({
-      id: randomUUID(), createdAt, stoppedAt: i === 1 ? createdAt : null,
+      id: randomUUID(), createdAt, stoppedAt: i === 1 ? createdAt : null, deliveryMode: i === 0 ? 'oci' : 'mock',
       eligibilityLossReason: i === 2 ? 'location_revoked' : null, _count: { groups: i === 3 ? 0 : 1 },
     }));
     db.bulkMailBatch.findMany.mockResolvedValueOnce(rows).mockResolvedValueOnce(rows.slice(25));
     const first = await service.records(manager);
     const last = rows[24];
     expect(first.records).toHaveLength(25);
-    expect(first.records[0]).toEqual({ id: rows[0].id, created_at: createdAt.toISOString(), can_stop: true });
+    expect(first.records[0]).toEqual({ id: rows[0].id, created_at: createdAt.toISOString(), can_stop: true,
+      delivery_mode: 'staging_oci' });
+    expect(first.records[1].delivery_mode).toBe('mock');
     expect(first.records.slice(1, 4).map(row => row.can_stop)).toEqual([false, false, false]);
     const second = await service.records(manager, first.next_cursor!);
     expect(second.records).toHaveLength(1);
@@ -289,8 +411,8 @@ describe('bulk mail preview, confirmation and records', () => {
     expect(query.where).toEqual({ tenantId: user.tenant_id, OR: [{ createdAt: { lt: createdAt } },
       { createdAt, id: { lt: last.id } }] });
     expect(query.select).toEqual({
-      id: true, createdAt: true, stoppedAt: true, eligibilityLossReason: true,
-      _count: { select: { groups: { where: { status: { in: ['queued', 'processing'] } } } } },
+      id: true, createdAt: true, deliveryMode: true, stoppedAt: true, eligibilityLossReason: true,
+      _count: { select: { groups: { where: { status: { in: ['queued', 'processing', 'oci_queued', 'oci_processing'] } } } } },
     });
     await expect(service.records(manager, 'bad')).rejects.toThrow();
   });
@@ -322,7 +444,8 @@ describe('bulk mail preview, confirmation and records', () => {
     await expect(service.stop(user, id)).resolves.toEqual({ id });
     expect(db.bulkMailGroup.updateMany).toHaveBeenCalledTimes(2);
     expect(db.bulkMailGroup.updateMany).toHaveBeenCalledWith({
-      where: { tenantId: user.tenant_id, batchId: id, status: 'queued' }, data: { status: 'canceled', scheduledAt: null },
+      where: { tenantId: user.tenant_id, batchId: id, status: { in: ['queued', 'oci_queued'] } },
+      data: { status: 'canceled', scheduledAt: null },
     });
     expect(db.subscription.findFirst).not.toHaveBeenCalled();
     expect(db.auditLog.create).toHaveBeenCalledTimes(1);
