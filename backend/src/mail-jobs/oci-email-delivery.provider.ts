@@ -11,7 +11,7 @@ export type OciMailSubmissionResult = MailProviderSendResult & {
   rfcMessageId: string;
 };
 
-function safeRequestId(value: unknown): string | undefined {
+export function safeOciIdentifier(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 && value.length <= 512
     && /^[A-Za-z0-9._:/-]+$/.test(value) ? value : undefined;
 }
@@ -20,7 +20,7 @@ export function classifyOciSubmitError(error: unknown): Pick<MailProviderSendRes
   if (!(error instanceof common.OciError)) {
     return { disposition: 'unknown', errorCode: 'PROVIDER_OUTCOME_UNKNOWN' };
   }
-  const opcRequestId = safeRequestId(error.opcRequestId);
+  const opcRequestId = safeOciIdentifier(error.opcRequestId);
   const status = error.statusCode;
   if (status === 429 || (status === 400 && ['QuotaExceeded', 'LimitExceeded'].includes(error.serviceCode))) {
     return { disposition: 'transient', errorCode: 'OCI_QUOTA_REJECTED', opcRequestId };
@@ -72,7 +72,7 @@ export class OciEmailDeliveryProvider implements MailProvider {
       const receipt = response.emailSubmittedResponse;
       if (!receipt?.messageId || receipt.messageId.length > 255
         || !receipt.envelopeId || receipt.envelopeId.length > 512
-        || !safeRequestId(response.opcRequestId)
+        || !safeOciIdentifier(response.opcRequestId)
         || !Array.isArray(receipt.suppressedRecipients)) {
         throw new Error('OCI_EMAIL_SUBMIT_RESPONSE_INVALID');
       }

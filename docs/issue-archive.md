@@ -35,7 +35,7 @@ GitHub Issue 是 Scope、状态、验收标准和讨论记录的权威来源；�
 | [#260](https://github.com/omajilmanbo/poolduck-mail/issues/260) | 实现按批发送记录及两项独立展开 | [隔离 mock 验收完成，已关闭](https://github.com/omajilmanbo/poolduck-mail/issues/260#issuecomment-7363391302) | 是，设计已获批准 |
 | [#261](https://github.com/omajilmanbo/poolduck-mail/issues/261) | 将群发记录纳入到期与租户删除处理 | [#264](https://github.com/omajilmanbo/poolduck-mail/pull/264) 已合并，以 #263 的 `3d3dab7` 为比较基线。已完成[本机 PG16 验收](development.md#群发保留与应用回退验收)，含旧版回退、删除后的共享 mock 额度及平台审计查询 | 是，D14 关键变更，见 #264 合并记录 |
 | [#262](https://github.com/omajilmanbo/poolduck-mail/issues/262) | 跑通群发 mock 浏览器到数据库的全流程 | [隔离 mock 验收完成，已关闭](https://github.com/omajilmanbo/poolduck-mail/issues/262#issuecomment-7363393755) · [Q01](testing/business-requirements-matrix.md#Q01) | 是，设计已获批准 |
-| [#285](https://github.com/omajilmanbo/poolduck-mail/issues/285) | 决定 Staging 群发页单次受控 OCI 提交的边界 | [ADR-032 提案](decisions/ADR-032-staging-bulk-mail-window.md) | 是，本次单请求配额例外与回退 |
+| [#285](https://github.com/omajilmanbo/poolduck-mail/issues/285) | 为指定 Staging 账号提供群发页常设自测配置 | [ADR-032 提案](decisions/ADR-032-staging-bulk-mail-self-test.md) | 是，D14 审阅真实批次路由及回执边界 |
 | #85 | 接入经过批准的真实邮件 provider 与投递回执 | ADR-019 Accepted；Staging 已完成一次受控单封并回滚 mock，#141 负面权限、#139 有效配额及 #153 小批量仍跟踪，#146 为可选后续 | 是，每次真实启用仍需独立批准 |
 | #90 | 用 ADR 定义 tenant、location、person 的短业务 ID、内部主键与 location 简化模型 | ADR-007 Accepted，已关闭 | 是，已确认 |
 | #91 | 按批准的 ID ADR 引入 8–12 位 tenant 公共 ID 并迁移登录入口 | 已完成并关闭；纳入本次阶段 PR | 是，涉及认证与数据迁移 |

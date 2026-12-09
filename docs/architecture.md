@@ -218,7 +218,7 @@ flowchart TD
 
 群发流程允许 operator 使用已授权地点。预览与租户、发起人和收件快照绑定，最终确认创建一个可幂等重放的批次。独立处理器对去重后的地址分组，每组向 mock 提交一次。发送记录按批展示日期、收件人和邮件内容。日常保留和整租户清理复用既有调度与平台入口，按租户锁、批次锁及调用闭合证据串行协调。退订独立于批次。群发入口在 Local、测试、CI 与 Staging 的 mock 模式（真实发信关闭）开放，扫码沿用固定模板。设计和浏览器验收见 [ADR-031](decisions/ADR-031-location-bulk-notice.md) 与 [Q01](testing/business-requirements-matrix.md#Q01)。
 
-共享 Staging 群发页的单次 OCI 提交例外正在提案中。收件范围、调用中断及配额选择见 [ADR-032](decisions/ADR-032-staging-bulk-mail-window.md)。
+指定 Staging 账号的常设群发自测已进入架构审阅。按新确认批次选择真实通道、校验最终收件范围以及中断后对账的设计见 [ADR-032](decisions/ADR-032-staging-bulk-mail-self-test.md)。
 
 ### 扫码动作修正与独立补录（ADR-027）
 
