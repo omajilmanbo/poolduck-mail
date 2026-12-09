@@ -50,11 +50,57 @@ function selectAllAndWrite() {
   fireEvent.change(screen.getByLabelText('正文'), { target: { value: body } });
 }
 
+const previewData = { preview_id: 'preview-one', locations: [
+  { id: 'pine', name: '松馆', count: 2 }, { id: 'bamboo', name: '竹馆', count: 1 },
+], person_count: 3, address_count: 2, subject, body };
+
 function previewResponse() {
-  return json({ preview_id: 'preview-one', locations: [
-    { id: 'pine', name: '松馆', count: 2 }, { id: 'bamboo', name: '竹馆', count: 1 },
-  ], person_count: 3, address_count: 2, subject, body });
+  return json({ ...previewData, delivery_mode: 'mock' });
 }
+
+it.each([
+  ['mock', '本次为模拟发送'],
+  ['staging_oci', '本次为真实投递'],
+])('shows the server-selected %s mode before allowing confirmation', async (mode, label) => {
+  const confirm = vi.fn<(options?: RequestInit) => Response>(() => json({ id: 'sent' }));
+  server({
+    '/api/bulk-mail/preview': () => json({ ...previewData, delivery_mode: mode }),
+    '/api/bulk-mail/confirm': confirm,
+  });
+  render(<BulkMailPage />);
+  await screen.findByRole('checkbox', { name: '选择松馆全部人员' });
+  selectAllAndWrite();
+  fireEvent.click(screen.getByRole('button', { name: '确认并发送' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(dialog.getByText(label)).toBeTruthy();
+  const submit = dialog.getByRole<HTMLButtonElement>('button', { name: '提交群发' });
+  expect(submit.disabled).toBe(false);
+  expect(confirm).not.toHaveBeenCalled();
+  fireEvent.click(submit);
+  await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+  expect(JSON.parse(String(confirm.mock.calls[0][0]?.body)))
+    .toEqual({ preview_id: 'preview-one', delivery_mode: mode });
+});
+
+it.each([undefined, 'unexpected'])('blocks confirmation for an unrecognized delivery mode (%s)', async mode => {
+  const confirm = vi.fn(() => json({ id: 'sent' }));
+  server({
+    '/api/bulk-mail/preview': () => json({ ...previewData, delivery_mode: mode }),
+    '/api/bulk-mail/confirm': confirm,
+  });
+  render(<BulkMailPage />);
+  await screen.findByRole('checkbox', { name: '选择松馆全部人员' });
+  selectAllAndWrite();
+  fireEvent.click(screen.getByRole('button', { name: '确认并发送' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(dialog.getByText('无法确认发信模式，请返回后重新预览。')).toBeTruthy();
+  const submit = dialog.getByRole<HTMLButtonElement>('button', { name: '提交群发' });
+  expect(submit.disabled).toBe(true);
+  fireEvent.click(submit);
+  expect(confirm).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByRole('button', { name: '返回修改' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
 
 it('starts empty on each visit, expands without selecting, and fixes selection to individual people', async () => {
   let tree = locations;
@@ -112,7 +158,10 @@ it('uses a server preview, preserves the draft when returning and retries a lost
   expect(JSON.parse(String(preview.mock.calls[0][0]?.body)))
     .toEqual({ person_ids: ['a', 'b', 'c'], subject, body });
   expect(confirm.mock.calls.map(([request]) => JSON.parse(request.body)))
-    .toEqual([{ preview_id: 'preview-one' }, { preview_id: 'preview-one' }]);
+    .toEqual([
+      { preview_id: 'preview-one', delivery_mode: 'mock' },
+      { preview_id: 'preview-one', delivery_mode: 'mock' },
+    ]);
 });
 
 it('shows each batch separately on its Japan date; opening details is independent, lazy and reauthorized', async () => {

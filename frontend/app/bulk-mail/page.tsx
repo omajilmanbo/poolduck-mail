@@ -3,7 +3,7 @@
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiError, createApiClient, isSendAllowed, type BulkLocation, type BulkMailContent,
-  type BulkMailPreview, type BulkRecords,
+  type BulkMailDeliveryMode, type BulkMailPreview, type BulkRecords,
 } from '../../src/api/client';
 import ConfirmationDialog from './ConfirmationDialog';
 import RecipientTree from './RecipientTree';
@@ -170,14 +170,14 @@ export default function BulkMailPage() {
     }
   }
 
-  async function confirm() {
+  async function confirm(mode: BulkMailDeliveryMode) {
     if (!preview || !workspace || confirming.current) return;
     confirming.current = true;
     const revision = generation.current;
     setAction('confirm');
     setError('');
     try {
-      const { id } = await api.confirmBulkMail(preview.value.preview_id);
+      const { id } = await api.confirmBulkMail(preview.value.preview_id, mode);
       if (revision !== generation.current) return;
       setPreview(null);
       setDraft(emptyDraft(workspace.owner));
@@ -250,7 +250,7 @@ export default function BulkMailPage() {
             )}
             <SendingRecords key={workspace.revision} api={api} initial={workspace.records} recentId={submission?.id} onDenied={scopeChanged} />
             {preview && <ConfirmationDialog preview={preview.value} submitting={action === 'confirm'} error={error}
-              onBack={() => { setPreview(null); setError(''); }} onConfirm={() => void confirm()} />}
+              onBack={() => { setPreview(null); setError(''); }} onConfirm={(mode) => void confirm(mode)} />}
           </>
         )}
       </div>

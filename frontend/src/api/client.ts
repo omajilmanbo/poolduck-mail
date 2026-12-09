@@ -77,8 +77,10 @@ export type BulkPerson = { id: string; name: string };
 export type BulkLocation<P = BulkPerson> = { id: string; name: string; people: P[] };
 export type BulkRecordPerson = BulkPerson & { email_masked: string; shared: boolean };
 export type BulkMailContent = { subject: string; body: string };
+export type BulkMailDeliveryMode = 'mock' | 'staging_oci';
 export type BulkMailPreview = BulkMailContent & {
   preview_id: string;
+  delivery_mode?: BulkMailDeliveryMode;
   locations: { id: string; name: string; count: number }[];
   person_count: number;
   address_count: number;
@@ -562,8 +564,10 @@ export function createApiClient(config: ApiClientConfig = {}) {
     getBulkRecipients: () => request<{ locations: BulkLocation[] }>('/api/bulk-mail/recipients', { cache: 'no-store' }),
     previewBulkMail: (body: BulkMailContent & { person_ids: string[] }) =>
       request<BulkMailPreview>('/api/bulk-mail/preview', { method: 'POST', body }),
-    confirmBulkMail: (previewId: string) =>
-      request<{ id: string }>('/api/bulk-mail/confirm', { method: 'POST', body: { preview_id: previewId } }),
+    confirmBulkMail: (previewId: string, deliveryMode: BulkMailDeliveryMode) =>
+      request<{ id: string }>('/api/bulk-mail/confirm', {
+        method: 'POST', body: { preview_id: previewId, delivery_mode: deliveryMode },
+      }),
     stopBulkMail: (id: string) =>
       request<{ id: string }>(`/api/bulk-mail/records/${encodeURIComponent(id)}/stop`, { method: 'POST' }),
     getBulkRecords: (cursor?: string) =>
