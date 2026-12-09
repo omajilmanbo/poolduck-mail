@@ -12,7 +12,7 @@
 
 如果本手册中的任何确认项无法完成，停止部署或 CI/CD 实施，并按“阻塞项报告模板”记录。
 
-2026-10-16 的 Staging OCI HTTPS 单封和回滚仅覆盖当次获批窗口。常规部署和 smoke 前核对目标环境生效的 `MAIL_PROVIDER=mock` 与 `REAL_MAIL_SEND_ENABLED=false`。真实切换须按 [OCI Staging 执行卡](oci-mail-staging-operator-runbook.md) 完成当次预检并另获批准。历史依据见 [准入参考](oci-mail-staging-readiness.md)，排障与重试规则见 [运维手册](operation.md#2-邮件发送失败)。
+2026-10-16 的 Staging OCI HTTPS 单封和回滚仅覆盖当次获批窗口。常规部署和 smoke 前核对 `MAIL_PROVIDER=mock`、`REAL_MAIL_SEND_ENABLED=false`、`STAGING_BULK_OCI_ENABLED=false`。扫码单封真实切换按 [OCI Staging 执行卡](oci-mail-staging-operator-runbook.md) 完成当次预检并另获批准。指定账号常设群发按本手册 §3.10 单独安装和核验。历史依据见 [准入参考](oci-mail-staging-readiness.md)，排障与重试规则见 [运维手册](operation.md#2-邮件发送失败)。
 
 ## 2. 人工确认步骤
 
@@ -597,6 +597,29 @@ test "$(pg_volume)" = "$(cat "$LEGACY/postgres.volume")"
 
 截至 Issues #110–#113 的本地完成范围，本 Runbook 尚未在 Staging 执行。
 
+### 3.10 指定账号群发自测
+
+按 [ADR-032](decisions/ADR-032-staging-bulk-mail-self-test.md) 在 Staging 的受保护配置内绑定负责人、专用租户和虚构人员。先按 §3.4 校验新版本及两个镜像，在群发开关关闭时安装。使用同节的 `dc` 指向已核对的项目与发布归档。
+
+1. 在专用租户确认负责人账号可登录、订阅有效、地点启用。普通 operator 需要该地点授权。用现有人员管理页在该地点创建或核对两条虚构人员记录。姓名、扫码资料和正文均使用虚构数据。私下逐一核对两条记录的原始邮箱、本人同意的用途及邮箱无外部转发。对已有退订或用途许可冲突，保留原记录。
+2. 在 Backend 的私有部署环境设置 `APP_ENV=staging`。保留当前获准的扫码组合（默认 `mock/false`，已批准的 OCI 为 `oci_email_delivery_https/true`），准备资料时保持 `STAGING_BULK_OCI_ENABLED=false`。`STAGING_BULK_OCI_SCOPE` 为单行 JSON，包含 `tenantId`、`actorId`、`locationId` 三个 UUID 和 `recipients` 数组。数组正好有两项，每项为该人员的 `personId` 和逐字核对的 `email`。Compose 的私有 dotenv 值使用单引号包裹 JSON，避免地址内的美元符号被替换。按既有上限核实后填写正整数 `STAGING_BULK_OCI_MAX_MESSAGE_BYTES`，沿用已验证的 `OCI_EMAIL_REGION`、`OCI_EMAIL_SENDER_COMPARTMENT_ID`、`OCI_EMAIL_FROM_ADDRESS` 和 `OCI_EMAIL_MESSAGE_ID_DOMAIN`。保留既有日志、告警与节流。云端无实时剩余额度读数。
+3. 使配置在新 Backend 容器内生效。执行下方 `check`。核对 `actor_authorized=true`、`matching_active_mappings=2`、`opted_out=0`、首次准备时 `existing_consents=0`。私下确认资料后执行 `grant`，要求 `paired=true`、`owned_consents=2`。相同配置可重复执行。其他来源的用途许可会阻止成对登记。此时 `route_configured=false`、`ready=false`。
+
+   ```sh
+   dc exec -T backend node scripts/staging-bulk-access.mjs check
+   dc exec -T backend node scripts/staging-bulk-access.mjs grant
+   ```
+
+4. 启用前记录 `pending_real_groups`、`in_flight_real_groups`、`real_call_reservations`。待领取或在途组非零时，先按批号与历史记录对账。确认可以上线后，仅将 `STAGING_BULK_OCI_ENABLED=true`，按 §3.4 的固定镜像重建后端。使用健康端点、镜像 ID、迁移状态和下方只读检查。要求 `route_configured=true`、`processor_enabled=true`、`ready=true`。现有平台控制台显示全局邮件通道。专用群发通道的启用状态以本节的只读检查为准。使用负责人账号进入群发页，只读核对可选地点、人员与初始零选中状态。验证期间保留上述三个计数，禁止执行会创建发信任务的 smoke 或代点最终确认。常规自动部署脚本仅支持全 mock 配置。
+
+   ```sh
+   dc exec -T backend node scripts/staging-bulk-access.mjs check
+   ```
+
+5. 将镜像 ID、提交、时间、健康状态、控制台的模式标识与计数作为安装回执。`check` 只查询业务库和本容器配置。负责人可随时选择一人或两人，以 `[POOLDUCK TEST]` 开头写标题、填入虚构正文，在原确认弹窗核对范围、地点、人数、标题及正文后亲自提交。在原发送记录查看日期，分别展开收件人和邮件内容。部分抑制和未知结果由运维按同一尝试的 Message-ID、请求 ID 与投递日志对账。公开回执只含汇总，原地址、正文、租户/用户标识与部署私有配置留在受保护处。
+6. 撤销、改换范围或回退前，保留原私有 scope，在新版本 Backend 执行 `dc exec -T backend node scripts/staging-bulk-access.mjs revoke`。这一步同时撤销本配置登记的许可与尚未领取的真实组，保留已领取组、结果、退订及其他来源的许可。随后关闭独立开关、按固定镜像重建并运行 `check`，核对 `owned_consents=0`、`ready=false` 和在途数。按需从原人员管理页停用本次的虚构资料。重新开通时重新登记生成新授权，旧预览与排队记录不会因重开恢复。仅改开关不替代撤销。
+7. 应用回退使用 §3.7 的成对镜像，保留增量迁移和历史。先按上一步停止真实领取并对账，再换旧镜像。旧应用只认旧的 mock 待领取状态。恢复数据库备份时先隔离真实通道及后台领取，用新版本在恢复的库中按原 scope 撤销、对账并核对遗留状态，再放开服务。只读验证可以证明安装状态，真实发送与查收另由负责人记录。
+
 ## 4. 本机复核与后续触发方式
 
 本机隔离项目的命令、故障注入、恢复和留存核对见[演练说明](testing/staging-deploy-rehearsal.md)。后续若采用 `workflow_dispatch`，须另行批准触发与 GitHub Environment 权限，沿用相同部署入口。
@@ -626,7 +649,7 @@ test "$(pg_volume)" = "$(cat "$LEGACY/postgres.volume")"
 - [ ] `app.poolducktest.com` 的 DNS、有效证书和 HTTP→HTTPS 跳转已确认。
 - [ ] Secrets 存放位置已确认，且未写入仓库。
 - [ ] Staging DB 独立，不含真实客户数据。
-- [ ] 常规部署已核对目标环境实际生效的 `MAIL_PROVIDER=mock` 与 `REAL_MAIL_SEND_ENABLED=false`。真实 OCI 窗口须按 [执行卡](oci-mail-staging-operator-runbook.md) 独立批准。
+- [ ] 已核对实际生效的扫码与群发模式。常规部署三个开关为 `mock/false/false`，扫码实发按 [执行卡](oci-mail-staging-operator-runbook.md) 独立批准，指定账号群发自测按 §3.10 留存只读安装回执。
 - [ ] 发布触发方式已人工确认。
 - [ ] Smoke test 已执行或明确记录为实现未完成。
 - [ ] 公网仅可达 Caddy 的 TCP `80`/`443`；`3000`、`3001`、`5432` 不可达，SSH 仍限制为管理员 CIDR。

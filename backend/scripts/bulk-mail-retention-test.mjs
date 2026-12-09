@@ -85,13 +85,15 @@ async function fixture(confirmation = bulk, queuedAddresses = 0) {
   const personCode = code(6);
   const person = await db.personMapping.create({ data: { tenantId, locationId: site.id, personCode, scanCode: personCode,
     personName: 'Synthetic recipient', email: 'shared@example.invalid' } });
-  await db.bulkMailConsent.create({ data: { tenantId, locationId: site.id, personId: person.id, email: person.email } });
+  await db.bulkMailConsent.create({ data: { tenantId, locationId: site.id, personId: person.id, email: person.email },
+    select: { personId: true } });
   const people = [person.id];
   for (let i = 1; i < queuedAddresses; i++) {
     const nextCode = code(6);
     const next = await db.personMapping.create({ data: { tenantId, locationId: site.id, personCode: nextCode,
       scanCode: nextCode, personName: 'Synthetic second', email: 'second@example.invalid' } });
-    await db.bulkMailConsent.create({ data: { tenantId, locationId: site.id, personId: next.id, email: next.email } });
+    await db.bulkMailConsent.create({ data: { tenantId, locationId: site.id, personId: next.id, email: next.email },
+      select: { personId: true } });
     people.push(next.id);
   }
   const draft = { person_ids: people, subject: 'Synthetic notice', body: 'Synthetic message' };
@@ -101,7 +103,7 @@ async function fixture(confirmation = bulk, queuedAddresses = 0) {
   if (queuedAddresses) return { tenantId, code: tenant.tenantCode, person, group: group.id };
   await db.bulkMailGroup.update({ where: { id: group.id }, data: { status: 'accepted' } });
   const attempt = await db.bulkMailAttempt.create({ data: { tenantId, groupId: group.id, status: 'accepted',
-    completedAt: new Date(), providerCallClosedAt: new Date(), targetCount: 1, acceptedCount: 1 } });
+    completedAt: new Date(), providerCallClosedAt: new Date(), targetCount: 1, acceptedCount: 1 }, select: { id: true } });
   await db.bulkMailOptOut.create({ data: { tenantId, email: '  SHARED@example.invalid\t' } });
   return { tenantId, code: tenant.tenantCode, batch: batch.id, group: group.id, attempt: attempt.id, draft, user };
 }

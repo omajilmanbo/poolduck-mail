@@ -29,6 +29,7 @@ describe('OCI global application pacing', () => {
 
     expect(prisma.$queryRawUnsafe).toHaveBeenNthCalledWith(1,
       'SELECT 1::int AS acquired FROM pg_advisory_xact_lock($1::bigint)', 19019139);
+    expect(prisma.$queryRawUnsafe.mock.calls[1][0]).toMatch(/bulk_mail_attempts/);
     expect(prisma.mailDeliveryAttempt.update).toHaveBeenCalledWith({
       where: { id: attemptId, tenantId },
       data: { status: 'invoked', providerInvokedAt: now, rfcMessageId },

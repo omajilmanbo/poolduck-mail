@@ -6,10 +6,12 @@ import { BulkMailController } from './bulk-mail.controller';
 import { BulkMailProcessor } from './bulk-mail-processor.service';
 import { BulkMailService } from './bulk-mail.service';
 import { MockBulkMailProvider } from './mock-bulk-mail.provider';
+import { StagingBulkMailProcessor } from './staging-bulk-processor.service';
+import { StagingBulkOciProvider } from './staging-bulk-oci.provider';
 
 @Module({
   imports: [AuthModule, LocationAccessModule, PrismaModule],
   controllers: [BulkMailController],
-  providers: [BulkMailService, BulkMailProcessor, MockBulkMailProvider],
+  providers: [BulkMailService, BulkMailProcessor, MockBulkMailProvider, StagingBulkMailProcessor, StagingBulkOciProvider],
 })
 export class BulkMailModule {}

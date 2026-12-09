@@ -42,7 +42,11 @@ test('operator confirms three people as one group and reads both history panels'
   expect(response.ok()).toBeTruthy();
   const { id } = await response.json() as { id: string };
   const replay = await page.request.post(api + '/api/bulk-mail/confirm', { data: response.request().postDataJSON() });
-  expect(await replay.json()).toEqual({ id });
+  expect(await replay.json()).toEqual({ id, delivery_mode: 'mock' });
+  const legacyReplay = await page.request.post(api + '/api/bulk-mail/confirm', {
+    data: { preview_id: response.request().postDataJSON().preview_id },
+  });
+  expect(await legacyReplay.json()).toEqual({ id });
   await expect.poll(() => fixture('inspect', tenantCode, id), { timeout: 15_000 }).toMatchObject({
     batches: 1, scanEvents: 0, scanJobs: 0, people: 3, addresses: 2, groups: 1, attempts: [{ targets: 2 }],
   });

@@ -49,6 +49,8 @@
 
 用相同的测试环境配置在仓库根目录执行 `npm --prefix backend run test:bulk-mail-groups`，另行核对 50＋1 分组、并发领取、重试、停发以及响应丢失后的恢复。该检查使用同一 PostgreSQL 实例上的临时数据库。需要观察真实 UTC 分钟切换时，在已构建的 `backend/` 执行 `node scripts/bulk-mail-processor-test.mjs --wait-for-window`，核对每分钟两个地址的模拟限额下三地址分两次完成。
 
+群发入口与扫码通道切换的 HTTP 回归在 `backend/test/bulk-mail-api.spec.ts`。上述组处理测试使用注入的离线桩核对切换前后的批次隔离与回执。再从仓库根目录运行 `node backend/scripts/staging-bulk-access-pg16-test.mjs`，在另一临时库验证两种扫码配置下的用途许可。
+
 ### 群发保留与应用回退验收
 
 在仅供本次验收的本机 PostgreSQL 16 实例配置测试连接，设置 `APP_ENV=test`、`MAIL_PROVIDER=mock`、`REAL_MAIL_SEND_ENABLED=false`。在仓库根目录运行 `npm --prefix backend run test:bulk-mail-retention`。脚本新建随机数据库，先应用首轮迁移并创建甲乙两租户，再升级并验证，最后回收该库。测试通过数据库时钟推进删除窗口。两个环境名在测试进程内切换，始终使用同一个本机临时库。

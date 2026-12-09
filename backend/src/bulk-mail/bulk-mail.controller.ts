@@ -7,7 +7,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { BulkMailService } from './bulk-mail.service';
-import { isBulkMailMockEnabled } from './bulk-mail-mode';
+import { isBulkMailWorkspaceEnabled } from './bulk-mail-mode';
 import { BulkMailConfirmDto, BulkMailPreviewDto, BulkMailRecordsDto } from './dto';
 
 @Controller('api/bulk-mail')
@@ -19,7 +19,7 @@ export class BulkMailController {
   @Get('availability')
   @Header('Cache-Control', 'no-store')
   availability() {
-    return { available: isBulkMailMockEnabled() };
+    return { available: isBulkMailWorkspaceEnabled() };
   }
 
   @Get('recipients')
@@ -36,7 +36,7 @@ export class BulkMailController {
 
   @Post('confirm')
   confirm(@CurrentUser() user: AuthenticatedUserResponse, @Body() body: BulkMailConfirmDto) {
-    return this.bulk.confirm(user, body.preview_id);
+    return this.bulk.confirm(user, body.preview_id, body.delivery_mode);
   }
 
   @Get('records')

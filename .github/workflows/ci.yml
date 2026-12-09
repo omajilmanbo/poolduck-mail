@@ -188,6 +188,12 @@ jobs:
           REAL_MAIL_SEND_ENABLED: 'false'
         run: npm --prefix backend run test:bulk-mail-groups
 
+      - name: Verify scoped bulk grants with both Staging scan configurations on synthetic PG16
+        env:
+          MAIL_PROVIDER: mock
+          REAL_MAIL_SEND_ENABLED: 'false'
+        run: node backend/scripts/staging-bulk-access-pg16-test.mjs
+
   e2e:
     name: Critical E2E (${{ matrix.mail_result }})
     runs-on: ubuntu-latest

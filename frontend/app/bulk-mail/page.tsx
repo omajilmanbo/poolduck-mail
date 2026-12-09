@@ -3,7 +3,7 @@
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiError, createApiClient, isSendAllowed, type BulkLocation, type BulkMailContent,
-  type BulkMailPreview, type BulkRecords,
+  type BulkMailDeliveryMode, type BulkMailPreview, type BulkRecords,
 } from '../../src/api/client';
 import ConfirmationDialog from './ConfirmationDialog';
 import RecipientTree from './RecipientTree';
@@ -15,6 +15,7 @@ type Workspace = {
   locations: BulkLocation[];
   records: BulkRecords;
   canSend: boolean;
+  deliveryMode?: BulkMailDeliveryMode;
 };
 type Draft = BulkMailContent & { owner: string; selected: Set<string>; selectionChanged: boolean };
 type Preview = { owner: string; value: BulkMailPreview; personIds: string[] };
@@ -66,7 +67,7 @@ export default function BulkMailPage() {
         setLoadError('当前环境未开放群发邮件。');
         return;
       }
-      const [{ locations }, records, license] = await Promise.all([
+      const [{ locations, delivery_mode: deliveryMode }, records, license] = await Promise.all([
         api.getBulkRecipients(), api.getBulkRecords(), api.getLicense('cookie-session'),
       ]);
       if (revision !== generation.current) return;
@@ -79,10 +80,11 @@ export default function BulkMailPage() {
         return { ...current, selected, selectionChanged: current.selectionChanged || selected.size !== current.selected.size };
       });
       setPreview((current) => current?.owner === owner && canSend && current.personIds.every((id) => valid.has(id))
+        && (!deliveryMode || deliveryMode === current.value.delivery_mode)
         && current.value.locations.every((old) => locations.some((place) => place.id === old.id && place.name === old.name))
         ? current : null);
       setSubmission((current) => current?.owner === owner && current.locationIds.every((id) => validLocations.has(id)) ? current : null);
-      setWorkspace({ revision, owner, locations, records, canSend });
+      setWorkspace({ revision, owner, locations, records, canSend, deliveryMode });
     } catch (cause) {
       if (revision !== generation.current) return;
       setPreview(null);
@@ -144,7 +146,9 @@ export default function BulkMailPage() {
   }
 
   const titleError = lineBreak.test(draft.subject) ? '标题只接受一行文字。'
-    : [...draft.subject].length > 255 ? '标题最多可填写 255 个字符。' : '';
+    : [...draft.subject].length > 255 ? '标题最多可填写 255 个字符。'
+    : workspace?.deliveryMode === 'staging_oci' && draft.subject && !draft.subject.startsWith('[POOLDUCK TEST]')
+      ? '请在标题开头加上 [POOLDUCK TEST]。' : '';
   const bulkSendDenied = workspace?.owner === subscriptionDeniedFor;
   const ready = workspace?.canSend && !bulkSendDenied && draft.selected.size > 0 && draft.subject.trim() && draft.body.trim() && !titleError;
   async function review(event: FormEvent) {
@@ -158,10 +162,16 @@ export default function BulkMailPage() {
     setDraft({ ...draft, selectionChanged: false });
     try {
       const value = await api.previewBulkMail({ person_ids: personIds, subject: draft.subject, body: draft.body });
-      if (revision === generation.current) setPreview({ owner: workspace.owner, value, personIds });
+      if (revision !== generation.current) return;
+      if (workspace.deliveryMode && value.delivery_mode && workspace.deliveryMode !== value.delivery_mode) {
+        scopeChanged();
+      } else {
+        setPreview({ owner: workspace.owner, value, personIds });
+      }
     } catch (cause) {
       if (revision !== generation.current) return;
       if (cause instanceof ApiError && cause.code === 'SUBSCRIPTION_NOT_SENDABLE') subscriptionDenied(workspace.owner);
+      else if (cause instanceof ApiError && cause.code === 'BULK_DELIVERY_UNAVAILABLE') setError('当前账号未配置群发投递通道。');
       else if (cause instanceof ApiError && [401, 403, 404, 409, 410].includes(cause.status)) scopeChanged();
       else if (cause instanceof ApiError && [400, 413, 422].includes(cause.status)) setError('请检查标题、正文和所选人数。内容过长时，请缩短后再预览。');
       else setError('预览暂时无法加载，请重试。');
@@ -177,7 +187,7 @@ export default function BulkMailPage() {
     setAction('confirm');
     setError('');
     try {
-      const { id } = await api.confirmBulkMail(preview.value.preview_id);
+      const { id } = await api.confirmBulkMail(preview.value.preview_id, preview.value.delivery_mode);
       if (revision !== generation.current) return;
       setPreview(null);
       setDraft(emptyDraft(workspace.owner));
@@ -215,7 +225,9 @@ export default function BulkMailPage() {
                   <h2 id="bulk-write" className="text-lg font-semibold">邮件内容</h2>
                   <div>
                     <label htmlFor="bulk-subject" className="font-medium">标题</label>
-                    <p id="subject-help" className="mb-2 mt-1 text-sm text-slate-600">请填写单行标题。例如：周五接待时间调整。</p>
+                    <p id="subject-help" className="mb-2 mt-1 text-sm text-slate-600">{workspace.deliveryMode === 'staging_oci'
+                      ? '标题须以 [POOLDUCK TEST] 开头。例如：[POOLDUCK TEST] 虚构接待时间调整。'
+                      : '请填写单行标题。例如：周五接待时间调整。'}</p>
                     <input id="bulk-subject" aria-describedby="subject-help" required value={draft.subject}
                       aria-invalid={Boolean(titleError)} onChange={(e) => { setDraft({ ...draft, subject: e.target.value }); setError(''); }}
                       onPaste={(e) => {

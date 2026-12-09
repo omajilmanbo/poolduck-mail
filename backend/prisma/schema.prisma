@@ -455,6 +455,7 @@ model PlatformTenantIdempotency {
 }
 
 model BulkMailConsent {
+  stagingGrantKey String?      @map("staging_grant_key") @db.VarChar(101)
   tenantId   String        @map("tenant_id") @db.Uuid
   personId   String        @map("person_id") @db.Uuid
   locationId String        @map("location_id") @db.Uuid
@@ -477,6 +478,8 @@ model BulkMailOptOut {
 }
 
 model BulkMailBatch {
+  deliveryMode String            @default(dbgenerated("'mock'::character varying")) @map("delivery_mode") @db.VarChar(8)
+  routeKey   String?             @map("route_key") @db.VarChar(64)
   id         String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId   String              @map("tenant_id") @db.Uuid
   actorId    String              @map("actor_id") @db.Uuid
@@ -541,6 +544,12 @@ model BulkMailRecipient {
 }
 
 model BulkMailAttempt {
+  providerInvokedAt DateTime?       @map("provider_invoked_at")
+  rfcMessageId     String?          @map("rfc_message_id") @db.VarChar(255)
+  providerMessageId String?         @map("provider_message_id") @db.VarChar(255)
+  envelopeId       String?          @map("envelope_id") @db.VarChar(512)
+  opcRequestId     String?          @map("opc_request_id") @db.VarChar(512)
+  errorCode        String?          @map("error_code") @db.VarChar(64)
   id                   String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId             String        @map("tenant_id") @db.Uuid
   groupId              String        @map("group_id") @db.Uuid
