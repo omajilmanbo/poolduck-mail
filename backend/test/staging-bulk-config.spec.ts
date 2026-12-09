@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { parseMailProviderConfig } from '../src/mail-jobs/mail-provider.config';
 import { matchesStagingBulkSelection, parseStagingBulkScope, readStagingBulkConfig,
   stagingBulkRouteKey, stagingBulkScopeKey } from '../src/bulk-mail/staging-bulk-config';
 
@@ -12,9 +13,12 @@ const env = { APP_ENV: 'staging', MAIL_PROVIDER: 'mock', REAL_MAIL_SEND_ENABLED:
   OCI_EMAIL_FROM_ADDRESS: address(), OCI_EMAIL_MESSAGE_ID_DOMAIN: 'example.invalid' };
 
 describe('standing Staging group configuration', () => {
-  it('allows only the explicit Staging and mock scan combination', () => {
+  it('keeps the same private group route under either valid Staging scan provider', () => {
     expect(readStagingBulkConfig({})).toBeNull();
     expect(readStagingBulkConfig(env)?.tenantId).toBe(scope.tenantId);
+    const scanOci = { ...env, MAIL_PROVIDER: 'oci_email_delivery_https', REAL_MAIL_SEND_ENABLED: 'true' };
+    expect(parseMailProviderConfig(scanOci).kind).toBe('oci_email_delivery_https');
+    expect(readStagingBulkConfig(scanOci)).toEqual(readStagingBulkConfig(env));
     for (const override of [{ APP_ENV: 'production' }, { APP_ENV: 'local' }, { CI: 'true' },
       { NODE_ENV: 'test' }, { MAIL_PROVIDER: 'oci_email_delivery_https' }, { REAL_MAIL_SEND_ENABLED: 'true' },
       { STAGING_BULK_OCI_ENABLED: 'maybe' }, { STAGING_BULK_OCI_MAX_MESSAGE_BYTES: '0' },

@@ -332,6 +332,21 @@ it('blocks multiline subject pastes and Unicode line separators before requestin
   expect(proceed.disabled).toBe(true);
 });
 
+it('preserves the directory and history when the account has no delivery route', async () => {
+  const fetch = server({
+    '/api/bulk-mail/preview': () => json({ code: 'BULK_DELIVERY_UNAVAILABLE' }, 403),
+    '/api/bulk-mail/records': () => json({ records, next_cursor: null }),
+  });
+  render(<BulkMailPage />);
+  await screen.findByLabelText('标题');
+  selectAllAndWrite();
+  fireEvent.click(screen.getByRole('button', { name: '确认并发送' }));
+  await screen.findByText('当前账号未配置群发投递通道。');
+  expect(screen.getByRole('table', { name: '发送记录' })).toBeTruthy();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(fetch.mock.calls.some(([url]) => url.endsWith('/confirm'))).toBe(false);
+});
+
 it('requests no business data for a platform account', async () => {
   const fetch = server({ '/api/auth/me': () => json({ user: { role: 'platform_admin' } }) });
   render(<BulkMailPage />);

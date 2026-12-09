@@ -25,6 +25,7 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
     tenantId, locationId, personId: p.personId, email: p.email.toLowerCase(), stagingGrantKey: marker,
   })) });
   const env = { APP_ENV: 'staging', NODE_ENV: 'development', CI: 'false', STAGING_BULK_OCI_ENABLED: 'true',
+    MAIL_PROVIDER: 'mock', REAL_MAIL_SEND_ENABLED: 'false',
     STAGING_BULK_OCI_SCOPE: JSON.stringify(scope), STAGING_BULK_OCI_MAX_MESSAGE_BYTES: '200000',
     OCI_EMAIL_REGION: 'ap-tokyo-1', OCI_EMAIL_SENDER_COMPARTMENT_ID: 'ocid1.compartment.oc1..synthetic',
     OCI_EMAIL_FROM_ADDRESS: 'fake@example.invalid', OCI_EMAIL_MESSAGE_ID_DOMAIN: 'example.invalid',
@@ -74,10 +75,18 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
   Object.assign(process.env, env);
   try {
     await assert.rejects(() => service.confirm(user, oldPreview.preview_id));
-    assert.equal((await service.preview(other.user, draft(other.people))).delivery_mode, 'mock');
+    const mockPreview = await service.preview(other.user, draft(other.people));
+    assert.equal(mockPreview.delivery_mode, 'mock');
     await assert.rejects(() => service.preview(user, draft(other.people)));
     await assert.rejects(() => service.preview(user, { ...draft(), subject: 'Missing prefix' }));
     const preview = await newPreview();
+    // Change only the scan selector. This fixture contains injected providers only.
+    process.env.MAIL_PROVIDER = 'oci_email_delivery_https';
+    process.env.REAL_MAIL_SEND_ENABLED = 'true';
+    assert((await service.recipients(other.user)).locations.length > 0);
+    await assert.rejects(() => service.confirm(other.user, mockPreview.preview_id, 'mock'));
+    await assert.rejects(() => service.preview(other.user, draft(other.people)),
+      e => e.getResponse().code === 'BULK_DELIVERY_UNAVAILABLE');
     await assert.rejects(() => service.confirm(user, preview, 'mock'));
     const [one, duplicate] = await Promise.all([confirm(preview), confirm(preview)]);
     assert.deepEqual(one, duplicate);

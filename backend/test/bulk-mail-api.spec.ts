@@ -103,6 +103,79 @@ describe('bulk mail preview, confirmation and records', () => {
     } finally { await app.close(); }
   });
 
+  it.each([['mock', 'false'], ['oci_email_delivery_https', 'true']])(
+    'opens the workspace with %s scans and routes only the authorized operator to grouped OCI', async (provider, enabled) => {
+      // Mount only business routes. No scan client, provider or worker exists in this HTTP fixture.
+      const { db } = setup();
+      const pair = people.slice(0, 2);
+      const scope = { tenantId: user.tenant_id, actorId: user.user_id, locationId: sites[0].id,
+        recipients: pair.map(p => ({ personId: p.id, email: p.email })) };
+      Object.assign(process.env, {
+        APP_ENV: 'staging', NODE_ENV: 'development', CI: 'false', MAIL_PROVIDER: provider, REAL_MAIL_SEND_ENABLED: enabled,
+        STAGING_BULK_OCI_ENABLED: 'true', STAGING_BULK_OCI_SCOPE: JSON.stringify(scope), STAGING_BULK_OCI_MAX_MESSAGE_BYTES: '100000',
+        OCI_EMAIL_REGION: 'ap-tokyo-1', OCI_EMAIL_MESSAGE_ID_DOMAIN: 'example.invalid',
+        OCI_EMAIL_FROM_ADDRESS: 'sender@example.invalid', OCI_EMAIL_SENDER_COMPARTMENT_ID: 'ocid1.compartment.oc1..synthetic',
+      });
+      const grant = stagingBulk.stagingBulkScopeKey(scope) + ':' + randomUUID();
+      db.personMapping.findMany.mockResolvedValue(pair);
+      db.bulkMailConsent.findMany.mockResolvedValue(pair.map(p => ({
+        personId: p.id, email: p.email, locationId: p.locationId, stagingGrantKey: grant,
+      })));
+      const current = { id: user.user_id, role: user.role, tenantId: user.tenant_id, status: 'active',
+        tenant: { tenantCode: 'TEST123456', status: 'active' } };
+      db.user.findFirst.mockResolvedValue(current);
+      db.location.findMany.mockResolvedValue([{ ...sites[0], personMappings: pair }]);
+      const fixture = await Test.createTestingModule({
+        imports: [AuthModule, AuditModule, LocationAccessModule, PrismaModule],
+        controllers: [BulkMailController], providers: [BulkMailService],
+      }).overrideProvider(PrismaService).useValue(db).compile();
+      const app = fixture.createNestApplication();
+      await app.init();
+      try {
+        const client = request(app.getHttpServer());
+        const token = fixture.get(JwtService).sign({ sub: user.user_id, user_id: user.user_id, tenant_id: user.tenant_id,
+          role: user.role, session_id: randomUUID(), token_type: 'access' });
+        const auth = 'Bearer ' + token;
+        const path = '/api/bulk-mail';
+        await client.get(path + '/availability').set('Authorization', auth).expect(200, { available: true });
+        const tree = await client.get(path + '/recipients').set('Authorization', auth).expect(200);
+        expect(tree.body.locations[0].people.map((p: {id: string}) => p.id)).toEqual(scope.recipients.map(p => p.personId));
+        expect(db.location.findMany.mock.calls[0][0].where).toMatchObject({ tenantId: scope.tenantId, id: scope.locationId });
+        await client.get(path + '/records').set('Authorization', auth).expect(200, { records: [], next_cursor: null });
+        const mail = { subject: '[POOLDUCK TEST] Fiction', body: 'Fiction', person_ids: pair.map(p => p.id) };
+        const preview = await client.post(path + '/preview').set('Authorization', auth).send(mail).expect(201);
+        expect(preview.body.delivery_mode).toBe('staging_oci');
+        const confirm = { preview_id: preview.body.preview_id, delivery_mode: preview.body.delivery_mode };
+        const batch = await client.post(path + '/confirm').set('Authorization', auth).send(confirm).expect(201);
+        db.bulkMailBatch.findFirst.mockResolvedValueOnce({ id: batch.body.id });
+        await client.post(path + '/confirm').set('Authorization', auth).send(confirm).expect(201, batch.body);
+        expect(db.bulkMailBatch.create).toHaveBeenCalledTimes(1);
+        expect(db.bulkMailGroup.createMany.mock.calls[0][0].data).toEqual([expect.objectContaining({ status: 'oci_queued' })]);
+
+        delete process.env.OCI_EMAIL_FROM_ADDRESS;
+        await client.get(path + '/availability').set('Authorization', auth).expect(200, { available: true });
+        await client.get(path + '/recipients').set('Authorization', auth).expect(200, tree.body);
+        await client.get(path + '/records').set('Authorization', auth).expect(200);
+        await client.post(path + '/preview').set('Authorization', auth).send(mail).expect(503);
+        await client.post(path + '/confirm').set('Authorization', auth).send(confirm).expect(503);
+        process.env.OCI_EMAIL_FROM_ADDRESS = 'sender@example.invalid';
+
+        // The same user no longer matches the scoped route after its actor is changed.
+        process.env.STAGING_BULK_OCI_SCOPE = JSON.stringify({ ...scope, actorId: randomUUID() });
+        await client.get(path + '/recipients').set('Authorization', auth).expect(200);
+        await client.get(path + '/records').set('Authorization', auth).expect(200);
+        await client.post(path + '/confirm').set('Authorization', auth).send(confirm).expect(409);
+        if (provider === 'mock') {
+          const result = await client.post(path + '/preview').set('Authorization', auth).send(mail).expect(201);
+          expect(result.body.delivery_mode).toBe('mock');
+        } else {
+          const denied = await client.post(path + '/preview').set('Authorization', auth).send(mail).expect(403);
+          expect(denied.body.code).toBe('BULK_DELIVERY_UNAVAILABLE');
+        }
+        expect(db.bulkMailBatch.create).toHaveBeenCalledTimes(1);
+      } finally { await app.close(); }
+    });
+
   function stagingSetup() {
     const { db, service } = setup();
     process.env.APP_ENV = 'staging';
@@ -112,6 +185,8 @@ describe('bulk mail preview, confirmation and records', () => {
       recipients: selected, routeKey: 'a'.repeat(64), maxMessageBytes: 2_000_000 } as
       NonNullable<ReturnType<typeof stagingBulk.readStagingBulkConfig>>;
     const grantKey = stagingBulk.stagingBulkScopeKey(config) + ':' + randomUUID();
+    process.env.STAGING_BULK_OCI_ENABLED = 'true';
+    process.env.STAGING_BULK_OCI_SCOPE = JSON.stringify(config);
     const consents = pair.map(p => ({ personId: p.id, email: p.email, locationId: p.locationId, stagingGrantKey: grantKey }));
     const setting = jest.spyOn(stagingBulk, 'readStagingBulkConfig').mockReturnValue(config);
     db.personMapping.findMany.mockResolvedValue(pair);
@@ -190,7 +265,7 @@ describe('bulk mail preview, confirmation and records', () => {
     const tree = db.location.findMany.mock.calls[0][0];
     expect(tree.where).toMatchObject({ id: config.locationId, tenantId: config.tenantId,
       operatorLocationAssignments: { some: { operatorId: user.user_id } } });
-    expect(tree.select.personMappings.where.id.in).toEqual(config.recipients.map(p => p.personId));
+    expect(new Set(tree.select.personMappings.where.id.in)).toEqual(new Set(config.recipients.map(p => p.personId)));
     for (const other of [{ ...user, user_id: randomUUID() }, { ...user, tenant_id: randomUUID() }]) {
       expect((await service.recipients(other)).delivery_mode).toEqual('mock');
       expect((await service.preview(other, realDraft)).delivery_mode).toEqual('mock');
@@ -217,7 +292,8 @@ describe('bulk mail preview, confirmation and records', () => {
   it('rejects invalid enabled configuration without silently creating a mock batch', async () => {
     const { db, service, realDraft, setting } = stagingSetup();
     setting.mockImplementation(() => { throw new Error('STAGING_BULK_SCOPE_INVALID'); });
-    await expect(service.recipients(user)).rejects.toMatchObject({ status: 503 });
+    await expect(service.recipients(user)).resolves.toHaveProperty('locations');
+    expect(setting).not.toHaveBeenCalled();
     await expect(service.preview(user, realDraft)).rejects.toMatchObject({ status: 503 });
     expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
   });
@@ -374,13 +450,11 @@ describe('bulk mail preview, confirmation and records', () => {
     }
   });
 
-  it('excludes production, real-mail environments and platform administrators', async () => {
+  it('keeps production, unknown environments and platform administrators outside the workspace', async () => {
     const { db, service } = setup();
     await expect(service.recipients({ ...user, role: 'platform_admin' })).rejects.toThrow(ForbiddenException);
-    for (const settings of [{ APP_ENV: 'production' }, { APP_ENV: 'staging', MAIL_PROVIDER: 'oci_email_delivery_https' },
-      { APP_ENV: 'local', MAIL_PROVIDER: 'oci_email_delivery_https' },
-      { APP_ENV: 'local', MAIL_PROVIDER: 'mock', REAL_MAIL_SEND_ENABLED: 'true' }]) {
-      Object.assign(process.env, settings);
+    for (const environment of ['production', 'unknown']) {
+      process.env.APP_ENV = environment;
       await expect(service.records(user)).rejects.toThrow();
       await expect(service.preview(user, draft)).rejects.toThrow();
       await expect(service.confirm(user, 'invalid')).rejects.toThrow();

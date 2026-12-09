@@ -171,6 +171,7 @@ export default function BulkMailPage() {
     } catch (cause) {
       if (revision !== generation.current) return;
       if (cause instanceof ApiError && cause.code === 'SUBSCRIPTION_NOT_SENDABLE') subscriptionDenied(workspace.owner);
+      else if (cause instanceof ApiError && cause.code === 'BULK_DELIVERY_UNAVAILABLE') setError('当前账号未配置群发投递通道。');
       else if (cause instanceof ApiError && [401, 403, 404, 409, 410].includes(cause.status)) scopeChanged();
       else if (cause instanceof ApiError && [400, 413, 422].includes(cause.status)) setError('请检查标题、正文和所选人数。内容过长时，请缩短后再预览。');
       else setError('预览暂时无法加载，请重试。');

@@ -92,6 +92,10 @@ async function exercise(db, pg, other) {
     OCI_EMAIL_REGION: 'us-ashburn-1', OCI_EMAIL_SENDER_COMPARTMENT_ID: 'ocid1.compartment.oc1..synthetic',
     OCI_EMAIL_FROM_ADDRESS: randomUUID() + '@example.invalid', OCI_EMAIL_MESSAGE_ID_DOMAIN: 'example.invalid' };
   assert.equal((await run('check', enabled)).ready, true);
+  const realScan = { ...enabled, MAIL_PROVIDER: 'oci_email_delivery_https', REAL_MAIL_SEND_ENABLED: 'true' };
+  assert.equal((await run('grant', realScan)).ready, true);
+  assert.equal((await run('check', realScan)).paired, true);
+  assert.deepEqual(await consents(), first);
   assert.equal((await run('check', { ...enabled, MAIL_JOB_PROCESSOR_ENABLED: 'false' })).ready, false);
   assert.equal(await db.bulkMailBatch.count(), 0);
   const pending = await seedGroup(db, scope, 'oci', 'oci_queued');
