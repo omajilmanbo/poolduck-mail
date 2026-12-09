@@ -21,7 +21,7 @@ const accepted = () => Response.json({ messageId, envelopeId: 'envelope-1', supp
 
 describe('Staging bulk SubmitEmail with a local transport stub', () => {
   it('submits the two original Bcc targets once and reconciles a partial receipt', async () => {
-    const send = jest.fn(async (_req: HttpRequest) => accepted());
+    const send = jest.fn<Promise<Response>, [HttpRequest]>(async () => accepted());
     const outcome = await submitStagingBulkWithTransport(config, input, { send });
     expect(outcome).toMatchObject({ status: 'partial', targetStates: ['accepted','suppressed'] });
     expect(send).toHaveBeenCalledTimes(1);

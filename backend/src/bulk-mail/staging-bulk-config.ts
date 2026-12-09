@@ -59,7 +59,8 @@ export function matchesStagingBulkSelection(config: StagingBulkConfig, selection
   tenantId: string; actorId: string; subject: string; people: {personId: string; locationId: string; email: string}[];
 }): boolean {
   return selection.tenantId === config.tenantId && selection.actorId === config.actorId
-    && selection.subject.startsWith('[POOLDUCK TEST]') && !/[\r\n\u0000\u2028\u2029]/u.test(selection.subject)
+    && selection.subject.startsWith('[POOLDUCK TEST]') && !selection.subject.includes('\0')
+    && !/[\r\n\u2028\u2029]/u.test(selection.subject)
     && selection.people.length >= 1 && selection.people.length <= 2
     && new Set(selection.people.map(p => p.personId)).size === selection.people.length
     && selection.people.every(p => p.locationId === config.locationId

@@ -34,7 +34,7 @@ async function safeErrorResponse(response: Response): Promise<Response> {
 
 export async function submitStagingBulkWithTransport(config: StagingBulkConfig, input: Input,
   transport: common.HttpClient, stillEnabled: () => boolean = () => true): Promise<Outcome> {
-  if (!input.subject.startsWith('[POOLDUCK TEST]') || /[\r\n\u0000\u2028\u2029]/u.test(input.subject)
+  if (!input.subject.startsWith('[POOLDUCK TEST]') || input.subject.includes('\0') || /[\r\n\u2028\u2029]/u.test(input.subject)
     || !input.body.trim() || !input.bcc.length || input.bcc.length > 2
     || new Set(input.bcc).size !== input.bcc.length
     || !input.bcc.every(address => config.recipients.some(p => p.email === address))

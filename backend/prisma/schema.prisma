@@ -478,7 +478,7 @@ model BulkMailOptOut {
 }
 
 model BulkMailBatch {
-  deliveryMode String            @default("mock") @map("delivery_mode") @db.VarChar(8)
+  deliveryMode String            @default(dbgenerated("'mock'::character varying")) @map("delivery_mode") @db.VarChar(8)
   routeKey   String?             @map("route_key") @db.VarChar(64)
   id         String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId   String              @map("tenant_id") @db.Uuid
