@@ -56,7 +56,7 @@ async function fixture(db, suffix) {
 
 async function dueJob(db, { tenant, location, person }, deliveryMode = 'oci') {
   const keys = { tenantId: tenant.id, locationId: location.id, personMappingId: person.id };
-  const [{ receivedAt }] = await db.$queryRaw`SELECT CURRENT_TIMESTAMP - INTERVAL '1 minute' AS "receivedAt"`;
+  const [{ receivedAt }] = await db.$queryRaw`SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - INTERVAL '1 minute' AS "receivedAt"`;
   const deadline = new Date(receivedAt.getTime() + 10_000);
   const scan = await db.scanEvent.create({ data: {
     ...keys, scanCode: person.scanCode, scanType: 'entry', action: 'entry',
@@ -177,6 +177,8 @@ async function exercise() {
 }
 
 async function checkModePinning(db) {
+  const [session] = await db.$queryRaw`SELECT current_setting('TimeZone') AS zone`;
+  assert.equal(session.zone, 'Asia/Tokyo');
   const first = await fixture(db, '1');
   const other = await fixture(db, '2');
   const mockConfig = { kind: 'mock' };
@@ -202,6 +204,9 @@ async function checkModePinning(db) {
     assert.equal(stored.deliveryMode, mode);
     assert.equal(stored.subject, '【Synthetic tenant】【Synthetic location】からのお知らせ-入室');
     assert.equal(stored.status, 'waiting');
+    assert.equal(stored.sendNotBefore.getTime() - Date.parse(result.server_time), 10_000);
+    assert.deepEqual(stored.cancelUntil, stored.sendNotBefore);
+    await assert.rejects(processJob(mode === 'mock' ? mock : real, stored), { status: 409 });
     const switched = new ScanEventsService(db, new LicenseService(db), audit, locations, mode === 'mock' ? oci : mockConfig);
     assert.equal((await switched.createScanEvent(actor, input, 'synthetic-mode-check')).mail_job_id, stored.id);
     assert.equal((await readJob(db, stored.id)).deliveryMode, mode);
@@ -216,7 +221,10 @@ async function checkModePinning(db) {
     AND status = 'queued' AND scheduled_at <= CURRENT_TIMESTAMP`;
   for (const [stored, processor] of [['mock', real], ['oci', mock], [null, real]]) {
     const job = await dueJob(db, first, stored);
-    if (stored) assert.equal(await legacyClaim(job), 0);
+    if (stored) {
+      await db.mailJob.update({ where: { id: job.id }, data: { scheduledAt: new Date(0) } });
+      assert.equal(await legacyClaim(job), 0);
+    }
     const result = await processJob(processor, job);
     assert.equal(result.status, 'failed');
     assert.equal(result.provider_result.error_message, 'MAIL_MODE_CHANGED');
@@ -238,9 +246,24 @@ async function checkModePinning(db) {
   assert.equal(calls.size, 0);
   assert.equal(sentByMock.length, 0);
   const oldMock = await dueJob(db, first, null);
+  await db.$executeRaw`UPDATE mail_jobs SET scheduled_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + INTERVAL '30 seconds'
+    WHERE id = ${oldMock.id}::uuid`;
+  await assert.rejects(processJob(mock, oldMock), { status: 409 });
+  await db.mailJob.update({ where: { id: oldMock.id }, data: { scheduledAt: new Date(0) } });
   assert.equal((await processJob(mock, oldMock)).status, 'sent');
   assert.deepEqual(sentByMock, [oldMock.id]);
+  const oldWaiting = await dueJob(db, first, null);
+  await db.$executeRaw`UPDATE mail_jobs SET status = 'waiting', retry_count = 0, scheduled_at = NULL,
+    cancel_until = LOCALTIMESTAMP + INTERVAL '10 seconds', send_not_before = LOCALTIMESTAMP + INTERVAL '10 seconds'
+    WHERE id = ${oldWaiting.id}::uuid`;
+  await assert.rejects(processJob(mock, oldWaiting), { status: 409 });
+  await db.$executeRaw`UPDATE mail_jobs SET cancel_until = LOCALTIMESTAMP - INTERVAL '1 second',
+    send_not_before = LOCALTIMESTAMP - INTERVAL '1 second' WHERE id = ${oldWaiting.id}::uuid`;
+  assert.equal((await processJob(mock, oldWaiting)).status, 'sent');
   const positive = await dueJob(db, other);
+  await db.$executeRaw`UPDATE mail_jobs SET status = 'waiting', retry_count = 0, scheduled_at = NULL,
+    send_not_before = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - INTERVAL '1 millisecond'
+    WHERE id = ${positive.id}::uuid`;
   await assert.rejects(real.processQueuedMailJob(first.tenant.id, positive.id, null), { status: 404 });
   assert.equal((await processJob(real, positive)).status, 'sent');
   assert.equal(calls.size, 1);
@@ -257,13 +280,29 @@ async function checkModePinning(db) {
     assertCanSend: status => license.assertCanSend(status),
   };
   const stale = await dueJob(db, other);
+  // Keep a pending retry in the future under both positive and negative session offsets.
+  await db.$executeRaw`UPDATE mail_jobs SET scheduled_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + INTERVAL '30 seconds'
+    WHERE id = ${stale.id}::uuid`;
+  await assert.rejects(processJob(real, stale), { status: 409 });
+  await db.mailJob.update({ where: { id: stale.id }, data: { scheduledAt: new Date(0) } });
   const firstWorker = processJob(worker(db, fake, oci, delayedCheck), stale);
-  await paused.promise;
+  const outcome = Promise.allSettled([firstWorker]);
   try {
-    const later = new Date(Date.now() + 60_000);
-    assert.equal(await mock.recoverStaleProcessingJobs(later), 1);
+    await Promise.race([paused.promise, firstWorker.then(() => assert.fail('worker did not pause'))]);
+    const [stamp] = await db.$queryRaw`SELECT claimed_at BETWEEN (statement_timestamp() AT TIME ZONE 'UTC') - INTERVAL '60 seconds'
+      AND (statement_timestamp() AT TIME ZONE 'UTC') + INTERVAL '1 millisecond' AS fresh FROM mail_jobs WHERE id = ${stale.id}::uuid`;
+    assert.equal(stamp.fresh, true, 'a new OCI claim must carry the UTC database timestamp');
+    const pinned = await readJob(db, stale.id);
+    assert.deepEqual(pinned.deliveryAttempts[0].claimedAt, pinned.claimedAt);
+    assert.equal(await mock.recoverStaleProcessingJobs(), 0, 'a fresh claim must stay with its owner');
+    await db.$executeRaw`UPDATE mail_jobs SET claimed_at = (statement_timestamp() AT TIME ZONE 'UTC') - INTERVAL '61 seconds'
+      WHERE id = ${stale.id}::uuid`;
+    assert.equal(await mock.recoverStaleProcessingJobs(), 1, 'the expired claim must be recovered');
     assert.equal((await processJob(mock, stale)).provider_result.error_message, 'MAIL_MODE_CHANGED');
-  } finally { resume.resolve(); }
+  } finally {
+    resume.resolve();
+    await outcome;
+  }
   await assert.rejects(firstWorker, { status: 409 });
   assert.deepEqual((await readJob(db, stale.id)).deliveryAttempts.map(a => a.status).sort(), ['abandoned', 'blocked']);
   assert(!calls.has(stale.id));
@@ -276,6 +315,9 @@ try {
   assert.equal(Math.floor(version.number / 10000), 16, 'Requires PG16');
   await admin.query(`CREATE DATABASE "${database}"`);
   try {
+    if (process.argv[2] === '--mode-pinning') {
+      await admin.query(`ALTER DATABASE "${database}" SET timezone TO 'Asia/Tokyo'`);
+    }
     url.pathname = '/' + database;
     process.env.DATABASE_URL = url.href;
     execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], {

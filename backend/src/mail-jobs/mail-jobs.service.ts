@@ -225,10 +225,7 @@ export class MailJobsService {
         actorUserId === null,
       );
       if (claimed !== 1) return null;
-      await tx.mailDeliveryAttempt.create({
-        data: { id: attemptId, tenantId, mailJobId, status: 'claimed' },
-      });
-      return tx.mailJob.findFirstOrThrow({
+      const job = await tx.mailJob.findFirstOrThrow({
         where: { id: mailJobId, tenantId, status: 'processing', claimAttemptId: attemptId },
         select: {
           id: true,
@@ -236,11 +233,16 @@ export class MailJobsService {
           subject: true,
           body: true,
           deliveryMode: true,
+          claimedAt: true,
           retryCount: true,
           location: { select: { status: true } },
           personMapping: { select: { status: true } },
         },
       });
+      await tx.mailDeliveryAttempt.create({
+        data: { id: attemptId, tenantId, mailJobId, status: 'claimed', claimedAt: job.claimedAt! },
+      });
+      return job;
     });
 
     if (!mailJob) {
@@ -523,13 +525,15 @@ export class MailJobsService {
       errorCode === 'MAIL_MODE_CHANGED' ? 'none' : undefined);
   }
 
-  async recoverStaleProcessingJobs(staleBefore: Date): Promise<number> {
+  async recoverStaleProcessingJobs(staleBefore?: Date): Promise<number> {
     return this.prisma.$transaction(async tx => {
       const stale = await tx.$queryRaw<Array<{
         id: string; tenantId: string; claimAttemptId: string | null; retryCount: number; sendNotBefore: Date | null;
       }>>`SELECT id, tenant_id AS "tenantId", claim_attempt_id AS "claimAttemptId",
         retry_count AS "retryCount", send_not_before AS "sendNotBefore" FROM mail_jobs
-        WHERE status = 'processing' AND claimed_at <= ${staleBefore}::timestamp
+        WHERE status = 'processing' AND claimed_at <= (
+          COALESCE(${staleBefore ?? null}::timestamptz, statement_timestamp() - INTERVAL '60 seconds')
+          AT TIME ZONE CASE WHEN delivery_mode IS NULL THEN current_setting('TimeZone') ELSE 'UTC' END)
         ORDER BY claimed_at, id LIMIT 20 FOR UPDATE SKIP LOCKED`;
       for (const job of stale) {
         const attempt = job.claimAttemptId

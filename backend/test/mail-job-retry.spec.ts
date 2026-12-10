@@ -1,6 +1,7 @@
 import { ConflictException } from '@nestjs/common';
 import { MailJobsService } from '../src/mail-jobs/mail-jobs.service';
 import { MailProviderConfig } from '../src/mail-jobs/mail-provider.config';
+import * as mockQuota from '../src/mail-jobs/mock-mail-quota';
 
 describe('mail job retry policy', () => {
   const now = new Date('2026-07-23T00:00:00.000Z');
@@ -11,8 +12,14 @@ describe('mail job retry policy', () => {
     egress: { recipients: ['recipient@example.com', 'second@example.invalid'], maxMessageBytes: 2008192 },
   };
 
-  beforeEach(() => jest.useFakeTimers().setSystemTime(now));
-  afterEach(() => jest.useRealTimers());
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(now);
+    jest.spyOn(mockQuota, 'checkMockMailQuota').mockResolvedValue({ admitted: true, now, addressCount: 1 });
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+    jest.useRealTimers();
+  });
 
   it.each([
     [0, 1, '2026-07-23T00:00:30.000Z', 'queued'],
@@ -305,7 +312,7 @@ describe('mail job retry policy', () => {
   function setup(retryCount: number, claim: number, currentStatus = 'queued', toEmail = 'recipient@example.local',
     config: MailProviderConfig = { kind: 'mock' }, deliveryMode: string | null = config.kind === 'mock' ? 'mock' : 'oci') {
     const prisma = {
-      $queryRaw: jest.fn(),
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 'job-1' }]),
       $executeRawUnsafe: jest.fn().mockResolvedValue(claim),
       mailJob: {
         findMany: jest.fn().mockResolvedValue([]),

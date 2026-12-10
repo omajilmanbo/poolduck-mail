@@ -256,7 +256,7 @@ ADR-017 当前契约：
   - 请求包含 `custom_message` / `custom_text` / `mail_body` 等额外字段：返回 `400 Bad Request`
 
 ### POST `/api/mail-jobs/{mail_job_id}/send`
-- 说明：受控处理尚未发送且已经到期的 `queued` 任务。扫码主流程会自动调用，前端不提供人工发送按钮。MVP 使用 sandbox/mock provider，不发送真实邮件。
+- 说明：受控处理已经到期的 `queued` 任务。自动领取与本接口都核对任务创建时的模式及当前全局配置。模式不符时返回 `failed` / `MAIL_MODE_CHANGED`，本次调用不触达 provider。前端沿用扫码主流程。
 - 权限：已登录用户（`tenant_manager` / `operator`）
 - 订阅要求：重试执行时仅 `trial` 或 `active` 可继续；`expired` / `suspended` 将任务安全终止为 `failed` / `SUBSCRIPTION_NOT_SENDABLE`
 - 状态转换：

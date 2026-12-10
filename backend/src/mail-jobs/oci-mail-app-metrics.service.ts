@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import * as common from 'oci-common';
 import * as monitoring from 'oci-monitoring';
 import { PrismaService } from '../prisma.service';
+import { SCAN_DUE_SQL, SCAN_OVERDUE_SQL } from './mail-job-claim.sql';
 
 const NAMESPACE = 'poolduck_staging_mail';
 const PERIOD_MS = 60_000;
@@ -100,14 +101,9 @@ export class OciMailAppMetricsService implements OnModuleInit, OnModuleDestroy {
         ORDER BY "completed_at" DESC, "id" DESC LIMIT 10000
       `, since, now);
       const [backlog] = await this.prisma.$queryRawUnsafe<BacklogRow[]>(`
-        SELECT COALESCE(MAX(GREATEST(0, EXTRACT(EPOCH FROM (
-          CURRENT_TIMESTAMP - CASE WHEN "status" = 'waiting' THEN "send_not_before"
-          ELSE COALESCE("scheduled_at", "created_at") END
-        )) * 1000)), 0)::double precision AS "oldestDueMs"
+        SELECT COALESCE(MAX(GREATEST(0, EXTRACT(EPOCH FROM (${SCAN_OVERDUE_SQL})) * 1000)), 0)::double precision AS "oldestDueMs"
         FROM "mail_jobs"
-        WHERE ("status" = 'waiting' AND "send_not_before" <= CURRENT_TIMESTAMP)
-           OR ("status" = 'queued' AND "scheduled_at" <= CURRENT_TIMESTAMP)
-           OR ("status" = 'queued' AND "scheduled_at" IS NULL AND "send_not_before" IS NULL)
+        WHERE ${SCAN_DUE_SQL}
       `);
       const values = summarizeMailMetrics(rows, Number(backlog?.oldestDueMs ?? 0));
       const response = await this.client.postMetricData({

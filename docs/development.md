@@ -8,7 +8,7 @@
 - Backend：NestJS + Node.js 24 LTS + TypeScript
 - Database：PostgreSQL 16 + Prisma
 - Auth：JWT + RBAC
-- Mail：MVP 仅使用 mock/sandbox provider
+- Mail：本地和 CI 使用 mock 或注入的离线 OCI 桩。Staging 全局模式见 [ADR-033](decisions/ADR-033-global-mail-mode.md)。
 - Test：Vitest / Testing Library、Jest / Supertest、Playwright
 - CI：GitHub Actions
 

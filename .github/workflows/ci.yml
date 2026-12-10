@@ -39,6 +39,13 @@ jobs:
       - name: Test
         run: npm test
 
+      - name: Test with the explicit mock mail configuration
+        env:
+          APP_ENV: test
+          MAIL_PROVIDER: mock
+          REAL_MAIL_SEND_ENABLED: 'false'
+        run: npm test
+
   frontend:
     name: Frontend checks
     runs-on: ubuntu-latest

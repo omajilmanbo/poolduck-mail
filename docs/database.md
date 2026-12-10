@@ -412,7 +412,7 @@ Implementation notes:
 - `20261020030000_index_tenant_staging_purge_foreign_keys` 为 Staging 整租户物理清理涉及的子表外键列增加索引。大租户删除父行时，PostgreSQL 外键检查因此无需反复全表扫描已删除但尚未 vacuum 的子表行。部署此迁移前须结束旧版正在运行的清理事务，迁移完成后再重试 `staging_deleting` 租户。
 - `20261022000000_record_retention_scan_indexes` 增加可空的 provider 调用关闭证明列与 Production 一年到期扫描索引；迁移本身不删除历史。清理功能默认关闭，首次启用前须盘点到期行数、核对告警路由与不可恢复删除边界。索引回滚需停清理器并显式开启数据库会话守卫；调用关闭证明列保留，数据销毁不可回滚。
 
-`20261210010000_global_mail_mode` 为新扫码任务记录 `mail_jobs.delivery_mode`（mock 或 oci）；历史 NULL 在 OCI 模式不领取。数据库守卫仅允许新版事务领取已绑定模式的任务。群发保留批次模式、分组尝试与回执；新 OCI 组使用独立状态，以免回退的旧 worker 领取。升级停止旧专用队列尚未领取的组。弃用的授权键和路由键保留为受 NULL 约束的兼容列，普通用途许可及退订继续有效。详见 [ADR-033](decisions/ADR-033-global-mail-mode.md)。
+`20261210010000_global_mail_mode` 为新扫码任务记录 `mail_jobs.delivery_mode`（mock 或 oci）；历史 NULL 在 OCI 模式不领取。新任务使用同一 PostgreSQL 时刻生成 UTC 等待截止和领取时间；历史 NULL 任务按旧数据库会话时区解读等待和领取时间。新旧任务的重试计划均按 UTC 解读。数据库守卫仅允许新版事务领取已绑定模式的任务。群发保留批次模式、分组尝试与回执；新 OCI 组使用独立状态，以免回退的旧 worker 领取。升级停止旧专用队列尚未领取的组。弃用的授权键和路由键保留为受 NULL 约束的兼容列，普通用途许可及退订继续有效。详见 [ADR-033](decisions/ADR-033-global-mail-mode.md)。
 
 Local migration commands:
 

@@ -189,7 +189,7 @@ describe('Scan Events API', () => {
         }),
       );
       expect(prisma.$queryRawUnsafe).toHaveBeenCalledWith(
-        'SELECT CURRENT_TIMESTAMP AS now',
+        "SELECT CURRENT_TIMESTAMP AT TIME ZONE 'UTC' AS now",
       );
       expect(prisma.personMapping.findFirst).toHaveBeenCalledWith({
         where: {
@@ -242,6 +242,9 @@ describe('Scan Events API', () => {
           body: '山田 太郎 様\n\n区分：入室\n時刻：2026年06月22日 12:04:05（日本時間）\n\n※このメールは入退室メール送信アプリから自動送信されています。\nお心当たりがない場合は、お手数ですが、このメールを破棄してください。',
           templateKey: 'scan_entry_notice_v2',
           deliveryMode: 'mock',
+          createdAt: receivedAt,
+          cancelUntil: new Date(receivedAt.getTime() + 10_000),
+          sendNotBefore: new Date(receivedAt.getTime() + 10_000),
           status: 'waiting',
         },
         select: {
@@ -823,7 +826,7 @@ describe('Scan Events API', () => {
       canceled_at: canceledAt.toISOString(),
     });
     expect(prisma.$executeRawUnsafe).toHaveBeenCalledWith(
-      expect.stringContaining(`date_trunc('milliseconds', CURRENT_TIMESTAMP) < "cancel_until"`),
+      expect.stringMatching(/CURRENT_TIMESTAMP AT TIME ZONE 'UTC'.*END\) < "cancel_until"/s),
       mailJobId,
       tenantId,
       locationId,
