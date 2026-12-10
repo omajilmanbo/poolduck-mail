@@ -403,7 +403,7 @@ export class MailJobsService {
     }
 
     if (isOci && providerResult.disposition !== 'transient') {
-      const permanentCode = providerResult.errorCode === 'OCI_AUTH_REJECTED' || providerResult.errorCode === 'STAGING_MAIL_EGRESS_DENIED'
+      const permanentCode = providerResult.errorCode === 'OCI_AUTH_REJECTED'
         ? providerResult.errorCode : 'OCI_REQUEST_REJECTED';
       const errorCode = providerResult.disposition === 'suppressed' ? 'RECIPIENT_SUPPRESSED'
         : providerResult.disposition === 'permanent' ? permanentCode : 'PROVIDER_OUTCOME_UNKNOWN';

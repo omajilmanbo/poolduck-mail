@@ -15,45 +15,53 @@ const config: OciMailConfig = {
   senderCompartmentId: 'ocid1.compartment.oc1..synthetic',
   fromAddress: 'sender@example.com',
   messageIdDomain: 'mail.example.com',
-  egress: { recipients: ['recipient@example.com', 'second@example.invalid'], maxMessageBytes: 100000 },
 };
 const input = {
   mailJobId: '44444444-4444-4444-8444-444444444444',
   attemptId: '11111111-1111-4111-8111-111111111111',
   toEmail: 'recipient@example.com',
-  subject: '[POOLDUCK TEST] Synthetic subject',
+  subject: 'Synthetic subject',
   body: 'Synthetic plain text',
 };
 
 describe('OCI Email Delivery submission adapter', () => {
-  it('blocks an extra Cc introduced during SDK serialization', async () => {
+  it.each(['extra Cc', 'replaced recipient'])('blocks %s introduced during SDK serialization', async change => {
     const original = EmailDPClient.prototype.submitEmail;
     const spy = jest.spyOn(EmailDPClient.prototype, 'submitEmail').mockImplementation(function (this: EmailDPClient, request) {
-      request.submitEmailDetails.recipients.cc = [{ email: 'unexpected@example.invalid' }];
+      const recipients = request.submitEmailDetails.recipients;
+      if (change === 'extra Cc') recipients.cc = [{ email: 'unexpected@example.invalid' }];
+      else recipients.to![0].email = 'replacement@example.invalid';
       return original.call(this, request);
     });
     const send = jest.fn();
     try {
       const provider = new OciEmailDeliveryProvider(config, guardedScanClient(config, { send }));
-      await expect(provider.send(input)).resolves.toMatchObject({ disposition: 'permanent', errorCode: 'STAGING_MAIL_EGRESS_DENIED' });
+      await expect(provider.send(input)).resolves.toMatchObject({ disposition: 'permanent', errorCode: 'OCI_REQUEST_REJECTED' });
       expect(send).not.toHaveBeenCalled();
     } finally {
       spy.mockRestore();
     }
   });
-  it('checks the serialized To against the test envelope before reaching transport', async () => {
+  it.each(['入室', '退室'])('submits the original %s notification once to its mapped To', async action => {
     const send = jest.fn<Promise<Response>, [common.HttpRequest]>(async () => Response.json({
       messageId: 'receipt', envelopeId: 'envelope', suppressedRecipients: [],
     }, { headers: { 'opc-request-id': 'request' } }));
     const provider = new OciEmailDeliveryProvider(config, guardedScanClient(config, { send }));
-    for (const change of [{ toEmail: 'unlisted@example.invalid' }, { toEmail: input.toEmail.toUpperCase() },
-      { subject: 'No test marker' }, { body: 'x'.repeat(100000) }, { toEmail: input.toEmail + ',second@example.invalid' }]) {
-      expect((await provider.send({ ...input, ...change })).errorCode).toBe('STAGING_MAIL_EGRESS_DENIED');
-    }
-    expect(send).not.toHaveBeenCalled();
-    expect((await provider.send(input)).success).toBe(true);
-    expect(JSON.parse(send.mock.calls[0][0].body).recipients).toEqual({ to: [{ email: input.toEmail }] });
+    const toEmail = 'mapped.person@example.invalid';
+    const subject = `【Poolduck Tenant】【Office A】からのお知らせ-${action}`;
+    const body = `山田 太郎 様\n\n区分：${action}\n時刻：2026年06月22日 12:04:05（日本時間）\n\n※このメールは入退室メール送信アプリから自動送信されています。\nお心当たりがない場合は、お手数ですが、このメールを破棄してください。`;
+    expect((await provider.send({ ...input, toEmail, subject, body })).success).toBe(true);
     expect(send).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(send.mock.calls[0][0].body)).toMatchObject({ recipients: { to: [{ email: toEmail }] }, subject, bodyText: body });
+  });
+
+  it('rejects an address list or a multiline subject before submission', async () => {
+    const submitEmail = jest.fn();
+    const provider = new OciEmailDeliveryProvider(config, { submitEmail });
+    for (const change of [{ toEmail: 'one@example.invalid,two@example.invalid' }, { subject: 'notice\nCc: injected' }]) {
+      expect((await provider.send({ ...input, ...change })).errorCode).toBe('OCI_REQUEST_REJECTED');
+    }
+    expect(submitEmail).not.toHaveBeenCalled();
   });
   it('maps one immutable recipient, plain text and opaque Message-ID with no SDK retry', async () => {
     const submitEmail = jest.fn().mockResolvedValue({

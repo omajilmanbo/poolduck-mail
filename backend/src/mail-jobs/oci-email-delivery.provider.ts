@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { MailProvider, MailProviderSendInput, MailProviderSendResult } from './mail-provider.types';
 import { MailProviderConfig } from './mail-provider.config';
 import { createAttemptMessageId } from './mail-message-id';
-import { assertStagingMailEnvelope } from './staging-mail-egress';
+import { isValidMailSnapshot } from './mail-snapshot';
 
 export type OciMailConfig = Extract<MailProviderConfig, { kind: 'oci_email_delivery_https' }>;
 export type OciSubmitClient = Pick<emaildataplane.EmailDPClient, 'submitEmail'>;
@@ -20,8 +20,7 @@ export function guardedScanClient(config: OciMailConfig, transport: common.HttpC
       let invoked = false;
       const sdk = new emaildataplane.EmailDPClient({ httpClient: { async send(http) {
         if (invoked || http.method !== 'POST' || typeof http.body !== 'string'
-          || Buffer.byteLength(http.body) > config.egress.maxMessageBytes
-          || !isDeepStrictEqual(JSON.parse(http.body), expected)) throw new Error('STAGING_MAIL_EGRESS_DENIED');
+          || !isDeepStrictEqual(JSON.parse(http.body), expected)) throw new Error('OCI_REQUEST_REJECTED');
         invoked = true;
         try {
           const response = await transport.send(http);
@@ -68,7 +67,7 @@ export async function safeErrorResponse(response: Response): Promise<Response> {
 
 export function classifyOciSubmitError(error: unknown): Pick<MailProviderSendResult, 'disposition' | 'errorCode' | 'opcRequestId'> {
   if (error instanceof ScanSubmissionBlocked) {
-    return { disposition: 'permanent', errorCode: 'STAGING_MAIL_EGRESS_DENIED' };
+    return { disposition: 'permanent', errorCode: 'OCI_REQUEST_REJECTED' };
   }
   if (!(error instanceof common.OciError)) {
     return { disposition: 'unknown', errorCode: 'PROVIDER_OUTCOME_UNKNOWN' };
@@ -113,16 +112,9 @@ export class OciEmailDeliveryProvider implements MailProvider {
       subject: input.subject,
       bodyText: input.body,
     };
-    try {
-      assertStagingMailEnvelope(this.config.egress, {
-        to: [input.toEmail], cc: [], bcc: [], subject: input.subject, body: input.body,
-      }, 'scan');
-      if (4096 + 4 * Buffer.byteLength(JSON.stringify(submitEmailDetails)) > this.config.egress.maxMessageBytes) {
-        throw new Error('STAGING_MAIL_EGRESS_DENIED');
-      }
-    } catch {
+    if (!isValidMailSnapshot([input.toEmail], input.subject, input.body)) {
       return { provider: 'oci_email_delivery_https', success: false, disposition: 'permanent',
-        errorCode: 'STAGING_MAIL_EGRESS_DENIED', rfcMessageId };
+        errorCode: 'OCI_REQUEST_REJECTED', rfcMessageId };
     }
     try {
       const response = await this.client.submitEmail({

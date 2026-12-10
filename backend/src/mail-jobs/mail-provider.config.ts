@@ -1,5 +1,4 @@
 import { MailProvider } from './mail-provider.types';
-import { readStagingMailEgress, StagingMailEgress } from './staging-mail-egress';
 
 export const MAIL_PROVIDER_TOKEN = Symbol('MAIL_PROVIDER');
 export const MAIL_PROVIDER_CONFIG_TOKEN = Symbol('MAIL_PROVIDER_CONFIG');
@@ -12,7 +11,6 @@ export type MailProviderConfig =
       senderCompartmentId: string;
       fromAddress: string;
       messageIdDomain: string;
-      egress: StagingMailEgress;
     };
 
 const domainPattern = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
@@ -42,10 +40,7 @@ export function parseMailProviderConfig(env: NodeJS.ProcessEnv): MailProviderCon
     invalid('REAL_MAIL_ENV_NOT_ALLOWED');
   }
   if (env.REAL_MAIL_SEND_ENABLED !== 'true') invalid('REAL_MAIL_SEND_DISABLED');
-  return { ...parseOciIdentity(env), egress: readStagingMailEgress(env) };
-}
 
-function parseOciIdentity(env: NodeJS.ProcessEnv): Omit<Extract<MailProviderConfig, { kind: 'oci_email_delivery_https' }>, 'egress'> {
   const region = env.OCI_EMAIL_REGION ?? '';
   const senderCompartmentId = env.OCI_EMAIL_SENDER_COMPARTMENT_ID ?? '';
   const fromAddress = env.OCI_EMAIL_FROM_ADDRESS ?? '';

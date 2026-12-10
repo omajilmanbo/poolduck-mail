@@ -125,8 +125,6 @@ describe('bulk mail preview, confirmation and records', () => {
       APP_ENV: 'staging', NODE_ENV: 'development', CI: 'false', MAIL_PROVIDER: 'oci_email_delivery_https',
       REAL_MAIL_SEND_ENABLED: 'true', OCI_EMAIL_REGION: 'ap-tokyo-1', OCI_EMAIL_MESSAGE_ID_DOMAIN: 'example.invalid',
       OCI_EMAIL_FROM_ADDRESS: 'sender@example.invalid', OCI_EMAIL_SENDER_COMPARTMENT_ID: 'ocid1.compartment.oc1..synthetic',
-      STAGING_MAIL_TEST_RECIPIENTS: JSON.stringify(['first@example.invalid', 'second@example.invalid']),
-      STAGING_MAIL_MAX_MESSAGE_BYTES: '100000',
     });
   }
 

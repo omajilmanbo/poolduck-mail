@@ -2,15 +2,16 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { OciBulkMailProcessor } from '../dist/bulk-mail/oci-bulk-mail-processor.service.js';
+import { submitOciBulkWithTransport } from '../dist/bulk-mail/oci-bulk-mail.provider.js';
 import { OciMailRateLimiter } from '../dist/mail-jobs/oci-mail-rate-limiter.js';
 import { CLAIM_DUE_MAIL_JOB_SQL } from '../dist/mail-jobs/mail-job-claim.sql.js';
 
 // Called only by the local disposable PG16 fixture. Workers receive this fake
-// provider directly; no Nest application, OCI client or instance identity is constructed.
+// provider directly; the SDK serialization check uses an in-memory HTTP transport.
 export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixture, readyScan) {
   const fixture = await makeFixture(3, true);
   const other = await makeFixture(1);
-  const outside = await makeFixture(2);
+  const outside = await makeFixture(3);
   const { tenantId, people, user } = fixture;
   const oldPreview = await service.preview(user, {
     person_ids: [people[0].id], subject: 'Mock draft', body: 'Synthetic',
@@ -27,7 +28,6 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
   })) });
   const env = { APP_ENV: 'staging', NODE_ENV: 'development', CI: 'false',
     MAIL_PROVIDER: 'oci_email_delivery_https', REAL_MAIL_SEND_ENABLED: 'true',
-    STAGING_MAIL_TEST_RECIPIENTS: JSON.stringify(recipients.map(p => p.email)), STAGING_MAIL_MAX_MESSAGE_BYTES: '200000',
     OCI_EMAIL_REGION: 'ap-tokyo-1', OCI_EMAIL_SENDER_COMPARTMENT_ID: 'ocid1.compartment.oc1..synthetic',
     OCI_EMAIL_FROM_ADDRESS: 'fake@example.invalid', OCI_EMAIL_MESSAGE_ID_DOMAIN: 'example.invalid',
   };
@@ -38,7 +38,7 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
     envelopeId: randomUUID(), opcRequestId: randomUUID(),
   });
   let submit = accepted;
-  const fake = { async submit(_config, input) {
+  const fake = { async submit(config, input) {
     const attempt = await otherDb.bulkMailAttempt.findUniqueOrThrow({ where: { id: input.attemptId } });
     assert.equal(attempt.status, 'invoked');
     assert.equal(attempt.rfcMessageId, input.messageId);
@@ -46,7 +46,7 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
     assert(attempt.providerInvokedAt && !attempt.completedAt && !attempt.providerCallClosedAt);
     assert.equal(Object.keys(attempt.results.targets).length, input.bcc.length);
     calls.push(input);
-    return submit(input);
+    return submit(input, config);
   } };
   const first = new OciBulkMailProcessor(db, fake);
   const second = new OciBulkMailProcessor(otherDb, fake);
@@ -56,7 +56,7 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
     } });
   }
   const draft = (selected = people) => ({ person_ids: selected.map(p => p.id),
-    subject: '[POOLDUCK TEST] Synthetic group', body: 'Fictional content.' });
+    subject: 'Synthetic group', body: 'Fictional content.' });
   const newPreview = async selected => {
     const p = await service.preview(user, draft(selected));
     assert(!Object.hasOwn(p, 'delivery_mode'));
@@ -78,13 +78,6 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
     await assert.rejects(() => service.confirm(user, oldPreview.preview_id));
     const otherPreview = await service.preview(other.user, draft(other.people));
     await assert.rejects(() => service.preview(user, draft(other.people)));
-    const ordinaryTitle = await service.preview(user, { ...draft(), subject: 'Ordinary title' });
-    const ordinaryBatch = await confirm(ordinaryTitle.preview_id);
-    assert.equal((await reach(ordinaryBatch.id, 'stopped')).attempts.length, 0);
-    const outsidePreview = await service.preview(outside.user, draft(outside.people));
-    const mixed = await service.confirm(outside.user, outsidePreview.preview_id);
-    assert.equal((await reach(mixed.id, 'stopped')).attempts.length, 0);
-    assert.equal(calls.length, 0);
     const preview = await newPreview();
     assert((await service.recipients(other.user)).locations.length > 0);
     await assert.rejects(() => service.confirm(user, otherPreview.preview_id));
@@ -254,6 +247,24 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
     await db.personMapping.update({ where: { id: people[0].id }, data: { email: recipients[0].email.toLowerCase() } });
     assert.equal((await reach(changed, 'stopped')).attempts.length, 0);
     assert.equal(calls.length, countInterrupted);
+    const envelopes = [];
+    submit = (input, config) => submitOciBulkWithTransport(config, input, { async send(request) {
+      const details = JSON.parse(request.body);
+      envelopes.push(details);
+      return Response.json({ messageId: details.messageId, envelopeId: randomUUID(), suppressedRecipients: [] },
+        { headers: { 'opc-request-id': randomUUID() } });
+    } });
+    const independent = await service.preview(outside.user, { ...draft(outside.people), subject: '来週の予定' });
+    const confirmed = await service.confirm(outside.user, independent.preview_id);
+    const countBefore = calls.length;
+    assert.equal((await reach(confirmed.id, 'accepted')).attempts.length, 1);
+    assert.equal(calls.length, countBefore + 1);
+    assert.equal(envelopes.length, 1);
+    const [wire] = envelopes;
+    assert.deepEqual(Object.keys(wire.recipients), ['bcc']);
+    assert.deepEqual(wire.recipients.bcc.map(r => r.email).toSorted(), outside.people.map(p => p.email).toSorted());
+    assert.equal(wire.subject, independent.subject);
+    assert.equal(wire.bodyText, independent.body);
     console.log('Global provider on private PG16: signed confirmation, independent tenants, partial/single Bcc, shared OCI pacing, retry cap, unknown/recovery, stop, consent, opt-out and exact-address checks passed with injected provider.');
   } finally {
     for (const [key, value] of Object.entries(previous)) {

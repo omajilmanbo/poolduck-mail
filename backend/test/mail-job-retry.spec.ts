@@ -9,7 +9,6 @@ describe('mail job retry policy', () => {
     kind: 'oci_email_delivery_https', region: 'ap-tokyo-1',
     senderCompartmentId: 'ocid1.compartment.oc1..synthetic',
     fromAddress: 'sender@example.com', messageIdDomain: 'mail.example.com',
-    egress: { recipients: ['recipient@example.com', 'second@example.invalid'], maxMessageBytes: 2008192 },
   };
 
   beforeEach(() => {

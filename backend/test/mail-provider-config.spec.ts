@@ -8,8 +8,6 @@ const validRealConfig: NodeJS.ProcessEnv = {
   OCI_EMAIL_SENDER_COMPARTMENT_ID: 'ocid1.compartment.oc1..synthetic',
   OCI_EMAIL_FROM_ADDRESS: 'sender@example.com',
   OCI_EMAIL_MESSAGE_ID_DOMAIN: 'mail.example.com',
-  STAGING_MAIL_TEST_RECIPIENTS: '["one@example.invalid","two@example.invalid"]',
-  STAGING_MAIL_MAX_MESSAGE_BYTES: '100000',
 };
 
 describe('mail provider configuration', () => {
@@ -31,7 +29,6 @@ describe('mail provider configuration', () => {
       senderCompartmentId: 'ocid1.compartment.oc1..synthetic',
       fromAddress: 'sender@example.com',
       messageIdDomain: 'mail.example.com',
-      egress: { recipients: ['one@example.invalid','two@example.invalid'], maxMessageBytes: 100000 },
     });
   });
 
@@ -63,9 +60,6 @@ describe('mail provider configuration', () => {
     [{ OCI_EMAIL_FROM_ADDRESS: 'sender@example..com' }, 'OCI_EMAIL_FROM_ADDRESS_INVALID'],
     [{ OCI_EMAIL_MESSAGE_ID_DOMAIN: '' }, 'OCI_EMAIL_MESSAGE_ID_DOMAIN_INVALID'],
     [{ OCI_EMAIL_MESSAGE_ID_DOMAIN: 'invalid' }, 'OCI_EMAIL_MESSAGE_ID_DOMAIN_INVALID'],
-    [{ STAGING_MAIL_TEST_RECIPIENTS: '' }, 'STAGING_TEST_RECIPIENTS_INVALID'],
-    [{ STAGING_MAIL_TEST_RECIPIENTS: '["x@example.invalid","X@example.invalid"]' }, 'STAGING_TEST_RECIPIENTS_INVALID'],
-    [{ STAGING_MAIL_MAX_MESSAGE_BYTES: '0' }, 'STAGING_MAIL_SIZE_INVALID'],
   ])('rejects invalid real mail configuration with a safe code', (change, code) => {
     expect(() => parseMailProviderConfig({ ...validRealConfig, ...change })).toThrow(code);
   });

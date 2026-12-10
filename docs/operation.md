@@ -20,7 +20,7 @@
 5. 检查是否有长期停留在 `processing` 的异常任务；原子领取应阻止同一任务并发重复发送
 6. 重试期间订阅失效时，任务应安全终止为 `failed` / `SUBSCRIPTION_NOT_SENDABLE`
 7. 检查收件箱地址格式与域名策略
-8. 平台控制台显示扫码、群发及重试共用的有效模式。扫码任务返回 `MAIL_MODE_CHANGED` 表示与创建时模式不符；先核对既有尝试。Staging 出站因地址、标题或大小拒绝时保留原快照，用户可核实后通过正常入口重新操作。切换与回退见 [Staging 手册 §3.10](staging-manual.md#310-全局发信模式切换与回退)。
+8. 平台控制台显示扫码、群发及重试共用的有效模式。扫码任务返回 `MAIL_MODE_CHANGED` 表示与创建时模式不符；先核对既有尝试。历史出站拒绝保留原终态。需要新通知时由用户通过正常入口按当前业务快照发起。切换与回退见 [Staging 手册 §3.10](staging-manual.md#310-全局发信模式切换与回退)。
    - `sent` 仅表示 OCI 接受提交。只有 OCI 明确拒绝本次提交的 HTTP 429，以及服务错误码为 `QuotaExceeded` 或 `LimitExceeded` 的 HTTP 400，才按 30 秒、2 分钟、10 分钟有限退避。重试耗尽后进入 `failed`。
    - OCI 明确返回的永久请求、认证或配置拒绝，以及收件人 suppression，均进入 `failed`，不重试。
    - OCI 提交返回 HTTP 408、425、499 或 5xx，或遇到超时、断线、回执不完整等无法确认是否接受的情况，进入 `delivery_unknown`。按可用的 Message-ID、envelope ID 和 OCI request ID 人工对账，禁止自动重发或手工改回 `queued`。日志和工单只记录安全原因码与对账所需标识，避免复制收件邮箱、正文、凭据或 SDK 原始请求、响应和错误。
