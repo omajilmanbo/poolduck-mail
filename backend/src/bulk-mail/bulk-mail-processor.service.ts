@@ -110,14 +110,14 @@ export async function checkBulkEligibility(tx: Tx, key: GroupKey) {
         LEFT JOIN person_mappings p ON (p.tenant_id,p.location_id,p.id) = (r.tenant_id,r.location_id,r.person_id)
         LEFT JOIN operator_location_assignments a
           ON (a.tenant_id,a.location_id,a.operator_id) = (r.tenant_id,r.location_id,u.id)
-        LEFT JOIN bulk_mail_consents c ON (c.tenant_id,c.person_id,c.location_id,c.email)
-          = (r.tenant_id,r.person_id,r.location_id,bulk_mail_address_key(r.email))
         WHERE (r.tenant_id,r.batch_id) = (b.tenant_id,b.id)
           AND (l.id IS NULL OR l.status <> 'active' OR l.deleted_at IS NOT NULL
             OR p.id IS NULL OR p.status <> 'active' OR p.deleted_at IS NOT NULL
             OR bulk_mail_address_key(p.email) <> bulk_mail_address_key(r.email)
             OR (b.delivery_mode = 'oci' AND p.email IS DISTINCT FROM r.email)
-            OR c.person_id IS NULL
+            OR (b.requires_legacy_consent AND NOT EXISTS (
+              SELECT 1 FROM bulk_mail_consents c WHERE (c.tenant_id,c.person_id,c.location_id,c.email)
+                = (r.tenant_id,r.person_id,r.location_id,bulk_mail_address_key(r.email))))
             OR (u.role = 'operator' AND a.id IS NULL)
             OR EXISTS (SELECT 1 FROM bulk_mail_opt_outs o
               WHERE o.tenant_id = r.tenant_id AND bulk_mail_address_key(o.email) = bulk_mail_address_key(r.email)))

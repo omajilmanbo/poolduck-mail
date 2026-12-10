@@ -2,7 +2,7 @@
 
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ApiError, createApiClient, isSendAllowed, type BulkLocation, type BulkMailContent,
+  ApiError, createApiClient, isSendAllowed, type BulkLocation, type BulkRecipient, type BulkMailContent,
   type BulkMailPreview, type BulkRecords,
 } from '../../src/api/client';
 import ConfirmationDialog from './ConfirmationDialog';
@@ -16,13 +16,13 @@ type Workspace = {
   records: BulkRecords;
   canSend: boolean;
 };
-type Draft = BulkMailContent & { owner: string; selected: Set<string>; selectionChanged: boolean };
+type Draft = BulkMailContent & { owner: string; selected: Map<string, string>; selectionChanged: boolean };
 type Preview = { owner: string; value: BulkMailPreview; personIds: string[] };
 type Submission = { owner: string; id: string; locationIds: string[] };
 const lineBreak = /[\r\n\u2028\u2029]/u;
 
 function emptyDraft(owner: string): Draft {
-  return { owner, subject: '', body: '', selected: new Set(), selectionChanged: false };
+  return { owner, subject: '', body: '', selected: new Map(), selectionChanged: false };
 }
 
 export default function BulkMailPage() {
@@ -70,15 +70,17 @@ export default function BulkMailPage() {
         api.getBulkRecipients(), api.getBulkRecords(), api.getLicense('cookie-session'),
       ]);
       if (revision !== generation.current) return;
-      const valid = new Set(locations.flatMap((place) => place.people.map((p) => p.id)));
+      const valid = new Map(locations.flatMap(place =>
+        place.people.filter(p => p.eligibility === 'eligible').map(p => [p.id, p.selection_key] as const)));
       const validLocations = new Set(locations.map((place) => place.id));
       const canSend = isSendAllowed(license);
       setDraft((current) => {
         if (current.owner !== owner) return emptyDraft(owner);
-        const selected = new Set([...current.selected].filter((id) => valid.has(id)));
+        const selected = new Map([...current.selected].filter(([id, key]) => valid.get(id) === key));
         return { ...current, selected, selectionChanged: current.selectionChanged || selected.size !== current.selected.size };
       });
-      setPreview((current) => current?.owner === owner && canSend && current.personIds.every((id) => valid.has(id))
+      setPreview((current) => current?.owner === owner && canSend
+        && current.personIds.every((id, index) => valid.get(id) === current.value.selection_keys[index])
         && current.value.locations.every((old) => locations.some((place) => place.id === old.id && place.name === old.name))
         ? current : null);
       setSubmission((current) => current?.owner === owner && current.locationIds.every((id) => validLocations.has(id)) ? current : null);
@@ -125,12 +127,12 @@ export default function BulkMailPage() {
     void reload();
   }, [reload]);
 
-  function selectPeople(ids: string[], checked: boolean) {
+  function selectPeople(people: BulkRecipient[], checked: boolean) {
     setDraft((current) => {
-      const selected = new Set(current.selected);
-      for (const id of ids) {
-        if (checked) selected.add(id);
-        else selected.delete(id);
+      const selected = new Map(current.selected);
+      for (const person of people) {
+        if (checked && person.eligibility === 'eligible') selected.set(person.id, person.selection_key);
+        else selected.delete(person.id);
       }
       return { ...current, selected };
     });
@@ -151,17 +153,26 @@ export default function BulkMailPage() {
     event.preventDefault();
     if (!ready || !workspace || action || preview) return;
     const revision = generation.current;
-    const personIds = [...draft.selected];
+    const personIds = [...draft.selected.keys()];
     setAction('preview');
     setError('');
     setSubmission(null);
     setDraft({ ...draft, selectionChanged: false });
     try {
       const value = await api.previewBulkMail({ person_ids: personIds, subject: draft.subject, body: draft.body });
-      if (revision === generation.current) setPreview({ owner: workspace.owner, value, personIds });
+      if (revision !== generation.current) return;
+      if (value.selection_keys?.length !== personIds.length ||
+        !personIds.every((id, i) => draft.selected.get(id) === value.selection_keys[i])) {
+        scopeChanged();
+        return;
+      }
+      setPreview({ owner: workspace.owner, value, personIds });
     } catch (cause) {
       if (revision !== generation.current) return;
       if (cause instanceof ApiError && cause.code === 'SUBSCRIPTION_NOT_SENDABLE') subscriptionDenied(workspace.owner);
+      else if (cause instanceof ApiError && cause.code === 'BULK_ADDRESS_CONFLICT') {
+        setError('所选人员中有邮箱仅大小写不同，无法一起群发。请核对人员资料后重新选择。');
+      }
       else if (cause instanceof ApiError && [401, 403, 404, 409, 410].includes(cause.status)) scopeChanged();
       else if (cause instanceof ApiError && [400, 413, 422].includes(cause.status)) setError('请检查标题、正文和所选人数。内容过长时，请缩短后再预览。');
       else setError('预览暂时无法加载，请重试。');
@@ -186,7 +197,8 @@ export default function BulkMailPage() {
     } catch (cause) {
       if (revision !== generation.current) return;
       if (cause instanceof ApiError && cause.code === 'SUBSCRIPTION_NOT_SENDABLE') subscriptionDenied(workspace.owner);
-      else if (cause instanceof ApiError && (cause.code === 'BULK_SELECTION_CHANGED' || [400, 401, 403, 404, 410, 422].includes(cause.status))) scopeChanged();
+      else if (cause instanceof ApiError && (['BULK_SELECTION_CHANGED', 'BULK_ADDRESS_CONFLICT'].includes(cause.code ?? '')
+        || [400, 401, 403, 404, 410, 422].includes(cause.status))) scopeChanged();
       else setError('未取得提交结果。可在此重试同一次确认。');
     } finally {
       confirming.current = false;

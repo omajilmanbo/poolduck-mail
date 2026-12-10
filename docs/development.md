@@ -49,7 +49,7 @@
 
 用相同的测试环境配置在仓库根目录执行 `npm --prefix backend run test:bulk-mail-groups`，另行核对 50＋1 分组、并发领取、重试、停发以及响应丢失后的恢复。该检查使用同一 PostgreSQL 实例上的临时数据库。需要观察真实 UTC 分钟切换时，在已构建的 `backend/` 执行 `node scripts/bulk-mail-processor-test.mjs --wait-for-window`，核对每分钟两个地址的模拟限额下三地址分两次完成。
 
-群发工作区、两种角色和全局配置的 HTTP 回归见 `backend/test/bulk-mail-api.spec.ts`。上面的群组检查使用离线桩核验真实类型请求与回执。在相同本机 PG16 环境执行 `node backend/scripts/oci-pacing-pg16-test.mjs --mode-pinning` 可验证扫码新旧任务、重试与回退围栏。
+群发工作区、两种角色和全局配置的 HTTP 回归见 `backend/test/bulk-mail-api.spec.ts`。`test:bulk-mail-groups` 在本机 PG16 使用合成租户及离线 OCI 传输，验证有、无历史登记的两代批次、明确退订、首次领取与重试，并核验组请求与回执。在相同本机 PG16 环境执行 `node backend/scripts/oci-pacing-pg16-test.mjs --mode-pinning` 可验证扫码新旧任务、重试与回退围栏。
 
 ### 群发保留与应用回退验收
 

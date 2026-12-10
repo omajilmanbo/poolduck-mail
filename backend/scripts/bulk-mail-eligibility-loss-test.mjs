@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
 import { Client } from 'pg';
+import { applySyntheticMigrations } from './synthetic-migrations.mjs';
 import { syntheticSeedDatabaseUrls } from './synthetic-subscriptions-test-db.mjs';
 import { PrismaService } from '../dist/prisma.service.js';
 import { BulkMailService } from '../dist/bulk-mail/bulk-mail.service.js';
@@ -16,7 +16,7 @@ const { adminUrl, databaseName, databaseUrl } = syntheticSeedDatabaseUrls(proces
 const code = bytes => randomBytes(bytes).toString('hex').toUpperCase();
 const future = new Date('2099-01-01T00:00:00Z');
 
-async function exercise(db, finishUpgrade) {
+async function exercise(db, sql) {
   const api = new BulkMailService(db, new LocationAccessService(db));
   const mock = new MockBulkMailProvider();
   let calls = 0;
@@ -37,17 +37,17 @@ async function exercise(db, finishUpgrade) {
     const p = await db.personMapping.create({ data: { tenantId, locationId: l.id, personName: 'Test',
       personCode, scanCode: personCode, email: 'shared@example.invalid' } });
     const consent = { tenantId, locationId: l.id, personId: p.id, email: p.email };
-    await db.bulkMailConsent.create({ data: consent, select: { personId: true } });
     const user = { user_id: u.id, role: u.role, tenant_id: tenantId };
     async function confirm(actor = user) {
       const preview = await api.preview(actor, { person_ids: [p.id], subject: 'Notice', body: 'Synthetic content' });
       return (await api.confirm(actor, preview.preview_id)).id;
     }
-    return { tenantId, l, u, p, consent, assignment, confirm };
+    return { tenantId, l, u, p, consent, assignment, confirm, user };
   }
   const f = await fixture();
   const unrelated = await fixture();
   const { tenantId, l, u, p, consent, assignment } = f;
+  await db.bulkMailConsent.create({ data: consent, select: { personId: true } });
   // Reproduce an existing raw preference and an unsettled group from before
   // address keys were introduced. No temporary deletion of preferences.
   const oldBatch = await db.bulkMailBatch.create({ data: { tenantId, actorId: u.id, subject: 'Legacy', body: 'Synthetic' },
@@ -59,18 +59,77 @@ async function exercise(db, finishUpgrade) {
   await db.bulkMailOptOut.create({ data: oldPreference });
   const original = await db.bulkMailBatch.findUniqueOrThrow({ where: { id: oldBatch.id }, select: { eligibilityLossReason: true } });
   assert.equal(original.eligibilityLossReason, null);
-  await finishUpgrade();
+  const priorPolicy = '20261210010000_global_mail_mode';
+  await applySyntheticMigrations(sql, { after: '20261130030000_bulk_mail_tenant_status_trigger', through: priorPolicy });
+  const matching = await fixture();
+  await db.bulkMailConsent.create({ data: matching.consent });
+  // Accepted, failed and still-open calls must keep their exact evidence. A
+  // pre-upgrade queued confirmation keeps its old policy after the migration.
+  const legacy = await db.bulkMailBatch.create({ data: { tenantId: matching.tenantId, actorId: matching.u.id, subject: 'Old policy', body: 'Synthetic' },
+    select: { id: true } });
+  const history = ['accepted', 'failed', 'global_oci_processing'];
+  const historical = await db.bulkMailBatch.create({ data: { tenantId, actorId: u.id, deliveryMode: 'oci',
+    subject: 'History', body: 'Synthetic' }, select: { id: true } });
+  for (const [position, status] of history.entries()) {
+    const g = await db.bulkMailGroup.create({ data: { tenantId, batchId: historical.id, position, status } });
+    await db.bulkMailRecipient.create({ data: { tenantId, batchId: historical.id, groupId: g.id,
+      locationId: l.id, locationName: l.name, personId: randomUUID(), personName: 'Archived', email: 'old' + position + '@example.invalid' } });
+    const open = status === 'global_oci_processing';
+    await db.bulkMailAttempt.create({ data: { tenantId, groupId: g.id, targetCount: 1,
+      status: open ? 'invoked' : status === 'failed' ? 'permanent_rejection' : 'accepted',
+      acceptedCount: status === 'accepted' ? 1 : 0, providerInvokedAt: new Date(0),
+      completedAt: open ? null : new Date(0), providerCallClosedAt: open ? null : new Date(0) } });
+  }
+  const priorGroups = await db.bulkMailGroup.findMany({ where: { batchId: historical.id },
+    orderBy: { position: 'asc' }, include: { attempts: true } });
+  const legacyGroup = await db.bulkMailGroup.create({ data: { tenantId: matching.tenantId, batchId: legacy.id, position: 0 } });
+  await db.bulkMailRecipient.create({ data: { tenantId: matching.tenantId, batchId: legacy.id, groupId: legacyGroup.id,
+    locationId: matching.l.id, locationName: matching.l.name, personId: matching.p.id, personName: matching.p.personName, email: matching.p.email } });
+  assert.equal(await db.bulkMailEligibilityFence.count({ where: { tenantId: unrelated.tenantId } }), 0);
+  const tombstone = await db.tenant.create({ data: { tenantCode: code(5), name: 'Purged', locationLimit: 1,
+    status: 'purged', deletedAt: new Date('2024-01-01Z'), purgeAfter: new Date('2025-01-01Z'),
+    deletedFromStatus: 'active', deletedFromSubscriptionStatus: 'trial' } });
+  // A provisioning transaction still committing while the migration installs
+  // its INSERT trigger must be included in the subsequent backfill.
+  const provisioner = new Client({ connectionString: databaseUrl.href });
+  await provisioner.connect();
+  let upgrade;
+  const provisioned = randomUUID();
+  try {
+    await provisioner.query('BEGIN');
+    await provisioner.query(`INSERT INTO tenants(id, tenant_code, name, location_limit, updated_at)
+      VALUES ($1,$2,'Synthetic concurrent tenant',1,CURRENT_TIMESTAMP)`, [provisioned, code(5)]);
+    upgrade = applySyntheticMigrations(sql, { after: priorPolicy });
+    await waitForBlock(provisioner.processID);
+    await provisioner.query('COMMIT');
+  } finally {
+    await provisioner.end();
+    if (upgrade) await upgrade;
+  }
+  assert.equal(await db.bulkMailEligibilityFence.count({ where: { tenantId: provisioned } }), 1);
+  assert.equal(await db.bulkMailEligibilityFence.count({ where: { tenantId: tombstone.id } }), 0);
+  assert.equal(await db.bulkMailEligibilityFence.count({ where: { tenantId: unrelated.tenantId } }), 1);
+  assert.equal(await db.bulkMailConsent.count({ where: { tenantId: unrelated.tenantId } }), 0);
+  assert.equal(await db.bulkMailConsent.count({ where: consent }), 1);
+  assert.equal((await db.bulkMailBatch.findUniqueOrThrow({ where: { id: oldBatch.id } })).eligibilityLossReason, 'address_opted_out');
+  assert.deepEqual(await db.bulkMailGroup.findMany({ where: { batchId: historical.id },
+    orderBy: { position: 'asc' }, include: { attempts: true } }), priorGroups);
+  assert.equal((await db.bulkMailBatch.findUniqueOrThrow({ where: { id: legacy.id } })).requiresLegacyConsent, true);
   assert.equal(await db.bulkMailOptOut.count({ where: oldPreference }), 1);
   await assert.rejects(f.confirm(), error => error.getStatus() === 409);
   await db.bulkMailOptOut.deleteMany({ where: oldPreference });
+  const current = await matching.confirm();
+  assert.equal((await db.bulkMailBatch.findUniqueOrThrow({ where: { id: current } })).requiresLegacyConsent, false);
+  await db.bulkMailConsent.updateMany({ where: matching.consent, data: { email: 'changed@example.invalid' } });
+  await db.bulkMailConsent.deleteMany({ where: { tenantId: matching.tenantId, personId: matching.p.id } });
+  assert.equal((await db.bulkMailBatch.findUniqueOrThrow({ where: { id: legacy.id } })).eligibilityLossReason, 'consent_revoked');
+  assert.equal((await db.bulkMailBatch.findUniqueOrThrow({ where: { id: current } })).eligibilityLossReason, null);
   await worker.processDueGroups();
-  assert.equal(calls, 0);
+  assert.equal(calls, 1);
+  assert.equal((await group(current)).status, 'accepted');
+  assert.equal((await group(legacy.id)).status, 'stopped');
   assert.equal((await db.bulkMailGroup.findUniqueOrThrow({ where: { id: oldGroup.id } })).status, 'stopped');
   const updateSub = data => db.subscription.update({ where: { tenantId }, data });
-  const unusedTenant = await db.tenant.create({ data: { tenantCode: code(5), name: 'Scan-only tenant', locationLimit: 1,
-    subscription: { create: { status: 'active', plan: 'test', startAt: new Date(0), endAt: future } } } });
-  await db.subscription.update({ where: { tenantId: unusedTenant.id }, data: { status: 'suspended' } });
-  assert.equal(await db.bulkMailEligibilityFence.count({ where: { tenantId: unusedTenant.id } }), 0);
   const updatePerson = data => db.personMapping.update({ where: { id: p.id }, data });
   const stateChanges = {
     assignment: async () => {
@@ -108,16 +167,6 @@ async function exercise(db, finishUpgrade) {
     address: async () => {
       await updatePerson({ email: 'changed@example.invalid' });
       await updatePerson({ email: p.email });
-      await db.bulkMailConsent.create({ data: consent });
-    },
-    consent: async () => {
-      await db.bulkMailConsent.deleteMany({ where: consent });
-      await db.bulkMailConsent.create({ data: consent });
-    },
-    consentChanged: async () => {
-      for (const email of ['new@example.invalid', consent.email]) {
-        await db.bulkMailConsent.updateMany({ where: { tenantId, personId: p.id }, data: { email } });
-      }
     },
     optOut: async () => {
       const data = { tenantId, email: ' \t' + p.email.toUpperCase() + '\r\n ' };
@@ -154,7 +203,7 @@ async function exercise(db, finishUpgrade) {
   // A new confirmation, a manager who did not rely on the revoked assignment, and an unrelated tenant remain usable.
   const manager = await db.user.create({ data: { tenantId, role: 'tenant_manager', email: 'boss@example.invalid', passwordHash: 'synthetic' } });
   const managerBatch = await f.confirm({ user_id: manager.id, tenant_id: tenantId, role: manager.role });
-  const outside = await unrelated.confirm();
+  const outside = await (await fixture()).confirm();
   await stateChanges.assignment();
   const fresh = await f.confirm();
   const otherSite = await db.location.create({ data: { tenantId, locationCode: code(4), name: 'Other' } });
@@ -176,15 +225,54 @@ async function exercise(db, finishUpgrade) {
   await Promise.all([creator.connect(), revoker.connect()]);
   const actor = { user_id: u.id, role: 'operator', tenant_id: tenantId };
   async function waitForBlock(holder) {
-    for (let i = 0; i < 100; i++) {
-      const [state] = await db.$queryRaw`SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-        WHERE ${holder}::int = ANY(pg_blocking_pids(pid))) AS blocked`;
-      if (state.blocked) return;
+    for (let i = 0; i < 250; i++) {
+      const [waiter] = await db.$queryRaw`SELECT pid FROM pg_stat_activity
+        WHERE datname = current_database() AND ${holder}::int = ANY(pg_blocking_pids(pid))`;
+      if (waiter) return waiter.pid;
       await new Promise(resolve => setTimeout(resolve, 10));
     }
-    assert.fail('expected confirmation and revocation to block on the same tenant fence');
+    assert.fail('expected PostgreSQL transaction to wait for the other session');
   }
   try {
+    // Existing tenant backfilled by the migration, first-ever confirmation.
+    // Pause the real service on its final audit INSERT while it holds the
+    // fence. An opt-out that starts now must see and latch the committed batch.
+    assert.equal(await db.bulkMailBatch.count({ where: { tenantId: unrelated.tenantId } }), 0);
+    await creator.query('BEGIN');
+    await creator.query('LOCK TABLE audit_logs IN SHARE MODE');
+    const firstConfirmation = unrelated.confirm();
+    const confirmingPid = await waitForBlock(creator.processID);
+    const preference = 'INSERT INTO bulk_mail_opt_outs(tenant_id,email) VALUES ($1,$2)';
+    const optOut = revoker.query(preference, [unrelated.tenantId, unrelated.p.email]);
+    await waitForBlock(confirmingPid);
+    await creator.query('COMMIT');
+    const [first] = await Promise.all([firstConfirmation, optOut]);
+    await db.bulkMailOptOut.deleteMany({ where: { tenantId: unrelated.tenantId } });
+    const before = calls;
+    await worker.processDueGroups();
+    assert.equal(calls, before);
+    assert.equal((await group(first)).status, 'stopped');
+    assert.equal((await db.bulkMailBatch.findUniqueOrThrow({ where: { id: first } })).eligibilityLossReason, 'address_opted_out');
+
+    // A tenant created after upgrade also has a fence before any bulk or grant
+    // exists. If the opt-out wins, Serializable retries and rejects the entire
+    // confirmation. After the preference is removed, a fresh draft succeeds.
+    const firstTimer = await fixture();
+    assert.equal(await db.bulkMailConsent.count({ where: { tenantId: firstTimer.tenantId } }), 0);
+    assert.equal(await db.bulkMailEligibilityFence.count({ where: { tenantId: firstTimer.tenantId } }), 1);
+    const draft = await api.preview(firstTimer.user, { person_ids: [firstTimer.p.id], subject: 'Race', body: 'Synthetic' });
+    await revoker.query('BEGIN');
+    await revoker.query(preference, [firstTimer.tenantId, firstTimer.p.email.toUpperCase()]);
+    const rejected = assert.rejects(api.confirm(firstTimer.user, draft.preview_id), error => error.getStatus() === 409);
+    await waitForBlock(revoker.processID);
+    await revoker.query('COMMIT');
+    await rejected;
+    assert.equal(await db.bulkMailBatch.count({ where: { tenantId: firstTimer.tenantId } }), 0);
+    await db.bulkMailOptOut.deleteMany({ where: { tenantId: firstTimer.tenantId } });
+    const freshFirst = await firstTimer.confirm();
+    await worker.processDueGroups();
+    assert.equal((await group(freshFirst)).status, 'accepted');
+
     const id = randomUUID();
     const groupId = randomUUID();
     await creator.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
@@ -224,7 +312,7 @@ async function exercise(db, finishUpgrade) {
   }
   assert.equal(await db.mailJob.count(), 0);
   assert.equal(await db.scanEvent.count(), 0);
-  console.log(Object.keys(stateChanges).length + ' revoke/restore cases, late renewal commit, delayed retry, unrelated scope, continuous renewal, rollback, fresh confirmation, scan-only tenant, non-UTC session and both concurrent commit orders passed. Real provider calls: 0.');
+  console.log(Object.keys(stateChanges).length + ' revoke/restore cases, legacy policy and receipts, newly provisioned and backfilled tenant fences, first confirmations racing opt-outs in both commit orders, delayed retry, scope isolation, non-UTC session and assignment races passed. Real provider calls: 0.');
 }
 
 const admin = new Client({ connectionString: adminUrl.href });
@@ -234,23 +322,14 @@ try {
   try {
     process.env.DATABASE_URL = databaseUrl.href;
     process.env.JWT_SECRET = randomUUID();
-    const migrationRoot = new URL('../prisma/migrations/', import.meta.url);
-    const migrations = (await readdir(migrationRoot, { withFileTypes: true })).filter(entry => entry.isDirectory())
-      .map(entry => entry.name).sort();
-    const upgrade = migrations.indexOf('20261130040000_bulk_mail_opt_out_address_key');
-    assert(upgrade > 0);
     const connection = new Client({ connectionString: databaseUrl.href });
     await connection.connect();
-    async function applyMigrations(names) {
-      for (const name of names) {
-        const sql = await readFile(new URL(name + '/migration.sql', migrationRoot), 'utf8');
-        await connection.query(sql);
-      }
-    }
     const db = new PrismaService();
     try {
-      await applyMigrations(migrations.slice(0, upgrade));
-      await exercise(db, () => applyMigrations(migrations.slice(upgrade)));
+      const version = Number((await connection.query('SHOW server_version_num')).rows[0].server_version_num);
+      assert.equal(Math.floor(version / 10000), 16);
+      await applySyntheticMigrations(connection, { through: '20261130030000_bulk_mail_tenant_status_trigger' });
+      await exercise(db, connection);
     } finally { await db.$disconnect(); await connection.end(); }
   } finally { await admin.query('DROP DATABASE "' + databaseName + '"'); }
 } finally { await admin.end(); }

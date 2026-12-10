@@ -52,7 +52,6 @@ async function exercise(db, otherDb) {
         personName: 'Synthetic ' + i, email: 'user' + (shared && i === 2 ? 0 : i) + '@example.invalid' };
     });
     await db.personMapping.createMany({ data: people });
-    await db.bulkMailConsent.createMany({ data: people.map(p => ({ personId: p.id, tenantId, locationId, email: p.email })) });
     const user = { tenant_id: tenantId, user_id: actorId, role: 'operator' };
     const { preview_id } = await service.preview(user, { person_ids: people.map(p => p.id), subject, body });
     const { id } = await service.confirm(user, preview_id);
@@ -64,6 +63,7 @@ async function exercise(db, otherDb) {
   function reset() { calls.length = 0; submit = input => mock.submit(input); }
 
   const shared = await batch(3, true);
+  assert.equal(await db.bulkMailConsent.count({ where: { tenantId: shared.tenantId } }), 0);
   await Promise.all([processor.processDueGroups(), second.processDueGroups()]);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].bcc.toSorted(), ['user0@example.invalid', 'user1@example.invalid']);
@@ -252,7 +252,8 @@ async function exercise(db, otherDb) {
     location: b => db.location.update({ where: { id: b.locationId }, data: { status: 'inactive' } }),
     person: b => db.personMapping.update({ where: { id: b.people[0].id }, data: { status: 'inactive' } }),
     email: b => db.personMapping.update({ where: { id: b.people[0].id }, data: { email: 'changed@example.invalid' } }),
-    consent: b => db.bulkMailConsent.deleteMany({ where: { tenantId: b.tenantId } }),
+    legacyMissingConsent: b => db.bulkMailBatch.update({ where: { id: b.id, tenantId: b.tenantId },
+      data: { requiresLegacyConsent: true } }),
     optOut: b => db.bulkMailOptOut.create({ data: { tenantId: b.tenantId, email: b.people[0].email.toUpperCase() } }),
     foreignPerson: b => db.bulkMailRecipient.updateMany({ where: { batchId: b.id }, data: { personId: foreign.people[0].id } }),
     foreignLocation: b => db.bulkMailRecipient.updateMany({ where: { batchId: b.id }, data: { locationId: foreign.locationId } }),
@@ -287,7 +288,7 @@ async function exercise(db, otherDb) {
   await second.processDueGroups();
   assert.equal((await groups(retryOptOut))[0].status, 'stopped');
   assert.equal(calls.length, 1);
-  console.log('Retry cancellation, 14 pre-call gates, revoked second group and opt-out before retry passed. Real provider calls: 0.');
+  console.log('Mock first call and retries without consent rows, retry cancellation, scope gates, revoked second group and opt-out before retry passed. Real provider calls: 0.');
 
   reset();
   const near = await batch();

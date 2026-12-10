@@ -116,6 +116,19 @@ describe('bulk mail preview, confirmation and records', () => {
       db.bulkMailBatch.findFirst.mockResolvedValueOnce(receipt.body);
       await http.post('/api/bulk-mail/confirm').set('Authorization', auth).send(confirm).expect(201, receipt.body);
       expect(db.bulkMailBatch.create).toHaveBeenCalledTimes(1);
+
+      // A near-limit request keeps the original three fields. Per-person
+      // versions travel only in the response and never enlarge the signed token.
+      const many = Array.from({ length: 2500 }, () => ({ ...people[0], id: randomUUID() }));
+      const largeDraft = { ...draft, person_ids: many.map(p => p.id) };
+      expect(Buffer.byteLength(JSON.stringify(largeDraft))).toBeGreaterThan(95 * 1024);
+      db.personMapping.findMany.mockResolvedValue(many);
+      const large = await http.post('/api/bulk-mail/preview').set('Authorization', auth).send(largeDraft).expect(201);
+      expect(large.body.selection_keys).toHaveLength(many.length);
+      expect(large.body.address_count).toBe(1);
+      const finalRequest = { preview_id: large.body.preview_id };
+      expect(Buffer.byteLength(JSON.stringify(finalRequest))).toBeLessThan(100 * 1024);
+      await http.post('/api/bulk-mail/confirm').set('Authorization', auth).send(finalRequest).expect(201);
     } finally { await app.close(); }
   });
 
@@ -144,13 +157,13 @@ describe('bulk mail preview, confirmation and records', () => {
     for (const actor of actors) {
       expect(await service.recipients(actor)).toEqual({ locations: [] });
       const preview = await service.preview(actor, draft);
-      expect(Object.keys(preview).sort()).toEqual(['address_count', 'body', 'locations', 'person_count', 'preview_id', 'subject']);
+      expect(Object.keys(preview).sort()).toEqual(['address_count', 'body', 'locations', 'person_count', 'preview_id', 'selection_keys', 'subject']);
       expect(preview.locations).toHaveLength(2);
       expect(preview).toMatchObject({ person_count: 3, address_count: 2, subject: draft.subject });
       const due = await service.confirm(actor, preview.preview_id);
       expect(due).toEqual({ id: expect.any(String) });
       const data = db.bulkMailBatch.create.mock.lastCall[0].data;
-      expect(data).toMatchObject({ tenantId: actor.tenant_id, actorId: actor.user_id });
+      expect(data).toMatchObject({ tenantId: actor.tenant_id, actorId: actor.user_id, requiresLegacyConsent: false });
       expect(data.deliveryMode ?? 'mock').toBe(expectedBatchMode);
       expect(data).not.toHaveProperty('routeKey');
       expect(db.bulkMailGroup.createMany.mock.lastCall[0].data[0].status)
@@ -180,10 +193,10 @@ describe('bulk mail preview, confirmation and records', () => {
     expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
   });
 
-  it('rejects unconfirmed cross-mode and retired scoped tokens, keeping old mock previews in mock', async () => {
+  it('requires fresh previews across policy and mode changes and replays previously confirmed receipts', async () => {
     const { db, service } = setup();
     const mock = await service.preview(user, draft);
-    const original = JSON.parse(inflateRawSync(Buffer.from(mock.preview_id.split('.')[0], 'base64url')).toString());
+    const original = JSON.parse(inflateRawSync(Buffer.from(mock.preview_id.split('.').at(-2)!, 'base64url')).toString());
     delete original.deliveryMode;
     function tokenFor(value: unknown, purpose: string) {
       const payload = deflateRawSync(JSON.stringify(value)).toString('base64url');
@@ -200,16 +213,16 @@ describe('bulk mail preview, confirmation and records', () => {
     }
     const current = await service.preview(user, draft);
     expect(current.preview_id.startsWith('global-oci.')).toBe(true);
-    const [, payload, mac] = current.preview_id.split('.');
-    const oldSignature = createHmac('sha256', process.env.JWT_SECRET!).update(JSON.stringify([
-      'bulk-mail-v1', 'preview-oci', user.tenant_id, user.user_id, user.role, payload,
-    ])).digest('base64url');
-    expect(mac).not.toBe(oldSignature);
+    const legacyGlobal = 'global-oci.' + tokenFor({ ...original, deliveryMode: 'oci' }, 'preview-global-oci');
+    await expect(service.confirm(user, legacyGlobal)).rejects.toMatchObject({ status: 409 });
     process.env.MAIL_PROVIDER = 'mock';
     process.env.REAL_MAIL_SEND_ENABLED = 'false';
     await expect(service.confirm(user, current.preview_id)).rejects.toMatchObject({ status: 409 });
     expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
-    expect(await service.confirm(user, legacyMock)).toEqual({ id: original.id });
+    await expect(service.confirm(user, legacyMock)).rejects.toMatchObject({ status: 409 });
+    db.bulkMailBatch.findFirst.mockResolvedValue({ id: original.id });
+    for (const prior of [legacyMock, legacyGlobal]) expect(await service.confirm(user, prior)).toEqual({ id: original.id });
+    expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
   });
 
   it('keeps reads available while an invalid global mail configuration prevents new work', async () => {
@@ -234,7 +247,7 @@ describe('bulk mail preview, confirmation and records', () => {
     const changed = [exact[0], exact[1], people[2]];
     db.personMapping.findMany.mockResolvedValue(changed);
     await expect(service.confirm(user, preview.preview_id)).rejects.toMatchObject({ status: 409 });
-    await expect(service.preview(user, draft)).rejects.toMatchObject({ status: 409 });
+    await expect(service.preview(user, draft)).rejects.toMatchObject({ status: 409, response: { code: 'BULK_ADDRESS_CONFLICT' } });
     expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
     db.personMapping.findMany.mockResolvedValue(exact);
     await service.confirm(user, preview.preview_id);
@@ -248,7 +261,7 @@ describe('bulk mail preview, confirmation and records', () => {
     expect(preview).toMatchObject({ person_count: 3, address_count: 2, subject: draft.subject, body: draft.body,
       locations: expect.arrayContaining([{ ...sites[0], count: 2 }, { ...sites[1], count: 1 }]) });
     expect(JSON.stringify(preview)).not.toContain('@example.test');
-    const signedFields = JSON.parse(inflateRawSync(Buffer.from(preview.preview_id.split('.')[0], 'base64url')).toString());
+    const signedFields = JSON.parse(inflateRawSync(Buffer.from(preview.preview_id.split('.').at(-2)!, 'base64url')).toString());
     expect(JSON.stringify(signedFields)).not.toMatch(/@example.test|Person 0|East/);
     expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
     const result = await service.confirm(user, preview.preview_id);
@@ -264,7 +277,7 @@ describe('bulk mail preview, confirmation and records', () => {
     expect(JSON.stringify(db.auditLog.create.mock.calls)).not.toMatch(/@example.test|Friday hours|First line/);
   });
 
-  it.each(['scope', 'changed address', 'consent', 'opt-out', 'subscription', 'actor'])(
+  it.each(['scope', 'changed address', 'opt-out', 'subscription', 'actor'])(
     'requires a fresh eligible selection on confirm after a change in %s', async reason => {
       const { db, service } = setup();
       const { preview_id } = await service.preview(user, draft);
@@ -272,10 +285,8 @@ describe('bulk mail preview, confirmation and records', () => {
       if (reason === 'changed address') {
         const updated = people.map(p => ({ ...p, email: 'new@example.test' }));
         db.personMapping.findMany.mockResolvedValue(updated);
-        db.bulkMailConsent.findMany.mockResolvedValue(updated.map(p => ({ personId: p.id, ...p })));
       }
-      if (reason === 'consent') db.bulkMailConsent.findMany.mockResolvedValue([]);
-      if (reason === 'opt-out') db.$queryRaw.mockResolvedValue([{ blocked: 1 }]);
+      if (reason === 'opt-out') db.$queryRaw.mockResolvedValue([{ address_key: people[0].email }]);
       if (reason === 'subscription') db.subscription.findFirst.mockResolvedValue(null);
       if (reason === 'actor') db.user.findFirst.mockResolvedValue(null);
       await expect(service.confirm(user, preview_id)).rejects.toThrow();
@@ -312,7 +323,8 @@ describe('bulk mail preview, confirmation and records', () => {
     const { db, service } = setup();
     db.location.findMany.mockResolvedValue([{ ...sites[0], personMappings: [people[0]] }]);
     const tree = await service.recipients(user);
-    expect(tree.locations[0].people).toEqual([{ id: people[0].id, name: people[0].personName }]);
+    expect(tree.locations[0].people).toEqual([{ id: people[0].id, name: people[0].personName,
+      eligibility: 'eligible', selection_key: expect.any(String) }]);
     const treeQuery = db.location.findMany.mock.calls[0][0];
     expect(treeQuery.where).toMatchObject({ tenantId: user.tenant_id, status: 'active', deletedAt: null,
       operatorLocationAssignments: { some: { tenantId: user.tenant_id, operatorId: user.user_id } } });
@@ -328,10 +340,58 @@ describe('bulk mail preview, confirmation and records', () => {
     });
   });
 
+  it.each(['mock', 'oci'])('applies %s address and opt-out rules regardless of historical consent', async mode => {
+    if (mode === 'oci') configureOci();
+    const { db, service } = setup();
+    const emails = ['ok@example.test', 'absent@example.test', 'invalid', 'STOP@example.test', ' padded@example.test '];
+    const rows = emails.map((email, i) => ({ ...people[0], id: randomUUID(), email, personName: 'Person ' + i }));
+    db.bulkMailConsent.findMany.mockResolvedValue([{ personId: rows[0].id, locationId: sites[0].id, email: rows[0].email }]);
+    db.$queryRaw.mockResolvedValue([{ address_key: 'stop@example.test' }]);
+    db.location.findMany.mockResolvedValue([{ ...sites[0], personMappings: rows }]);
+    const statuses = ['eligible', 'eligible', 'invalid_address', 'opted_out', mode === 'oci' ? 'invalid_address' : 'eligible'];
+    for (const role of ['operator', 'tenant_manager']) {
+      const actor = { ...user, role };
+      const tree = await service.recipients(actor);
+      expect(tree.locations[0].people).toEqual(rows.map((p, i) => ({
+        id: p.id, name: p.personName, eligibility: statuses[i],
+        ...(statuses[i] === 'eligible' && { selection_key: expect.any(String) }),
+      })));
+      for (const [i, row] of rows.entries()) {
+        db.personMapping.findMany.mockResolvedValue([row]);
+        const attempt = service.preview(actor, { ...draft, person_ids: [row.id] });
+        if (statuses[i] === 'eligible') await expect(attempt).resolves.toMatchObject({ person_count: 1, address_count: 1 });
+        else await expect(attempt).rejects.toMatchObject({ status: 409 });
+      }
+    }
+    expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['mock', 'oci'])('returns comparable opaque versions in request order when an address changes before the first %s preview', async mode => {
+    if (mode === 'oci') configureOci();
+    const { db, service } = setup();
+    db.location.findMany.mockResolvedValue(sites.map(site => ({
+      ...site, personMappings: people.filter(p => p.locationId === site.id),
+    })));
+    const tree = await service.recipients(user);
+    const keys = tree.locations.flatMap(site => site.people.map(p => p.selection_key)).reverse();
+    expect(keys).toEqual(people.map(() => expect.stringMatching(/^[A-Za-z0-9_-]{43}$/)));
+    const selected = { ...draft, person_ids: people.map(p => p.id).reverse() };
+    await expect(service.preview(user, selected)).resolves.toMatchObject({ person_count: 3, selection_keys: keys });
+    for (const other of [{ ...user, user_id: randomUUID() }, { ...user, tenant_id: randomUUID() }]) {
+      expect((await service.preview(other, selected)).selection_keys).not.toEqual(keys);
+    }
+    db.personMapping.findMany.mockResolvedValue(people.map((p, i) => i === 0 ? { ...p, email: 'updated@example.test' } : p));
+    const changed = await service.preview(user, selected);
+    expect(changed.selection_keys.slice(0, 2)).toEqual(keys.slice(0, 2));
+    expect(changed.selection_keys[2]).not.toEqual(keys[2]);
+    expect(JSON.stringify(changed)).not.toContain('@example.test');
+    expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
+  });
+
   it('recovers the winning batch when another confirmation commits the same preview', async () => {
     const { db, service } = setup();
     const { preview_id } = await service.preview(user, draft);
-    const winner = { id: JSON.parse(inflateRawSync(Buffer.from(preview_id.split('.')[0], 'base64url')).toString()).id };
+    const winner = { id: JSON.parse(inflateRawSync(Buffer.from(preview_id.split('.').at(-2)!, 'base64url')).toString()).id };
     db.bulkMailBatch.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(winner);
     db.bulkMailBatch.create.mockRejectedValueOnce(
       new Prisma.PrismaClientKnownRequestError('concurrent insert', { code: 'P2002', clientVersion: 'test' }));

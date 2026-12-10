@@ -390,12 +390,14 @@ ADR-017 当前契约：
 | 方法及路径 | 用途 |
 | --- | --- |
 | GET `/availability` | 返回 `{available}` 表示受支持环境的群发入口是否开放。入口和记录查询独立于发信配置。 |
-| GET `/recipients` | 返回 `{locations}`，列出当前授权范围内有效地点和活动人员的 ID 和名称。 |
-| POST `/preview` | 输入 `person_ids, subject, body`。返回服务端签名的 `preview_id`、每地点人数、人员总数、去重地址数和完整文本。签名绑定租户、操作人、当时的全局发信模式与收件快照，新提交有效期 15 分钟。 |
-| POST `/confirm` | 只接收 `{preview_id}`。服务端重新核对当前发信模式、权限、用途许可、退订和名单，返回 `{id}`。未确认的预览遇到模式或资格变化时返回 409，需重新预览。在记录可见范围内重放已确认的同一预览，返回原批号。 |
+| GET `/recipients` | 返回 `{locations}`。地点含 `id`、`name`、`people`，每位活动人员含 `id`、`name`、`eligibility`。仅列会话租户的有效地点，operator 限当前授权地点。`eligible` 可选，`invalid_address` 表示地址不可用，`opted_out` 表示该地址已在本租户退订，`unavailable` 表示当前发信通道不可用。仅 `eligible` 的人员另含不透明的 `selection_key`。响应不包含邮箱。 |
+| POST `/preview` | 请求仅含 `person_ids`、`subject`、`body`。成功响应含服务端签名的 `preview_id`、每地点人数、人员总数、去重地址数、完整文本及 `selection_keys`。该数组按本次请求中 `person_ids` 的顺序给出各人员映射的当前不透明版本。签名绑定租户、操作人、当时的全局发信模式与收件快照，新提交有效期 15 分钟。OCI 下，仅大小写有别的两个有效映射分别可以选择，一起预览时返回 `409 BULK_ADDRESS_CONFLICT`，需调整组合。 |
+| POST `/confirm` | 只接收 `{preview_id}`。服务端重新核对当前发信模式、租户与地点权限、订阅、活动人员、有效原地址、退订及确认快照，成功返回 `{id}`。未确认的预览遇到模式或资格变化时返回 409，需重新预览。升级或回退后，未确认的跨版本预览须重新生成。重放已确认的旧预览，在原记录可见范围内返回原批号。 |
 | GET `/records` | 返回 `records: [{id,created_at,can_stop}]` 和 `next_cursor`，用 `cursor` 读取下一页，每页 25 批。`can_stop` 表示仍可申请停止待发组。 |
 | GET `/records/:id/recipients`、`/records/:id/content` | 分别返回分地点的人员及脱敏邮箱、原始确认的标题正文。经理读本租户，operator 限本人且当前仍有该批全部地点授权。不可见详情返回 404。 |
 | POST `/records/:id/stop` | 按记录权限停止尚未领取的组及待重试项。重复操作返回同一批号。 |
+
+每个 `selection_key` 绑定会话租户和操作人、发信模式、地点和人员的 ID 与名称，以及原映射地址。首次预览时，服务端复核人员资格，对已退订等资格失效情形整批返回 `409 BULK_SELECTION_CHANGED`。若地址从一个有效值换成另一个有效值，预览可以成功。页面将响应中的 `selection_keys` 与勾选时保存的版本逐一比对；任一不符即丢弃整个预览，刷新名单并保留草稿，供用户重新核对。最终确认仅提交签名的 `preview_id`，由服务端复核权限与该预览的原快照。
 
 ## 4. 邮件任务列表
 

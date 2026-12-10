@@ -112,8 +112,8 @@ async function run() {
   const version = Number((await sql.query('SHOW server_version_num')).rows[0].server_version_num);
   assert.equal(Math.floor(version / 10000), 16);
   // Build the fixtures with the application that understands that schema.
-  const sourceSchema = legacyDist && !reviewBaseline ? baselineSchema : '20261130040000_bulk_mail_opt_out_address_key';
-  await applySyntheticMigrations(sql, { through: sourceSchema });
+  const sourceSchema = reviewBaseline ? '20261130040000_bulk_mail_opt_out_address_key' : baselineSchema;
+  await applySyntheticMigrations(sql, legacyDist ? { through: sourceSchema } : {});
   let confirmation = bulk;
   if (legacyDist) {
     const previous = await import(pathToFileURL(path.resolve(legacyDist, 'bulk-mail/bulk-mail.service.js')));
@@ -122,7 +122,7 @@ async function run() {
   const target = await fixture(confirmation);
   const other = await fixture(confirmation);
   const full = [1, 1, 1, 1, 1, 1, 1];
-  await applySyntheticMigrations(sql, { after: sourceSchema });
+  if (legacyDist) await applySyntheticMigrations(sql, { after: sourceSchema });
   await sql.query("CREATE TABLE synthetic_clock (at timestamptz NOT NULL)");
   await sql.query(`INSERT INTO synthetic_clock VALUES
     ((date_trunc('day', pg_catalog.clock_timestamp() AT TIME ZONE 'UTC') + interval '12 hours') AT TIME ZONE 'UTC')`);

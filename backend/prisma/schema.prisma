@@ -479,6 +479,7 @@ model BulkMailOptOut {
 
 model BulkMailBatch {
   deliveryMode String            @default(dbgenerated("'mock'::character varying")) @map("delivery_mode") @db.VarChar(8)
+  requiresLegacyConsent Boolean  @default(dbgenerated("true")) @map("requires_legacy_consent")
   id         String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId   String              @map("tenant_id") @db.Uuid
   actorId    String              @map("actor_id") @db.Uuid
