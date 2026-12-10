@@ -1,3 +1,4 @@
+import { EmailDPClient } from 'oci-emaildataplane';
 import { randomUUID } from 'node:crypto';
 import { HttpClient, HttpRequest } from 'oci-common';
 import { parseMailProviderConfig } from '../src/mail-jobs/mail-provider.config';
@@ -21,6 +22,20 @@ const accepted = () => Response.json({ messageId, envelopeId: 'envelope-1', supp
   { headers: { 'opc-request-id': 'safe-1' } });
 
 describe('Staging bulk SubmitEmail with a local transport stub', () => {
+  it('blocks an extra Cc introduced during SDK serialization', async () => {
+    const original = EmailDPClient.prototype.submitEmail;
+    const spy = jest.spyOn(EmailDPClient.prototype, 'submitEmail').mockImplementation(function (this: EmailDPClient, request) {
+      request.submitEmailDetails.recipients.cc = [{ email: 'unexpected@example.invalid' }];
+      return original.call(this, request);
+    });
+    const send = jest.fn();
+    try {
+      await expect(submitOciBulkWithTransport(config, input, { send })).resolves.toMatchObject({ status: 'not_submitted' });
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
   it('submits the two original Bcc targets once and reconciles a partial receipt', async () => {
     const send = jest.fn<Promise<Response>, [HttpRequest]>(async () => accepted());
     const outcome = await submitOciBulkWithTransport(config, input, { send });

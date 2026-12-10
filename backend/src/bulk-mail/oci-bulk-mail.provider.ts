@@ -34,7 +34,9 @@ export async function submitOciBulkWithTransport(config: Config, input: Input,
   };
   // Bound both the HTTP payload and a plain-text message with transfer encoding,
   // line folding and sender headers before attempting transport.
-  const bytes = Buffer.byteLength(JSON.stringify(details));
+  const serialized = JSON.stringify(details);
+  const expected = JSON.parse(serialized);
+  const bytes = Buffer.byteLength(serialized);
   if (4096 + 4 * bytes > config.egress.maxMessageBytes) return notSubmitted('STAGING_BULK_MESSAGE_TOO_LARGE');
   let invoked = false;
   const client = new EmailDPClient({ httpClient: {
@@ -43,7 +45,7 @@ export async function submitOciBulkWithTransport(config: Config, input: Input,
       // and the exact Bcc entries are permitted. Never rewrite a recipient.
       if (invoked || !stillEnabled() || request.method !== 'POST' || typeof request.body !== 'string'
         || Buffer.byteLength(request.body) > config.egress.maxMessageBytes
-        || !isDeepStrictEqual(JSON.parse(request.body), details)) {
+        || !isDeepStrictEqual(JSON.parse(request.body), expected)) {
         throw new Error('STAGING_BULK_ENVELOPE_INVALID');
       }
       // Strict equality above includes the whole serialized recipient envelope.

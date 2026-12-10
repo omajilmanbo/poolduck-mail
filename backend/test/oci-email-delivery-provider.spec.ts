@@ -1,3 +1,4 @@
+import { EmailDPClient } from 'oci-emaildataplane';
 import * as common from 'oci-common';
 import {
   OciEmailDeliveryProvider,
@@ -25,6 +26,21 @@ const input = {
 };
 
 describe('OCI Email Delivery submission adapter', () => {
+  it('blocks an extra Cc introduced during SDK serialization', async () => {
+    const original = EmailDPClient.prototype.submitEmail;
+    const spy = jest.spyOn(EmailDPClient.prototype, 'submitEmail').mockImplementation(function (this: EmailDPClient, request) {
+      request.submitEmailDetails.recipients.cc = [{ email: 'unexpected@example.invalid' }];
+      return original.call(this, request);
+    });
+    const send = jest.fn();
+    try {
+      const provider = new OciEmailDeliveryProvider(config, guardedScanClient(config, { send }));
+      await expect(provider.send(input)).resolves.toMatchObject({ disposition: 'permanent', errorCode: 'STAGING_MAIL_EGRESS_DENIED' });
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
   it('checks the serialized To against the test envelope before reaching transport', async () => {
     const send = jest.fn<Promise<Response>, [common.HttpRequest]>(async () => Response.json({
       messageId: 'receipt', envelopeId: 'envelope', suppressedRecipients: [],

@@ -9,15 +9,18 @@ import { assertStagingMailEnvelope } from './staging-mail-egress';
 export type OciMailConfig = Extract<MailProviderConfig, { kind: 'oci_email_delivery_https' }>;
 export type OciSubmitClient = Pick<emaildataplane.EmailDPClient, 'submitEmail'>;
 
+class ScanSubmissionBlocked extends Error {}
+
 // The final SDK payload must still be the exact, checked snapshot. Disable
 // redirects and implicit resubmission; each attempt owns a single HTTP POST.
 export function guardedScanClient(config: OciMailConfig, transport: common.HttpClient): OciSubmitClient {
   return {
     async submitEmail(request) {
-      const expected = request.submitEmailDetails;
+      const expected = JSON.parse(JSON.stringify(request.submitEmailDetails));
       let invoked = false;
       const sdk = new emaildataplane.EmailDPClient({ httpClient: { async send(http) {
         if (invoked || http.method !== 'POST' || typeof http.body !== 'string'
+          || Buffer.byteLength(http.body) > config.egress.maxMessageBytes
           || !isDeepStrictEqual(JSON.parse(http.body), expected)) throw new Error('STAGING_MAIL_EGRESS_DENIED');
         invoked = true;
         try {
@@ -28,7 +31,12 @@ export function guardedScanClient(config: OciMailConfig, transport: common.HttpC
         }
       } } }, { retryConfiguration: common.NoRetryConfigurationDetails });
       sdk.regionId = config.region;
-      return sdk.submitEmail(request);
+      try {
+        return await sdk.submitEmail(request);
+      } catch (error) {
+        if (!invoked) throw new ScanSubmissionBlocked();
+        throw error;
+      }
     },
   };
 }
@@ -59,6 +67,9 @@ export async function safeErrorResponse(response: Response): Promise<Response> {
 }
 
 export function classifyOciSubmitError(error: unknown): Pick<MailProviderSendResult, 'disposition' | 'errorCode' | 'opcRequestId'> {
+  if (error instanceof ScanSubmissionBlocked) {
+    return { disposition: 'permanent', errorCode: 'STAGING_MAIL_EGRESS_DENIED' };
+  }
   if (!(error instanceof common.OciError)) {
     return { disposition: 'unknown', errorCode: 'PROVIDER_OUTCOME_UNKNOWN' };
   }
