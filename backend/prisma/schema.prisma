@@ -535,6 +535,7 @@ model BulkMailRecipient {
   personId     String        @map("person_id") @db.Uuid
   personName   String        @map("person_name") @db.VarChar(255)
   email        String        @db.VarChar(255)
+  optOutAliasKey String?     @map("opt_out_alias_key")
   batch        BulkMailBatch @relation(fields: [tenantId, batchId], references: [tenantId, id], onDelete: Cascade)
   group        BulkMailGroup @relation(fields: [tenantId, batchId, groupId], references: [tenantId, batchId, id], onDelete: Cascade)
 

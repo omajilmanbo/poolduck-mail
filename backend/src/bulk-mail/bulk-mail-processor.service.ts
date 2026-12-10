@@ -120,7 +120,8 @@ export async function checkBulkEligibility(tx: Tx, key: GroupKey) {
                 = (r.tenant_id,r.person_id,r.location_id,bulk_mail_address_key(r.email))))
             OR (u.role = 'operator' AND a.id IS NULL)
             OR EXISTS (SELECT 1 FROM bulk_mail_opt_outs o
-              WHERE o.tenant_id = r.tenant_id AND bulk_mail_address_key(o.email) = bulk_mail_address_key(r.email)))
+              WHERE o.tenant_id = r.tenant_id AND bulk_mail_address_key(o.email)
+                IN (bulk_mail_address_key(r.email), r.opt_out_alias_key)))
       ) THEN 'recipient_scope_changed'
       WHEN EXISTS (SELECT 1 FROM bulk_mail_recipients r
         WHERE r.tenant_id = b.tenant_id AND r.batch_id = b.id

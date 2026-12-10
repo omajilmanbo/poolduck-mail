@@ -3,6 +3,9 @@ BEGIN;
 -- Existing confirmations and inserts by the previous application retain the
 -- policy under which they were confirmed. Only new confirmations opt out.
 ALTER TABLE bulk_mail_batches ADD COLUMN requires_legacy_consent boolean NOT NULL DEFAULT true;
+-- Only populated on new snapshots when JavaScript's previous address key
+-- differs from PostgreSQL's. Either spelling can withdraw this recipient.
+ALTER TABLE bulk_mail_recipients ADD COLUMN opt_out_alias_key text;
 
 -- Install the trigger before backfilling. Its table lock covers both steps:
 -- even a tenant created during the upgrade will have its own fence before
@@ -50,7 +53,8 @@ BEGIN
           AND EXISTS (SELECT 1 FROM bulk_mail_recipients r WHERE r.batch_id = b.id AND r.tenant_id = p_tenant
             AND (p_site IS NULL OR r.location_id = p_site)
             AND (p_person IS NULL OR r.person_id = p_person)
-            AND (p_email IS NULL OR bulk_mail_address_key(r.email) = bulk_mail_address_key(p_email))
+            AND (p_email IS NULL OR bulk_mail_address_key(r.email) = bulk_mail_address_key(p_email)
+                OR (p_reason = 'address_opted_out' AND r.opt_out_alias_key = bulk_mail_address_key(p_email)))
             AND (NOT p_missing_assignment OR NOT EXISTS (
                 SELECT 1 FROM operator_location_assignments a WHERE
                   (a.tenant_id, a.operator_id, a.location_id) = (b.tenant_id, b.actor_id, r.location_id)

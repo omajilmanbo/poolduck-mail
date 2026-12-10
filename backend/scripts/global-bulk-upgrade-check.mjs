@@ -39,7 +39,7 @@ export async function checkGlobalMailUpgrade(admin, source) {
       const group = await db.bulkMailGroup.create({ data: { tenantId, batchId: id, position: 0, status,
         claimedAt: status === 'oci_queued' ? null : new Date(0) } });
       const target = await db.bulkMailRecipient.create({ data: { tenantId, batchId: id, groupId: group.id, personId: people[0].id,
-        locationId: site.id, locationName: site.name, personName: people[0].personName, email: people[0].email } });
+        locationId: site.id, locationName: site.name, personName: people[0].personName, email: people[0].email }, select: { id: true } });
       if (status !== 'oci_queued') {
         const done = status === 'accepted';
         const attempt = randomUUID();

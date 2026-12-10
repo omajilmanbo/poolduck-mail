@@ -30,9 +30,15 @@ const people = [0, 0, 1].map((site, index) => ({
 }));
 const draft = { subject: 'Friday hours', body: 'First line\nSecond line', person_ids: people.map(p => p.id) };
 
+function addressRows(emails: string[], blocked: string[] = []) {
+  return emails.map(raw => ({ raw, address_key: raw.trim().toLowerCase(),
+    opted_out: blocked.includes(raw.trim().toLowerCase()) }));
+}
+
 function setup() {
   const db = {
-    $transaction: jest.fn(), $queryRaw: jest.fn().mockResolvedValue([]), $executeRawUnsafe: jest.fn(),
+    $transaction: jest.fn(), $queryRaw: jest.fn().mockImplementation((_query, _tenant, emails) =>
+      Array.isArray(emails) ? addressRows(emails) : []), $executeRawUnsafe: jest.fn(),
     mockMailQuota: { findUnique: jest.fn().mockResolvedValue({ addressesPerMinute: 100, addressesPerDay: 1000 }) },
     user: { findFirst: jest.fn().mockResolvedValue({ id: user.user_id }) },
     subscription: { findFirst: jest.fn().mockResolvedValue({ tenantId: user.tenant_id }) },
@@ -193,18 +199,27 @@ describe('bulk mail preview, confirmation and records', () => {
     expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
   });
 
-  it('requires fresh previews across policy and mode changes and replays previously confirmed receipts', async () => {
+  it('keeps both versions able to authenticate receipts and requires a fresh preview across policies or modes', async () => {
     const { db, service } = setup();
     const mock = await service.preview(user, draft);
     const original = JSON.parse(inflateRawSync(Buffer.from(mock.preview_id.split('.').at(-2)!, 'base64url')).toString());
-    delete original.deliveryMode;
-    function tokenFor(value: unknown, purpose: string) {
-      const payload = deflateRawSync(JSON.stringify(value)).toString('base64url');
-      const mac = createHmac('sha256', process.env.JWT_SECRET!).update(JSON.stringify([
+    function baselineSignature(purpose: string, payload: string) {
+      return createHmac('sha256', process.env.JWT_SECRET!).update(JSON.stringify([
         'bulk-mail-v1', purpose, user.tenant_id, user.user_id, user.role, payload,
       ])).digest('base64url');
-      return payload + '.' + mac;
     }
+    function tokenFor(value: unknown, purpose: string) {
+      const payload = deflateRawSync(JSON.stringify(value)).toString('base64url');
+      return payload + '.' + baselineSignature(purpose, payload);
+    }
+    const previousPeople = people.map(p => ({
+      personId: p.id, personName: p.personName, locationId: p.locationId, locationName: p.location.name, email: p.email,
+    }));
+    const previousHash = baselineSignature('snapshot', JSON.stringify(previousPeople));
+    expect(mock.preview_id).toBe(tokenFor(original, 'preview'));
+    expect(original.snapshotHash).not.toBe(previousHash);
+    original.snapshotHash = previousHash;
+    delete original.deliveryMode;
     const legacyMock = tokenFor(original, 'preview');
     const retiredOci = 'oci.' + tokenFor({ ...original, deliveryMode: 'staging_oci' }, 'preview-oci');
     configureOci();
@@ -212,7 +227,9 @@ describe('bulk mail preview, confirmation and records', () => {
       await expect(service.confirm(user, token)).rejects.toMatchObject({ status: 409 });
     }
     const current = await service.preview(user, draft);
-    expect(current.preview_id.startsWith('global-oci.')).toBe(true);
+    const oci = JSON.parse(inflateRawSync(Buffer.from(current.preview_id.split('.')[1], 'base64url')).toString());
+    expect(current.preview_id).toBe('global-oci.' + tokenFor(oci, 'preview-global-oci'));
+    expect(oci.snapshotHash).not.toBe(previousHash);
     const legacyGlobal = 'global-oci.' + tokenFor({ ...original, deliveryMode: 'oci' }, 'preview-global-oci');
     await expect(service.confirm(user, legacyGlobal)).rejects.toMatchObject({ status: 409 });
     process.env.MAIL_PROVIDER = 'mock';
@@ -286,7 +303,7 @@ describe('bulk mail preview, confirmation and records', () => {
         const updated = people.map(p => ({ ...p, email: 'new@example.test' }));
         db.personMapping.findMany.mockResolvedValue(updated);
       }
-      if (reason === 'opt-out') db.$queryRaw.mockResolvedValue([{ address_key: people[0].email }]);
+      if (reason === 'opt-out') db.$queryRaw.mockResolvedValue(addressRows(people.map(p => p.email), [people[0].email]));
       if (reason === 'subscription') db.subscription.findFirst.mockResolvedValue(null);
       if (reason === 'actor') db.user.findFirst.mockResolvedValue(null);
       await expect(service.confirm(user, preview_id)).rejects.toThrow();
@@ -346,7 +363,7 @@ describe('bulk mail preview, confirmation and records', () => {
     const emails = ['ok@example.test', 'absent@example.test', 'invalid', 'STOP@example.test', ' padded@example.test '];
     const rows = emails.map((email, i) => ({ ...people[0], id: randomUUID(), email, personName: 'Person ' + i }));
     db.bulkMailConsent.findMany.mockResolvedValue([{ personId: rows[0].id, locationId: sites[0].id, email: rows[0].email }]);
-    db.$queryRaw.mockResolvedValue([{ address_key: 'stop@example.test' }]);
+    db.$queryRaw.mockImplementation((_query, _tenant, emails) => addressRows(emails, ['stop@example.test']));
     db.location.findMany.mockResolvedValue([{ ...sites[0], personMappings: rows }]);
     const statuses = ['eligible', 'eligible', 'invalid_address', 'opted_out', mode === 'oci' ? 'invalid_address' : 'eligible'];
     for (const role of ['operator', 'tenant_manager']) {
@@ -375,7 +392,7 @@ describe('bulk mail preview, confirmation and records', () => {
     const tree = await service.recipients(user);
     const keys = tree.locations.flatMap(site => site.people.map(p => p.selection_key)).reverse();
     expect(keys).toEqual(people.map(() => expect.stringMatching(/^[A-Za-z0-9_-]{43}$/)));
-    const selected = { ...draft, person_ids: people.map(p => p.id).reverse() };
+    const selected = { ...draft, person_ids: people.map(p => p.id.toUpperCase()).reverse() };
     await expect(service.preview(user, selected)).resolves.toMatchObject({ person_count: 3, selection_keys: keys });
     for (const other of [{ ...user, user_id: randomUUID() }, { ...user, tenant_id: randomUUID() }]) {
       expect((await service.preview(other, selected)).selection_keys).not.toEqual(keys);

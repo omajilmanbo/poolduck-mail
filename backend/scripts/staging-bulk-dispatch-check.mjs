@@ -258,23 +258,39 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
     await db.personMapping.update({ where: { id: people[0].id }, data: { email: recipients[0].email.toLowerCase() } });
     assert.equal((await reach(changed, 'stopped')).attempts.length, 0);
     assert.equal(calls.length, countInterrupted + 2);
+    const unicodePerson = outside.people[0];
+    const exact = '\u0130@example.invalid';
+    const legacyFold = 'i\u0307@example.invalid';
+    await db.personMapping.update({ where: { id: unicodePerson.id, tenantId: outside.tenantId }, data: { email: exact } });
+    unicodePerson.email = exact;
     const envelopes = [];
+    let rejectNext = true;
     submit = (input, config) => submitOciBulkWithTransport(config, input, { async send(request) {
       const details = JSON.parse(request.body);
       envelopes.push(details);
-      if (envelopes.length === 1) return Response.json({ code: 'Rejected' }, { status: 429 });
+      if (rejectNext) {
+        rejectNext = false;
+        return Response.json({ code: 'Rejected' }, { status: 429 });
+      }
       return Response.json({ messageId: details.messageId, envelopeId: randomUUID(), suppressedRecipients: [] },
         { headers: { 'opc-request-id': randomUUID() } });
     } });
+    async function waitForRejection(id) {
+      for (let poll = 0; poll < 150; poll++) {
+        await first.processDueGroups();
+        const row = await group(id);
+        if (row.attempts.length) {
+          assert.equal(row.attempts[0].status, 'temporary_rejection');
+          return row;
+        }
+        await delay(20);
+      }
+      assert.fail('Expected first OCI request to reach the in-memory transport');
+    }
     const independent = await service.preview(outside.user, { ...draft(outside.people), subject: '来週の予定' });
     const confirmed = await service.confirm(outside.user, independent.preview_id);
     const countBefore = calls.length;
-    for (let poll = 0; poll < 150 && calls.length === countBefore; poll++) {
-      await first.processDueGroups();
-      await delay(20);
-    }
-    const rejected = await group(confirmed.id);
-    assert.equal(rejected.attempts[0].status, 'temporary_rejection');
+    const rejected = await waitForRejection(confirmed.id);
     await db.bulkMailGroup.update({ where: { id: rejected.id }, data: { scheduledAt: new Date(0) } });
     assert.equal((await reach(confirmed.id, 'accepted', second)).attempts.length, 2);
     assert.equal(calls.length, countBefore + 2);
@@ -286,6 +302,38 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
       assert.equal(wire.subject, independent.subject);
       assert.equal(wire.bodyText, independent.body);
     }
+    const unicodeDraft = draft([unicodePerson]);
+    const previewUnicode = () => service.preview(outside.user, unicodeDraft);
+    const confirmUnicode = token => service.confirm(outside.user, token);
+    for (const email of [exact, legacyFold]) {
+      const pending = await previewUnicode();
+      const data = { tenantId: outside.tenantId, email };
+      await db.bulkMailOptOut.create({ data });
+      const { locations } = await service.recipients(outside.user);
+      assert.equal(locations.flatMap(l => l.people).find(p => p.id === unicodePerson.id).eligibility, 'opted_out');
+      const changedSelection = e => e.getStatus() === 409 && e.getResponse().code === 'BULK_SELECTION_CHANGED';
+      await assert.rejects(previewUnicode, changedSelection);
+      await assert.rejects(() => confirmUnicode(pending.preview_id), changedSelection);
+      await db.bulkMailOptOut.deleteMany({ where: data });
+    }
+    // A short-lived opt-out written in the historical JS spelling must latch both
+    // an untouched group and a group already awaiting its first transport retry.
+    const waitingRetry = await confirmUnicode((await previewUnicode()).preview_id);
+    rejectNext = true;
+    const rejectedUnicode = await waitForRejection(waitingRetry.id);
+    assert.deepEqual(envelopes.at(-1).recipients.bcc.map(row => row.email), [exact]);
+    const fresh = await confirmUnicode((await previewUnicode()).preview_id);
+    const beforeWithdrawal = envelopes.length;
+    const callsBeforeWithdrawal = calls.length;
+    const foldedOptOut = { tenantId: outside.tenantId, email: legacyFold };
+    await db.bulkMailOptOut.create({ data: foldedOptOut });
+    await db.bulkMailOptOut.deleteMany({ where: foldedOptOut });
+    await db.bulkMailGroup.update({ where: { id: rejectedUnicode.id }, data: { scheduledAt: new Date(0) } });
+    assert.equal((await reach(fresh.id, 'stopped')).attempts.length, 0);
+    assert.equal((await reach(waitingRetry.id, 'stopped')).attempts.length, 1);
+    assert.equal(calls.length, callsBeforeWithdrawal);
+    assert.equal(envelopes.length, beforeWithdrawal);
+    console.log('Unicode OCI snapshot kept its exact Bcc; original and historical opt-out spellings blocked preview and confirmation. Removing the opt-out left first claim and retry stopped.');
     console.log('Global provider on private PG16: first claim and retry without consent rows, tenant-scoped in-flight opt-out, partial/single Bcc, pacing, retry cap, unknown/recovery and exact-address checks passed with injected provider.');
   } finally {
     for (const [key, value] of Object.entries(previous)) {

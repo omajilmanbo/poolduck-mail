@@ -25,7 +25,7 @@ async function exercise(db, sql) {
     calls++;
     return reject ? { kind: 'rejected', code: '429', messageId: input.messageId, accepted: [], suppressed: [] } : mock.submit(input);
   } });
-  async function fixture() {
+  async function fixture(email = 'shared@example.invalid') {
     const t = await db.tenant.create({ data: { tenantCode: code(5), name: 'Synthetic', locationLimit: 2,
       subscription: { create: { status: 'trial', plan: 'mock', startAt: new Date(0), endAt: future } } } });
     const tenantId = t.id;
@@ -35,7 +35,7 @@ async function exercise(db, sql) {
     await db.operatorLocationAssignment.create({ data: assignment });
     const personCode = code(6);
     const p = await db.personMapping.create({ data: { tenantId, locationId: l.id, personName: 'Test',
-      personCode, scanCode: personCode, email: 'shared@example.invalid' } });
+      personCode, scanCode: personCode, email } });
     const consent = { tenantId, locationId: l.id, personId: p.id, email: p.email };
     const user = { user_id: u.id, role: u.role, tenant_id: tenantId };
     async function confirm(actor = user) {
@@ -54,7 +54,7 @@ async function exercise(db, sql) {
     select: { id: true } });
   const oldGroup = await db.bulkMailGroup.create({ data: { tenantId, batchId: oldBatch.id, position: 0 } });
   await db.bulkMailRecipient.create({ data: { tenantId, batchId: oldBatch.id, groupId: oldGroup.id,
-    locationId: l.id, locationName: l.name, personId: p.id, personName: p.personName, email: p.email } });
+    locationId: l.id, locationName: l.name, personId: p.id, personName: p.personName, email: p.email }, select: { id: true } });
   const oldPreference = { tenantId, email: '\t ' + p.email.toUpperCase() + ' \n' };
   await db.bulkMailOptOut.create({ data: oldPreference });
   const original = await db.bulkMailBatch.findUniqueOrThrow({ where: { id: oldBatch.id }, select: { eligibilityLossReason: true } });
@@ -73,7 +73,8 @@ async function exercise(db, sql) {
   for (const [position, status] of history.entries()) {
     const g = await db.bulkMailGroup.create({ data: { tenantId, batchId: historical.id, position, status } });
     await db.bulkMailRecipient.create({ data: { tenantId, batchId: historical.id, groupId: g.id,
-      locationId: l.id, locationName: l.name, personId: randomUUID(), personName: 'Archived', email: 'old' + position + '@example.invalid' } });
+      locationId: l.id, locationName: l.name, personId: randomUUID(), personName: 'Archived', email: 'old' + position + '@example.invalid' },
+      select: { id: true } });
     const open = status === 'global_oci_processing';
     await db.bulkMailAttempt.create({ data: { tenantId, groupId: g.id, targetCount: 1,
       status: open ? 'invoked' : status === 'failed' ? 'permanent_rejection' : 'accepted',
@@ -84,7 +85,8 @@ async function exercise(db, sql) {
     orderBy: { position: 'asc' }, include: { attempts: true } });
   const legacyGroup = await db.bulkMailGroup.create({ data: { tenantId: matching.tenantId, batchId: legacy.id, position: 0 } });
   await db.bulkMailRecipient.create({ data: { tenantId: matching.tenantId, batchId: legacy.id, groupId: legacyGroup.id,
-    locationId: matching.l.id, locationName: matching.l.name, personId: matching.p.id, personName: matching.p.personName, email: matching.p.email } });
+    locationId: matching.l.id, locationName: matching.l.name, personId: matching.p.id, personName: matching.p.personName, email: matching.p.email },
+    select: { id: true } });
   assert.equal(await db.bulkMailEligibilityFence.count({ where: { tenantId: unrelated.tenantId } }), 0);
   const tombstone = await db.tenant.create({ data: { tenantCode: code(5), name: 'Purged', locationLimit: 1,
     status: 'purged', deletedAt: new Date('2024-01-01Z'), purgeAfter: new Date('2025-01-01Z'),
@@ -129,6 +131,47 @@ async function exercise(db, sql) {
   assert.equal((await group(current)).status, 'accepted');
   assert.equal((await group(legacy.id)).status, 'stopped');
   assert.equal((await db.bulkMailGroup.findUniqueOrThrow({ where: { id: oldGroup.id } })).status, 'stopped');
+  // JavaScript and the database collation may lowercase U+0130 differently.
+  // The stored mock address and the tenant opt-out use the database key.
+  const unicodeEmail = '\u0130nbox@example.invalid';
+  const unicode = await fixture(unicodeEmail);
+  const sameAddressElsewhere = await fixture(unicodeEmail);
+  const secondCode = code(6);
+  const second = await db.personMapping.create({ data: { tenantId: unicode.tenantId, locationId: unicode.l.id,
+    personName: 'Another recipient', personCode: secondCode, scanCode: secondCode, email: 'other@example.invalid' } });
+  const draft = { person_ids: [unicode.p.id, second.id], subject: 'Address keys', body: 'Synthetic' };
+  const treePerson = async f => (await api.recipients(f.user)).locations.flatMap(l => l.people).find(p => p.id === f.p.id);
+  assert.equal((await treePerson(unicode)).eligibility, 'eligible');
+  const unicodeBatch = await unicode.confirm();
+  const mixed = await api.preview(unicode.user, draft);
+  const [{ address_key: canonical }] = await db.$queryRaw`SELECT bulk_mail_address_key(${unicodeEmail}) AS address_key`;
+  const snapshot = await db.bulkMailRecipient.findFirstOrThrow({ where: { batchId: unicodeBatch } });
+  const beforeUnicode = calls;
+  await worker.processDueGroups();
+  assert.deepEqual({ address: snapshot.email, status: (await group(unicodeBatch)).status, calls: calls - beforeUnicode },
+    { address: canonical, status: 'accepted', calls: 1 });
+  const pendingAlias = await unicode.confirm();
+  const legacyPreference = { tenantId: unicode.tenantId, email: unicodeEmail.toLowerCase() };
+  await db.bulkMailOptOut.create({ data: legacyPreference });
+  assert.equal((await treePerson(unicode)).eligibility, 'opted_out');
+  await db.bulkMailOptOut.deleteMany({ where: legacyPreference });
+  await worker.processDueGroups();
+  assert.equal(calls, beforeUnicode + 1);
+  assert.equal((await group(pendingAlias)).status, 'stopped');
+  assert.equal((await db.bulkMailBatch.findUniqueOrThrow({ where: { id: pendingAlias } })).eligibilityLossReason, 'address_opted_out');
+  await db.bulkMailOptOut.create({ data: { tenantId: unicode.tenantId, email: ' \t' + unicodeEmail + '\r\n' } });
+  assert.equal((await treePerson(unicode)).eligibility, 'opted_out');
+  const beforeRejected = calls;
+  const changed = error => error.getStatus() === 409 && error.getResponse().code === 'BULK_SELECTION_CHANGED';
+  await assert.rejects(api.preview(unicode.user, draft), changed);
+  await assert.rejects(api.confirm(unicode.user, mixed.preview_id), changed);
+  assert.equal(await db.bulkMailBatch.count({ where: { tenantId: unicode.tenantId } }), 2);
+  await worker.processDueGroups();
+  assert.equal(calls, beforeRejected);
+  assert.equal((await treePerson(sameAddressElsewhere)).eligibility, 'eligible');
+  const isolated = await sameAddressElsewhere.confirm();
+  await worker.processDueGroups();
+  assert.equal((await group(isolated)).status, 'accepted');
   const updateSub = data => db.subscription.update({ where: { tenantId }, data });
   const updatePerson = data => db.personMapping.update({ where: { id: p.id }, data });
   const stateChanges = {
@@ -312,7 +355,7 @@ async function exercise(db, sql) {
   }
   assert.equal(await db.mailJob.count(), 0);
   assert.equal(await db.scanEvent.count(), 0);
-  console.log(Object.keys(stateChanges).length + ' revoke/restore cases, legacy policy and receipts, newly provisioned and backfilled tenant fences, first confirmations racing opt-outs in both commit orders, delayed retry, scope isolation, non-UTC session and assignment races passed. Real provider calls: 0.');
+  console.log(Object.keys(stateChanges).length + ' revoke/restore cases, legacy policy and receipts, Unicode address keys and opt-outs, newly provisioned and backfilled tenant fences, first confirmations racing opt-outs in both commit orders, delayed retry, scope isolation, non-UTC session and assignment races passed. Real provider calls: 0.');
 }
 
 const admin = new Client({ connectionString: adminUrl.href });
