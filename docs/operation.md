@@ -27,6 +27,8 @@
 
 OCI Email Domain 的 `OutboundAccepted`/`OutboundRelayed`、bounce/complaint 对账、停止条件、回滚 mock 与 IAM 撤销顺序见 [OCI Staging 准入清单](oci-mail-staging-readiness.md)。OCI 原始日志含收件人 PII，只允许获批运维角色查看；`delivery_unknown` 无日志命中也不得自动重发。
 
+普通群发提示调整选人时，先按授权地点核对活动人员、有效地址和该租户的明确退订。若 OCI 预览提示所选地址冲突，需调整仅大小写有别的组合。已停止的批次保留原结果，另发须由有权操作的用户重览并确认。旧批次及回退按[群发收件资格升级与回退](deployment.md#群发收件资格升级与回退)处理。
+
 ### 2.1 ADR-017 等待、取消与不确定投递
 
 ADR-017 本地运行时代码已落地，按以下 Runbook 排查：

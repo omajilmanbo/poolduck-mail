@@ -21,11 +21,7 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
   await db.personMapping.updateMany({ where: { id: { in: [people[0].id, people[2].id] } },
     data: { email: recipients[0].email } });
   await db.personMapping.update({ where: { id: other.people[0].id }, data: { email: recipients[0].email } });
-  // Mapping changes withdraw consent. Re-establish only ordinary synthetic
-  // consent for the three changed records in their respective tenants.
-  await db.bulkMailConsent.createMany({ data: [people[0], people[2], other.people[0]].map(p => ({
-    tenantId: p.tenantId, locationId: p.locationId, personId: p.id, email: p.email,
-  })) });
+  assert.equal(await db.bulkMailConsent.count({ where: { tenantId: { in: [tenantId, other.tenantId] } } }), 0);
   const env = { APP_ENV: 'staging', NODE_ENV: 'development', CI: 'false',
     MAIL_PROVIDER: 'oci_email_delivery_https', REAL_MAIL_SEND_ENABLED: 'true',
     OCI_EMAIL_REGION: 'ap-tokyo-1', OCI_EMAIL_SENDER_COMPARTMENT_ID: 'ocid1.compartment.oc1..synthetic',
@@ -64,6 +60,12 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
   };
   const confirm = token => service.confirm(user, token);
   const batch = async selected => (await confirm(await newPreview(selected))).id;
+  async function partitionAtSecondAddress(id) {
+    const secondGroup = await db.bulkMailGroup.create({ data: { tenantId, batchId: id,
+      status: 'global_oci_queued', position: 1 } });
+    await db.bulkMailRecipient.updateMany({ where: { tenantId, batchId: id, personId: people[1].id },
+      data: { groupId: secondGroup.id } });
+  }
   async function reach(id, status, worker = first, position = 0) {
     for (let i = 0; i < 150; i++) {
       await worker.processDueGroups();
@@ -126,7 +128,7 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
     submit = accepted;
     await reach(single, 'accepted');
     assert.deepEqual(calls.at(-1).bcc, [recipients[0].email]);
-    // This independent authorized tenant uses the same selector and its own consent.
+    // The same address in a second tenant remains under that tenant's scope.
     const otherBatch = await service.confirm(other.user, otherPreview.preview_id);
     await reach(otherBatch.id, 'accepted');
     assert.deepEqual(calls.at(-1).bcc, [recipients[0].email]);
@@ -134,10 +136,7 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
     // The private envelope ceiling is two distinct addresses. Preserve the
     // production 50-address capacity and exercise a smaller partition on PG.
     const partitioned = await batch();
-    const secondGroup = await db.bulkMailGroup.create({ data: { tenantId, batchId: partitioned,
-      status: 'global_oci_queued', position: 1 } });
-    await db.bulkMailRecipient.updateMany({ where: { tenantId, batchId: partitioned, personId: people[1].id },
-      data: { groupId: secondGroup.id } });
+    await partitionAtSecondAddress(partitioned);
     const beforeGroups = calls.length;
     submit = async input => {
       assert.equal(await second.processDueGroups(), 0, 'later group must wait for the first receipt');
@@ -233,39 +232,109 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
     assert.equal((await reach(retired, 'stopped')).attempts.length, 0);
     Object.assign(process.env, env);
     assert.equal(await second.processDueGroups(), 0);
-    const revoked = await batch([people[0]]);
-    const consentKey = { tenantId, personId: people[0].id };
-    await db.bulkMailConsent.delete({ where: { tenantId_personId: consentKey } });
-    await db.bulkMailConsent.create({ data: { ...consentKey, locationId: fixture.locationId, email: people[0].email } });
-    assert.equal((await reach(revoked, 'stopped')).attempts.length, 0);
+    const legacyMissingConsent = await batch([people[0]]);
+    await db.bulkMailBatch.update({ where: { id: legacyMissingConsent, tenantId },
+      data: { requiresLegacyConsent: true } });
+    assert.equal((await reach(legacyMissingConsent, 'stopped')).attempts.length, 0);
     const optedOut = await batch();
-    await db.bulkMailOptOut.create({ data: { tenantId, email: ' ' + recipients[0].email + ' ' } });
-    // Removing the opt-out later cannot release the already confirmed group.
+    await partitionAtSecondAddress(optedOut);
+    submit = async input => {
+      // Invocation was committed; withdraw the address in that group before its receipt.
+      await otherDb.bulkMailOptOut.create({ data: { tenantId, email: ' ' + recipients[0].email.toLowerCase() + ' ' } });
+      return accepted(input);
+    };
+    assert.equal((await reach(optedOut, 'accepted')).attempts[0].acceptedCount, 1);
+    assert.equal((await reach(optedOut, 'stopped', second, 1)).attempts.length, 0);
+    assert.equal(calls.length, countInterrupted + 1);
+    assert.deepEqual(calls.at(-1).bcc, [recipients[0].email]);
+    submit = accepted;
+    const independentPreview = await service.preview(other.user, draft(other.people));
+    const independentBatch = await service.confirm(other.user, independentPreview.preview_id);
+    assert.equal((await reach(independentBatch.id, 'accepted')).attempts[0].acceptedCount, 1);
+    assert.deepEqual(calls.at(-1).bcc, [recipients[0].email]);
     await db.bulkMailOptOut.deleteMany({ where: { tenantId } });
-    assert.equal((await reach(optedOut, 'stopped')).attempts.length, 0);
+    assert.equal(await first.processDueGroups(), 0);
     const changed = await batch([people[0]]);
     await db.personMapping.update({ where: { id: people[0].id }, data: { email: recipients[0].email.toLowerCase() } });
     assert.equal((await reach(changed, 'stopped')).attempts.length, 0);
-    assert.equal(calls.length, countInterrupted);
+    assert.equal(calls.length, countInterrupted + 2);
+    const unicodePerson = outside.people[0];
+    const exact = '\u0130@example.invalid';
+    const legacyFold = 'i\u0307@example.invalid';
+    await db.personMapping.update({ where: { id: unicodePerson.id, tenantId: outside.tenantId }, data: { email: exact } });
+    unicodePerson.email = exact;
     const envelopes = [];
+    let rejectNext = true;
     submit = (input, config) => submitOciBulkWithTransport(config, input, { async send(request) {
       const details = JSON.parse(request.body);
       envelopes.push(details);
+      if (rejectNext) {
+        rejectNext = false;
+        return Response.json({ code: 'Rejected' }, { status: 429 });
+      }
       return Response.json({ messageId: details.messageId, envelopeId: randomUUID(), suppressedRecipients: [] },
         { headers: { 'opc-request-id': randomUUID() } });
     } });
+    async function waitForRejection(id) {
+      for (let poll = 0; poll < 150; poll++) {
+        await first.processDueGroups();
+        const row = await group(id);
+        if (row.attempts.length) {
+          assert.equal(row.attempts[0].status, 'temporary_rejection');
+          return row;
+        }
+        await delay(20);
+      }
+      assert.fail('Expected first OCI request to reach the in-memory transport');
+    }
     const independent = await service.preview(outside.user, { ...draft(outside.people), subject: '来週の予定' });
     const confirmed = await service.confirm(outside.user, independent.preview_id);
     const countBefore = calls.length;
-    assert.equal((await reach(confirmed.id, 'accepted')).attempts.length, 1);
-    assert.equal(calls.length, countBefore + 1);
-    assert.equal(envelopes.length, 1);
-    const [wire] = envelopes;
-    assert.deepEqual(Object.keys(wire.recipients), ['bcc']);
-    assert.deepEqual(wire.recipients.bcc.map(r => r.email).toSorted(), outside.people.map(p => p.email).toSorted());
-    assert.equal(wire.subject, independent.subject);
-    assert.equal(wire.bodyText, independent.body);
-    console.log('Global provider on private PG16: signed confirmation, independent tenants, partial/single Bcc, shared OCI pacing, retry cap, unknown/recovery, stop, consent, opt-out and exact-address checks passed with injected provider.');
+    const rejected = await waitForRejection(confirmed.id);
+    await db.bulkMailGroup.update({ where: { id: rejected.id }, data: { scheduledAt: new Date(0) } });
+    assert.equal((await reach(confirmed.id, 'accepted', second)).attempts.length, 2);
+    assert.equal(calls.length, countBefore + 2);
+    assert.equal(envelopes.length, 2);
+    assert.notEqual(envelopes[0].messageId, envelopes[1].messageId);
+    for (const wire of envelopes) {
+      assert.deepEqual(Object.keys(wire.recipients), ['bcc']);
+      assert.deepEqual(wire.recipients.bcc.map(r => r.email).toSorted(), outside.people.map(p => p.email).toSorted());
+      assert.equal(wire.subject, independent.subject);
+      assert.equal(wire.bodyText, independent.body);
+    }
+    const unicodeDraft = draft([unicodePerson]);
+    const previewUnicode = () => service.preview(outside.user, unicodeDraft);
+    const confirmUnicode = token => service.confirm(outside.user, token);
+    for (const email of [exact, legacyFold]) {
+      const pending = await previewUnicode();
+      const data = { tenantId: outside.tenantId, email };
+      await db.bulkMailOptOut.create({ data });
+      const { locations } = await service.recipients(outside.user);
+      assert.equal(locations.flatMap(l => l.people).find(p => p.id === unicodePerson.id).eligibility, 'opted_out');
+      const changedSelection = e => e.getStatus() === 409 && e.getResponse().code === 'BULK_SELECTION_CHANGED';
+      await assert.rejects(previewUnicode, changedSelection);
+      await assert.rejects(() => confirmUnicode(pending.preview_id), changedSelection);
+      await db.bulkMailOptOut.deleteMany({ where: data });
+    }
+    // A short-lived opt-out written in the historical JS spelling must latch both
+    // an untouched group and a group already awaiting its first transport retry.
+    const waitingRetry = await confirmUnicode((await previewUnicode()).preview_id);
+    rejectNext = true;
+    const rejectedUnicode = await waitForRejection(waitingRetry.id);
+    assert.deepEqual(envelopes.at(-1).recipients.bcc.map(row => row.email), [exact]);
+    const fresh = await confirmUnicode((await previewUnicode()).preview_id);
+    const beforeWithdrawal = envelopes.length;
+    const callsBeforeWithdrawal = calls.length;
+    const foldedOptOut = { tenantId: outside.tenantId, email: legacyFold };
+    await db.bulkMailOptOut.create({ data: foldedOptOut });
+    await db.bulkMailOptOut.deleteMany({ where: foldedOptOut });
+    await db.bulkMailGroup.update({ where: { id: rejectedUnicode.id }, data: { scheduledAt: new Date(0) } });
+    assert.equal((await reach(fresh.id, 'stopped')).attempts.length, 0);
+    assert.equal((await reach(waitingRetry.id, 'stopped')).attempts.length, 1);
+    assert.equal(calls.length, callsBeforeWithdrawal);
+    assert.equal(envelopes.length, beforeWithdrawal);
+    console.log('Unicode OCI snapshot kept its exact Bcc; original and historical opt-out spellings blocked preview and confirmation. Removing the opt-out left first claim and retry stopped.');
+    console.log('Global provider on private PG16: first claim and retry without consent rows, tenant-scoped in-flight opt-out, partial/single Bcc, pacing, retry cap, unknown/recovery and exact-address checks passed with injected provider.');
   } finally {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;

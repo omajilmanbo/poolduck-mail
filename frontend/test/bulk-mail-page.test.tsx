@@ -3,8 +3,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import BulkMailPage from '../app/bulk-mail/page';
 
 const locations = [
-  { id: 'pine', name: '松馆', people: [{ id: 'a', name: '甲一' }, { id: 'b', name: '甲二' }] },
-  { id: 'bamboo', name: '竹馆', people: [{ id: 'c', name: '竹一' }] },
+  { id: 'pine', name: '松馆', people: [{ id: 'a', name: '甲一', eligibility: 'eligible', selection_key: 'row-a' },
+    { id: 'b', name: '甲二', eligibility: 'eligible', selection_key: 'row-b' }] },
+  { id: 'bamboo', name: '竹馆', people: [{ id: 'c', name: '竹一', eligibility: 'eligible', selection_key: 'row-c' }] },
 ];
 const records = [
   { id: 'later', created_at: '2026-11-30T16:00:00Z', can_stop: false },
@@ -52,7 +53,7 @@ function selectAllAndWrite() {
 
 const previewData = { preview_id: 'preview-one', locations: [
   { id: 'pine', name: '松馆', count: 2 }, { id: 'bamboo', name: '竹馆', count: 1 },
-], person_count: 3, address_count: 2, subject, body };
+], person_count: 3, address_count: 2, selection_keys: ['row-a', 'row-b', 'row-c'], subject, body };
 
 function previewResponse() {
   return json(previewData);
@@ -97,12 +98,109 @@ it('starts empty on each visit, expands without selecting, and fixes selection t
   fireEvent.click(child);
   expect(parent.indeterminate).toBe(true);
   fireEvent.click(child);
-  tree = [{ ...locations[0], people: [...locations[0].people, { id: 'd', name: '新人员' }] }, locations[1]];
+  tree = [{ ...locations[0], people: [...locations[0].people,
+    { id: 'd', name: '新人员', eligibility: 'eligible', selection_key: 'row-d' }] }, locations[1]];
   fireEvent.focus(window);
   await waitFor(() => expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '选择松馆全部人员' }).indeterminate).toBe(true));
   page.unmount();
   render(<BulkMailPage />);
   expect((await screen.findByRole<HTMLInputElement>('checkbox', { name: '选择松馆全部人员' })).checked).toBe(false);
+});
+
+it('selects only eligible people in a mixed location and explains disabled rows', async () => {
+  const preview = vi.fn<(options?: RequestInit) => Response>(() => json({ ...previewData, person_count: 2,
+    locations: [previewData.locations[0]], selection_keys: ['row-a', 'row-b'] }));
+  server({
+    '/api/bulk-mail/recipients': () => json({ locations: [
+      { ...locations[0], people: [...locations[0].people, { id: 'x', name: '甲三', eligibility: 'invalid_address' }] },
+      { ...locations[1], people: [{ ...locations[1].people[0], eligibility: 'opted_out' }] },
+    ] }),
+    '/api/bulk-mail/preview': preview,
+  });
+  render(<BulkMailPage />);
+  const parent = await screen.findByRole<HTMLInputElement>('checkbox', { name: '选择松馆全部人员' });
+  fireEvent.click(screen.getByRole('button', { name: '松馆' }));
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: /甲三/ }).disabled).toBe(true);
+  expect(screen.getByText(/邮箱地址无效/)).toBeTruthy();
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '选择竹馆全部人员' }).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: '竹馆' }));
+  expect(screen.getByText(/已退订/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('checkbox', { name: '甲一' }));
+  expect(parent.indeterminate).toBe(true);
+  fireEvent.click(parent);
+  expect(parent.checked).toBe(true);
+  expect(screen.getByText(/2 \/ 2/)).toBeTruthy();
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: /甲三/ }).checked).toBe(false);
+  fireEvent.change(screen.getByLabelText('标题'), { target: { value: subject } });
+  fireEvent.change(screen.getByLabelText('正文'), { target: { value: body } });
+  fireEvent.click(screen.getByRole('button', { name: '确认并发送' }));
+  await screen.findByRole('dialog');
+  expect(JSON.parse(String(preview.mock.calls[0][0]?.body)).person_ids).toEqual(['a', 'b']);
+});
+
+it('discards a first preview after a change to another valid address without modifying the draft or submitting', async () => {
+  const changedKeys = ['row-a', 'row-b', 'updated-c'];
+  let updated = false;
+  const fetch = server({
+    '/api/bulk-mail/preview': () => {
+      updated = true;
+      return json({ ...previewData, selection_keys: changedKeys });
+    },
+    '/api/bulk-mail/recipients': () => json({ locations: updated ? [locations[0], { ...locations[1],
+      people: [{ ...locations[1].people[0], selection_key: 'updated-c' }] }] : locations }),
+  });
+  render(<BulkMailPage />);
+  await screen.findByLabelText('标题');
+  selectAllAndWrite();
+  fireEvent.click(screen.getByRole('button', { name: '确认并发送' }));
+  await screen.findByText(/重新预览/);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '选择竹馆全部人员' }).checked).toBe(false);
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '正文' }).value).toBe(body);
+  expect(fetch.mock.calls.some(([url]) => url.endsWith('/confirm'))).toBe(false);
+});
+
+it('distinguishes a loaded list without eligible recipients from a list that failed to load', async () => {
+  let offline = true;
+  server({ '/api/bulk-mail/recipients': () => offline ? json({}, 503) : json({ locations: [
+    { ...locations[0], people: [{ id: 'x', name: '甲三', eligibility: 'opted_out' }] },
+  ] }) });
+  render(<BulkMailPage />);
+  await screen.findByText(/加载失败/);
+  offline = false;
+  fireEvent.click(screen.getByRole('button', { name: '重试' }));
+  await screen.findByText(/当前没有可选收件人/);
+  expect(screen.queryByText(/加载失败/)).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '确认并发送' }).disabled).toBe(true);
+});
+
+it.each(['preview', 'confirm'])('refreshes the whole selection and keeps the draft after an opt-out at %s', async stage => {
+  let lost = false;
+  function changed() {
+    lost = true;
+    return json({ code: 'BULK_SELECTION_CHANGED' }, 409);
+  }
+  const fetch = server({
+    '/api/bulk-mail/recipients': () => json({ locations: lost ? [
+      locations[0], { ...locations[1], people: [{ ...locations[1].people[0], eligibility: 'opted_out' }] },
+    ] : locations }),
+    '/api/bulk-mail/preview': stage === 'preview' ? changed : previewResponse,
+    '/api/bulk-mail/confirm': changed,
+  });
+  render(<BulkMailPage />);
+  await screen.findByLabelText('标题');
+  selectAllAndWrite();
+  fireEvent.click(screen.getByRole('button', { name: '确认并发送' }));
+  if (stage === 'confirm') fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '提交群发' }));
+  await screen.findByText(/重新预览/);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  const blocked = screen.getByRole<HTMLInputElement>('checkbox', { name: '选择竹馆全部人员' });
+  expect(blocked.disabled).toBe(true);
+  expect(blocked.checked).toBe(false);
+  expect(screen.getByRole<HTMLInputElement>('textbox', { name: '标题' }).value).toBe(subject);
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '正文' }).value).toBe(body);
+  expect(fetch.mock.calls.filter(([url]) => url.endsWith('/preview'))).toHaveLength(1);
+  expect(fetch.mock.calls.filter(([url]) => url.endsWith('/confirm'))).toHaveLength(stage === 'preview' ? 0 : 1);
 });
 
 it('uses a server preview, preserves the draft when returning and retries a lost confirmation using its original ID', async () => {

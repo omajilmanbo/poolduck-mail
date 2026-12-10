@@ -26,18 +26,24 @@ async function prepare() {
     const operator = await tx.user.create({ data: { tenantId, username: 'bulk-operator', passwordHash, role: 'operator', status: 'active' } });
     const peer = await tx.user.create({ data: { tenantId, username: 'bulk-peer', passwordHash, role: 'operator', status: 'active' } });
     await tx.user.create({ data: { tenantId, email: 'bulk-manager@example.invalid', passwordHash, role: 'tenant_manager', status: 'active' } });
-    for (const [name, names] of [['松馆', ['甲一', '甲二', '甲四']], ['竹馆', ['甲三']], ['梅馆', []], ['旧馆', []]]) {
+    for (const [name, names] of [['松馆', ['甲一', '甲二', '甲四', '已退订人员']], ['竹馆', ['甲三']], ['梅馆', []], ['旧馆', []]]) {
       const location = await tx.location.create({ data: { tenantId, name, locationCode: code(4), status: name === '旧馆' ? 'inactive' : 'active' } });
       if (name === '梅馆') continue;
       await tx.operatorLocationAssignment.createMany({ data: [operator, peer].map(user => ({
         tenantId, locationId: location.id, operatorId: user.id,
       })) });
       for (const personName of names) {
-        const email = personName === '甲二' ? 'other@example.invalid' : 'shared@example.invalid';
+        const email = personName === '已退订人员' ? 'stopped@example.invalid'
+          : personName === '甲二' ? 'other@example.invalid' : 'shared@example.invalid';
         const personCode = code(6);
         const person = await tx.personMapping.create({ data: { tenantId, locationId: location.id, personName,
           email, personCode, scanCode: personCode, status: personName === '甲四' ? 'inactive' : 'active' } });
-        await tx.bulkMailConsent.create({ data: { tenantId, locationId: location.id, personId: person.id, email } });
+        if (personName === '已退订人员') {
+          await tx.bulkMailOptOut.create({ data: { tenantId, email: '  STOPPED@example.invalid ' } });
+        }
+        if (personName === '甲二') {
+          await tx.bulkMailConsent.create({ data: { tenantId, locationId: location.id, personId: person.id, email } });
+        }
       }
     }
   });

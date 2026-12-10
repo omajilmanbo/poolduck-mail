@@ -182,6 +182,7 @@ ADR-004 的 Follow-up 保留了 ADR 编写时的旧编号映射。后续实际�
 
 | Issue | 摘要 | 阶段备注 | 人工确认 |
 |---|---|---|---|
+| [#293](https://github.com/omajilmanbo/poolduck-mail/issues/293) | 撤销普通群发单独用途登记条件，统一选人、预览、确认与领取的资格判断，保留明确退订 | [ADR-034](decisions/ADR-034-bulk-recipient-eligibility.md)，实施状态见 GitHub | 是，产品决定已确认，实现须经 D14 审查 |
 | [#222](https://github.com/omajilmanbo/poolduck-mail/issues/222) | 在工作台的订阅过期或暂停提示中补充联系管理员的指引 | 实时状态见 GitHub | 合并须经独立审查 |
 | [#246](https://github.com/omajilmanbo/poolduck-mail/issues/246) | 让操作员仅能查看扫码所需的订阅信息 | 实时状态见 GitHub | D19 A 已批准，授权响应须经独立审查 |
 | [#224](https://github.com/omajilmanbo/poolduck-mail/issues/224) | 在数据库最终更新时核对地点与人员的 14 天恢复期限 | ADR-011、#104 的修正，实时状态见 GitHub | 合并须经独立审查 |

@@ -74,11 +74,15 @@ export type AuditLogItem = {
 export type AuditLogResponse = { items: AuditLogItem[]; next_cursor: string | null };
 
 export type BulkPerson = { id: string; name: string };
-export type BulkLocation<P = BulkPerson> = { id: string; name: string; people: P[] };
+export type BulkRecipient = BulkPerson & (
+  { eligibility: 'eligible'; selection_key: string } | { eligibility: 'invalid_address' | 'opted_out' | 'unavailable' }
+);
+export type BulkLocation<P = BulkRecipient> = { id: string; name: string; people: P[] };
 export type BulkRecordPerson = BulkPerson & { email_masked: string; shared: boolean };
 export type BulkMailContent = { subject: string; body: string };
 export type BulkMailPreview = BulkMailContent & {
   preview_id: string;
+  selection_keys: string[];
   locations: { id: string; name: string; count: number }[];
   person_count: number;
   address_count: number;

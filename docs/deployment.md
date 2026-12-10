@@ -43,7 +43,7 @@
 - `CORS_ORIGIN`
 - `TENANT_CONTEXT_ENFORCED`
 
-全局模式只接受 `mock/false` 或 Staging 的 `oci_email_delivery_https/true`。错误组合或实发所需参数缺失时启动失败。OCI 使用既有 Instance Principal、region、approved sender compartment、From 与 Message-ID domain。业务层按正常租户、地点、人员和用途选人；出站逐项核对最终信封、标题、正文与获准业务快照。新任务固化模式，服务切换不能把旧 mock 任务用于真实验收。
+全局模式只接受 `mock/false` 或 Staging 的 `oci_email_delivery_https/true`。错误组合或实发所需参数缺失时启动失败。OCI 使用既有 Instance Principal、region、approved sender compartment、From 与 Message-ID domain。群发按发起人授权地点内的活动人员、有效映射地址和本租户的明确退订选人。出站逐项核对最终信封、标题、正文与确认快照。新任务固化模式，服务切换不能把旧 mock 任务用于真实验收。
 
 扫码和群发 OCI 预约共用已有每秒节流；云端服务上限与实际余量分别核对。#139 的通用分钟/日限额继续暂缓。
 
@@ -510,3 +510,10 @@ Safety rules:
 - ADR-024 一年记录销毁按 [合成验收与发布执行卡](testing/adr024-release-acceptance.md) 操作。`20261022000000_record_retention_scan_indexes` 仅扩展索引和调用关闭证明列；迁移不删历史。清理器默认关闭，Production 启用须另行发布审核；先用 `npm --prefix backend run retention:counts` 记录无 PII 的租户/类型计数，再分批观察积压、失败与告警。备份生命周期另议。
 - 群发保留需先部署 `20261130050000_bulk_mail_retention` 和 `20261130060000_retired_mock_quota_usage`。两次迁移保留已有批次，分别增加到期与终结保护、删除后共享 mock 用量的分钟合计。部署窗口中先停用清理，等扫码与群发处理器均升级后再恢复清理。
 - 应用回退时暂停日常和整租户清理，保留新库结构、创建人外键、删除状态及订阅门禁。旧版只读取尚存尝试的 mock 用量。如当日已有删除用量，旧版须暂停扫码和群发的 mock 派发（包括手动处理），直到 UTC 次日或恢复新版额度读取。旧版整租户清理可能被创建人外键或终结门禁阻止，恢复含 #261 的版本后按原入口重试。生产启用仍须独立审批。[兼容性验证](development.md#群发保留与应用回退验收)
+
+### 群发收件资格升级与回退
+
+1. **冻结与盘点。** 在所有实例暂停新的群发确认、后台首次领取与重试。按批次及组状态盘点待发、未来重试、处理中与未闭合尝试。待已取得调用权的尝试结算，结果不明时按原尝试核对，并保留调用记录。[只读盘点 SQL](oci-mail-staging-operator-runbook.md#a-不发信的工程预检)
+2. **升级。** 停妥旧版本进程，应用 `20261210020000_bulk_mail_recipient_policy`，再一同启动新版 API 和 worker。迁移保留历史数据，增加批次标记并更新租户资格变更触发器。历史批次仍按原许可条件复核，合格且未停止的组可以继续处理。新确认按活动人员、地点、有效地址和租户退订复核。部署无需登记或补写任何人的许可。[数据库设计](database.md)
+3. **回退。** 再次冻结新确认与领取。在新版下先停止 `requires_legacy_consent=false` 批次的全部待发和待重试组，核对每个在途或未知尝试。确认没有尚可领取的新规则组、在途调用已闭合或受隔离后，停妥新版进程，再恢复配对的旧 API 和 worker。旧 worker 无法识别新规则，混跑可能把新批次误判为失去许可。保留迁移、退订、许可历史、回执及停止记录，旧 API 建批自动采用旧规则。恢复共享环境的全局模式另按 [Staging 手册](staging-manual.md#310-全局发信模式切换与回退)操作。
+4. **恢复操作。** 按运行版本重新预览未确认草稿。按现有队列和尝试计数核对恢复后的领取。已失去资格或已停止的批次保留原结果。需另发通知时，通过正常入口重新确认。

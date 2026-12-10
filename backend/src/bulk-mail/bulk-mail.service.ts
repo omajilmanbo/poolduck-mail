@@ -17,11 +17,14 @@ type Actor = AuthenticatedUserResponse;
 type Tx = Prisma.TransactionClient;
 type DeliveryMode = 'mock' | 'oci';
 type Snapshot = {
-  personId: string; personName: string; locationId: string; locationName: string; email: string;
+  personId: string; personName: string; locationId: string; locationName: string; email: string; optOutAliasKey?: string;
 };
 type Preview = BulkMailPreviewDto & { id: string; expiresAt: number; snapshotHash: string; deliveryMode?: DeliveryMode };
 const previewLifetime = 15 * 60 * 1000;
 const pageSize = 25;
+// Both versions authenticate the same receipt token. Only the private
+// snapshot signature changes, so neither creates a batch from the other's preview.
+const snapshotPurpose = 'snapshot-mapping-and-opt-out';
 
 function previewChanged() {
   return new ConflictException({ code: 'BULK_SELECTION_CHANGED', message: '请重新核对收件人和内容。' });
@@ -42,8 +45,6 @@ function signature(user: Actor, purpose: string, payload: string) {
 
 function sealPreview(user: Actor, preview: Preview) {
   const payload = deflateRawSync(JSON.stringify(preview)).toString('base64url');
-  // Older services reject the three-part prefix. The retired scoped OCI token
-  // has a different prefix and HMAC purpose, and cannot enter this queue.
   const token = preview.deliveryMode === 'oci'
     ? 'global-oci.' + payload + '.' + signature(user, 'preview-global-oci', payload)
     : payload + '.' + signature(user, 'preview', payload);
@@ -57,6 +58,7 @@ function sealPreview(user: Actor, preview: Preview) {
 function openPreview(user: Actor, token: string): Preview {
   const prefix = 'global-oci.';
   const real = token.startsWith(prefix);
+  const mode = real ? 'oci' : 'mock';
   const [payload, mac, extra] = (real ? token.slice(prefix.length) : token).split('.');
   if (!payload || !mac || extra !== undefined) throw previewChanged();
   const expected = Buffer.from(signature(user, real ? 'preview-global-oci' : 'preview', payload));
@@ -64,7 +66,7 @@ function openPreview(user: Actor, token: string): Preview {
   if (actual.length !== expected.length || !timingSafeEqual(expected, actual)) throw previewChanged();
   try {
     const preview: Preview = JSON.parse(inflateRawSync(Buffer.from(payload, 'base64url'), { maxOutputLength: 256 * 1024 }).toString());
-    if ((preview.deliveryMode ?? 'mock') !== (real ? 'oci' : 'mock')) throw previewChanged();
+    if ((preview.deliveryMode ?? 'mock') !== mode) throw previewChanged();
     return preview;
   } catch {
     throw previewChanged();
@@ -89,12 +91,43 @@ function masked(email: string) {
   return local.length === 1 ? '*@' + domain : local[0] + '***' + local.at(-1) + '@' + domain;
 }
 
-function globalDeliveryMode(): DeliveryMode {
+function configuredDeliveryMode(): DeliveryMode | null {
   try {
     return parseMailProviderConfig(process.env).kind === 'mock' ? 'mock' : 'oci';
   } catch {
-    throw new ServiceUnavailableException('群发投递配置暂不可用。');
+    return null;
   }
+}
+
+function globalDeliveryMode(): DeliveryMode {
+  const mode = configuredDeliveryMode();
+  if (!mode) throw new ServiceUnavailableException('群发投递配置暂不可用。');
+  return mode;
+}
+
+async function assessAddresses(tx: Tx, tenantId: string, emails: string[], mode: DeliveryMode | null) {
+  type Address = { raw: string; address_key: string; opted_out: boolean };
+  const raw = [...new Set(emails)];
+  const previousKeys = raw.map(email => email.trim().toLowerCase());
+  // Use the same database collation and whitespace rules as the opt-out
+  // trigger and both workers, including for non-ASCII mapped addresses.
+  const rows = raw.length ? await tx.$queryRaw<Address[]>`
+    SELECT input.raw, bulk_mail_address_key(input.raw) AS address_key, EXISTS (
+      SELECT FROM bulk_mail_opt_outs o WHERE o.tenant_id = ${tenantId}::uuid
+        AND bulk_mail_address_key(o.email) IN (bulk_mail_address_key(input.raw), input.previous_key)
+    ) AS opted_out FROM unnest(${raw}::text[], ${previousKeys}::text[]) AS input(raw, previous_key)` : [];
+  return new Map(rows.map(row => {
+    const email = mode === 'oci' ? row.raw : row.address_key;
+    let eligibility: 'opted_out' | 'unavailable' | 'eligible' | 'invalid_address';
+    if (row.opted_out) eligibility = 'opted_out';
+    else if (!mode) eligibility = 'unavailable';
+    else eligibility = isEmail(email) ? 'eligible' : 'invalid_address';
+    return [row.raw, { eligibility, email, key: row.address_key }] as const;
+  }));
+}
+
+function selectionKey(user: Actor, mode: DeliveryMode | null, p: Snapshot) {
+  return signature(user, 'recipient-selection', JSON.stringify([mode, p.locationId, p.locationName, p.personId, p.personName, p.email]));
 }
 
 @Injectable()
@@ -108,17 +141,27 @@ export class BulkMailService {
 
   async recipients(user: Actor) {
     this.assertEnabled(user);
-    const rows = await this.transaction(tx => tx.location.findMany({
-      where: this.access.locationWhere(user, { status: 'active', deletedAt: null }),
-      orderBy: [{ name: 'asc' }, { id: 'asc' }],
-      select: { id: true, name: true, personMappings: {
-        where: { tenantId: user.tenant_id, status: 'active', deletedAt: null },
-        orderBy: [{ personName: 'asc' }, { id: 'asc' }], select: { id: true, personName: true },
-      } },
-    }));
-    return { locations: rows.map(row => ({
-      id: row.id, name: row.name, people: row.personMappings.map(p => ({ id: p.id, name: p.personName })),
-    })) };
+    const mode = configuredDeliveryMode();
+    return this.transaction(async tx => {
+      const rows = await tx.location.findMany({
+        where: this.access.locationWhere(user, { status: 'active', deletedAt: null }),
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+        select: { id: true, name: true, personMappings: {
+          where: { tenantId: user.tenant_id, status: 'active', deletedAt: null },
+          orderBy: [{ personName: 'asc' }, { id: 'asc' }], select: { id: true, personName: true, email: true },
+        } },
+      });
+      const addresses = await assessAddresses(tx, user.tenant_id, rows.flatMap(row => row.personMappings.map(p => p.email)), mode);
+      return { locations: rows.map(row => ({
+        id: row.id, name: row.name, people: row.personMappings.map(p => {
+          const { eligibility, email } = addresses.get(p.email)!;
+          return { id: p.id, name: p.personName, eligibility, ...(eligibility === 'eligible' && {
+            selection_key: selectionKey(user, mode, { locationId: row.id, locationName: row.name,
+              personId: p.id, personName: p.personName, email }),
+          }) };
+        }),
+      })) };
+    });
   }
 
   async preview(user: Actor, draft: BulkMailPreviewDto) {
@@ -133,17 +176,20 @@ export class BulkMailService {
       return this.snapshot(tx, user, draft.person_ids, mode);
     });
     const locations = new Map<string, { id: string; name: string; count: number }>();
+    const selectionKeys = new Map<string, string>();
     for (const person of people) {
+      selectionKeys.set(person.personId, selectionKey(user, mode, person));
       const site = locations.get(person.locationId) ?? { id: person.locationId, name: person.locationName, count: 0 };
       site.count++;
       locations.set(site.id, site);
     }
     const preview_id = sealPreview(user, {
       ...draft, id: randomUUID(), expiresAt: Date.now() + previewLifetime,
-      deliveryMode: mode, snapshotHash: signature(user, 'snapshot', JSON.stringify(people)),
+      deliveryMode: mode, snapshotHash: signature(user, snapshotPurpose, JSON.stringify(people)),
     });
     return {
       preview_id, subject: draft.subject, body: draft.body, locations: [...locations.values()],
+      selection_keys: draft.person_ids.map(id => selectionKeys.get(id.toLowerCase())!),
       person_count: people.length, address_count: new Set(people.map(p => p.email)).size,
     };
   }
@@ -160,7 +206,7 @@ export class BulkMailService {
       const mode = globalDeliveryMode();
       if (mode !== (preview.deliveryMode ?? 'mock')) throw previewChanged();
       const people = await this.snapshot(tx, user, preview.person_ids, mode);
-      if (signature(user, 'snapshot', JSON.stringify(people)) !== preview.snapshotHash) throw previewChanged();
+      if (signature(user, snapshotPurpose, JSON.stringify(people)) !== preview.snapshotHash) throw previewChanged();
       await this.createBatch(tx, user, preview, people, mode);
       return { id: preview.id };
     }, 'Serializable');
@@ -187,28 +233,19 @@ export class BulkMailService {
         location: { select: { name: true } } },
     });
     if (!ids.length || rows.length !== ids.length) throw previewChanged();
-    const consents = await tx.bulkMailConsent.findMany({
-      where: { tenantId, personId: { in: ids } },
-      select: { personId: true, locationId: true, email: true },
-    });
-    const byPerson = new Map(consents.map(row => [row.personId, row]));
+    const addresses = await assessAddresses(tx, tenantId, rows.map(p => p.email), mode);
     const people = rows.map(row => {
-      const normalized = row.email.trim().toLowerCase();
-      const email = mode === 'oci' ? row.email : normalized;
-      const consent = byPerson.get(row.id);
-      if (!isEmail(email) || consent?.locationId !== row.locationId || consent.email !== normalized) throw previewChanged();
-      return { personId: row.id, personName: row.personName, locationId: row.locationId, locationName: row.location.name, email };
+      const { eligibility, email, key } = addresses.get(row.email)!;
+      if (eligibility !== 'eligible') throw previewChanged();
+      const previousKey = row.email.trim().toLowerCase();
+      return { personId: row.id, personName: row.personName, locationId: row.locationId, locationName: row.location.name, email,
+        ...(previousKey !== key && { optOutAliasKey: previousKey }) };
     });
     const exactAddresses = new Set(people.map(person => person.email));
-    const addresses = [...new Set([...exactAddresses].map(email => email.toLowerCase()))];
-    // Consent and opt-outs use folded keys. A real envelope must retain the
-    // selected spelling; two spellings for one key cannot be merged safely.
-    if (addresses.length !== exactAddresses.size) throw previewChanged();
-    const optedOut = await tx.$queryRaw<{ blocked: number }[]>`
-      SELECT 1 AS blocked FROM bulk_mail_opt_outs
-      WHERE tenant_id = ${tenantId}::uuid AND bulk_mail_address_key(email) IN (${Prisma.join(addresses)})
-      LIMIT 1`;
-    if (optedOut.length) throw previewChanged();
+    const addressKeys = new Set([...addresses.values()].map(address => address.key));
+    if (addressKeys.size !== exactAddresses.size || new Set([...exactAddresses].map(email => email.toLowerCase())).size !== exactAddresses.size) {
+      throw new ConflictException({ code: 'BULK_ADDRESS_CONFLICT', message: '所选人员的收件地址写法冲突，请核对人员资料。' });
+    }
     return people;
   }
 
@@ -223,7 +260,8 @@ export class BulkMailService {
     const groupForAddress = new Map(emails.map((email, i) => [email, groups[Math.floor(i / capacity)].id]));
     // The database default persists mock and allows pre-mode mock fixtures to be upgraded.
     await tx.bulkMailBatch.create({ data: { tenantId, id: batchId, actorId: user.user_id,
-      subject: preview.subject, body: preview.body, ...(mode === 'oci' && { deliveryMode: mode }) }, select: { id: true } });
+      requiresLegacyConsent: false, subject: preview.subject, body: preview.body,
+      ...(mode === 'oci' && { deliveryMode: mode }) }, select: { id: true } });
     await tx.bulkMailGroup.createMany({ data: groups });
     await tx.bulkMailRecipient.createMany({
       data: people.map(person => ({ tenantId, batchId, groupId: groupForAddress.get(person.email)!, ...person })),

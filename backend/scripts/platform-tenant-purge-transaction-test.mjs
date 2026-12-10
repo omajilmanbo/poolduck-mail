@@ -156,7 +156,7 @@ try {
     assert.equal(result.outcome, 'purged');
     assert.deepEqual(result.counts, { users: 2, devices: 1, people: 2, locations: 2,
       bulk_batches: 0, bulk_groups: 0, bulk_recipients: 0, bulk_attempts: 0,
-      bulk_consents: 0, bulk_opt_outs: 0, bulk_eligibility_fences: 0,
+      bulk_consents: 0, bulk_opt_outs: 0, bulk_eligibility_fences: 1,
       assignments: 1, legacy_identifiers: 1, sessions: 1,
       scan_idempotencies: 1, attempts: 1, mail_jobs: 1,
       scan_adjustments: 2, scan_events: 1, audit_logs: 1, platform_idempotencies: 1 });

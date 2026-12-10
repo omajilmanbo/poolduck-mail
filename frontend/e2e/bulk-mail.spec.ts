@@ -24,7 +24,11 @@ test('operator confirms three people as one group and reads both history panels'
   await expect(pine).not.toBeChecked();
   await expect(page.getByText('梅馆')).toHaveCount(0);
   await expect(page.getByText('旧馆')).toHaveCount(0);
+  await page.getByRole('button', { name: '松馆' }).click();
+  await expect(page.getByRole('checkbox', { name: /已退订人员/ })).toBeDisabled();
+  await expect(page.getByText('已选 0 / 2 人')).toBeVisible();
   await pine.check();
+  await expect(page.getByText('已选 2 / 2 人')).toBeVisible();
   await page.getByRole('checkbox', { name: '选择竹馆全部人员' }).check();
   await page.getByLabel('标题', { exact: true }).fill('周五接待时间');
   await page.getByLabel('正文', { exact: true }).fill('周五下午两点开始。\n请从东门进入。');
@@ -93,10 +97,26 @@ test('operator confirms three people as one group and reads both history panels'
     }
   }
   const other = fixture<{ tenantCode: string; password: string }>('prepare');
-  const login = await request.post(api + '/api/auth/login', { data: {
-    tenant_code: other.tenantCode, identifier: 'bulk-manager@example.invalid', password: other.password,
-  } });
-  expect(login.ok()).toBeTruthy();
+  const originalPeople = (await (await page.request.get(api + '/api/bulk-mail/recipients')).json()).locations
+    .flatMap((place: { people: { id: string }[] }) => place.people.map(p => p.id));
+  for (const identifier of ['bulk-operator', 'bulk-manager@example.invalid']) {
+    const login = await request.post(api + '/api/auth/login', { data: {
+      tenant_code: other.tenantCode, identifier, password: other.password,
+    } });
+    expect(login.ok()).toBeTruthy();
+    const tree = await (await request.get(api + '/api/bulk-mail/recipients')).json();
+    expect(tree.locations.map((place: { name: string }) => place.name).includes('梅馆')).toBe(identifier.includes('@'));
+    const people = tree.locations.flatMap((place: { people: { id: string; eligibility: string }[] }) => place.people);
+    expect(people).toHaveLength(4);
+    expect(people.some((p: { id: string }) => originalPeople.includes(p.id))).toBe(false);
+    expect(JSON.stringify(tree)).not.toContain('@example.invalid');
+    const eligible = people.filter((p: { eligibility: string }) => p.eligibility === 'eligible');
+    const notice = { subject: '合成核对', body: '仅预览', person_ids: eligible.map((p: { id: string }) => p.id) };
+    expect((await request.post(api + '/api/bulk-mail/preview', { data: notice })).ok()).toBeTruthy();
+    expect((await request.post(api + '/api/bulk-mail/preview', { data: { ...notice,
+      person_ids: [...notice.person_ids, originalPeople[0]] } })).status()).toBe(409);
+    expect(fixture('inspect', other.tenantCode)).toEqual({ batches: 0, scanEvents: 0, scanJobs: 0 });
+  }
   expect((await (await request.get(api + '/api/bulk-mail/records')).json()).records).toHaveLength(0);
   for (const detail of ['recipients', 'content']) {
     expect((await request.get(api + '/api/bulk-mail/records/' + id + '/' + detail)).status()).toBe(404);
