@@ -252,7 +252,27 @@ describe('history workspace', () => {
   it('shows an empty history state', async () => {
     vi.stubGlobal('fetch', createWorkspaceFetch({ items: [], next_cursor: null }));
     render(<HomePage />);
-    expect(await screen.findByText('暂无扫码记录')).not.toBeNull();
+    const table = await screen.findByRole('table', { name: '扫码记录' });
+    const empty = await within(table).findByRole('cell', { name: '暂无扫码记录' });
+    expect(empty.getAttribute('colspan')).toBe('5');
+  });
+
+  it('keeps the status and actionable reason without displaying mail task identifiers or the generic failure message', async () => {
+    const generic = historyItem('failed');
+    const reason = '邮件服务已停止向该收件地址投递，本次任务不会自动重试';
+    const specific = { ...historyItem('failed', reason), scan_event_id: 'specific-failure' };
+    vi.stubGlobal('fetch', createWorkspaceFetch({ items: [generic, specific], next_cursor: null }));
+    render(<HomePage />);
+
+    const table = within(await screen.findByRole('table', { name: '扫码记录' }));
+    const [genericStatus, specificStatus] = await table.findAllByTestId('mail-status');
+    expect(genericStatus.textContent).toBe('发送失败');
+    expect(specificStatus.parentElement?.textContent).toContain(reason);
+    expect(table.getAllByRole('columnheader').map(header => header.textContent))
+      .toEqual(['人员名称', 'scan_code', '动作', '时间', '状态']);
+    expect(table.getAllByRole('cell', { name: '01K0ABC80001' })).toHaveLength(2);
+    expect(table.queryByText('66666666-6666-4666-8666-666666666666')).toBeNull();
+    expect(table.queryByText('邮件发送失败')).toBeNull();
   });
 
   it('shows the server warning on a filtered row and clears its evidence when access is revoked', async () => {
@@ -268,12 +288,14 @@ describe('history workspace', () => {
     await screen.findByText('暂无扫码记录');
     fireEvent.change(screen.getByTestId('history-status-filter'), { target: { value: 'sent' } });
     expect(await screen.findByText('连续离开，可能漏扫或选错动作码。')).not.toBeNull();
-    fireEvent.click(screen.getByText('前一次有效扫码'));
-    expect(screen.getByText('previous-exit')).not.toBeNull();
+    const previous = screen.getByText('前一次有效扫码');
+    fireEvent.click(previous);
+    expect(previous.parentElement?.querySelector('time')?.dateTime).toBe('2026-07-19T23:59:55Z');
+    expect(screen.queryByText('previous-exit')).toBeNull();
     revoked = true;
     fireEvent.click(screen.getByTestId('history-refresh'));
     await screen.findByText('无权限查看此地点的扫码记录');
-    expect(screen.queryByText('previous-exit')).toBeNull();
+    expect(screen.queryByText('前一次有效扫码')).toBeNull();
   });
 
   it.each([

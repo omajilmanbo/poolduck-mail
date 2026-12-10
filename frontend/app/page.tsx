@@ -60,7 +60,6 @@ function sameLocationAuthorization(active: LocationScope | null, request: Locati
 type ScanRecord = {
   scanEventId: string;
   mailJobId: string | null;
-  mailSubject?: string;
   status: MailJobStatus;
   scanCode: string;
   action: ScanAction;
@@ -632,7 +631,6 @@ export default function HomePage() {
           ...lifecycle,
           scanEventId: result.scan_event_id,
           mailJobId: result.mail_job_id,
-          mailSubject: result.mail_subject,
           scanCode: scanCode.trim(),
           action: result.action,
           effectiveAction: result.effective_status === 'canceled' ? null : result.action,
@@ -1073,12 +1071,11 @@ export default function HomePage() {
               <table aria-label="扫码记录" className="w-full min-w-[760px] text-left text-sm">
                 <thead className="bg-slate-50 text-xs uppercase text-slate-500">
                   <tr>
-                    <th className="px-4 py-3">人员名称</th>
-                    <th className="px-4 py-3">scan_code</th>
-                    <th className="px-4 py-3">动作</th>
-                    <th className="px-4 py-3">时间</th>
-                    <th className="px-4 py-3">mail_job</th>
-                    <th className="px-4 py-3">状态</th>
+                    <th scope="col" className="px-4 py-3">人员名称</th>
+                    <th scope="col" className="px-4 py-3">scan_code</th>
+                    <th scope="col" className="px-4 py-3">动作</th>
+                    <th scope="col" className="px-4 py-3">时间</th>
+                    <th scope="col" className="px-4 py-3">状态</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1111,21 +1108,11 @@ export default function HomePage() {
                               <time dateTime={record.sameActionWarning.previous_received_at}>
                                 {formatDateTime(record.sameActionWarning.previous_received_at)}
                               </time>
-                              <div className="font-mono">{record.sameActionWarning.previous_adjustment_id ?? record.sameActionWarning.previous_scan_event_id}</div>
                             </details>
                           </div>
                         )}
                       </td>
                       <td className="border-t border-slate-100 px-4 py-3 text-xs">{formatDateTime(record.receivedAt)}</td>
-                      <td className="border-t border-slate-100 px-4 py-3">
-                        <div className="font-mono text-xs">{record.mailJobId ?? '-'}</div>
-                        {record.mailSubject ? (
-                          <div className="mt-1 max-w-md truncate text-xs text-slate-500">{record.mailSubject}</div>
-                        ) : null}
-                        {record.failureMessage ? (
-                          <div className="mt-1 max-w-md break-words text-xs text-slate-500">{record.failureMessage}</div>
-                        ) : null}
-                      </td>
                       <td className="border-t border-slate-100 px-4 py-3">
                         <span
                           data-testid="mail-status"
@@ -1139,6 +1126,9 @@ export default function HomePage() {
                         >
                           {mailStatusLabel(record.status)}
                         </span>
+                        {record.failureMessage && record.failureMessage !== '邮件发送失败' ? (
+                          <p className="mt-1 max-w-md break-words text-xs text-slate-500">{record.failureMessage}</p>
+                        ) : null}
                         <div className="mt-2">
                           <button type="button" className={historyButtonClass} onClick={() => setDetailId(record.scanEventId)}>查看扫码详情</button>
                           {record.status === 'waiting' ? (() => {
@@ -1167,13 +1157,15 @@ export default function HomePage() {
                       </td>
                     </tr>
                   ))}
+                  {!visibleRecords.length && !historyError ? (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-8 text-sm text-slate-500">
+                        {historyLoading ? '正在加载扫码记录…' : '暂无扫码记录'}
+                      </td>
+                    </tr>
+                  ) : null}
                 </tbody>
               </table>
-              {!visibleRecords.length && !historyError ? (
-                <p className="px-4 py-8 text-sm text-slate-500">
-                  {historyLoading ? '正在加载扫码记录…' : '暂无扫码记录'}
-                </p>
-              ) : null}
             </div>
             <div className="flex items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-sm">
               <button type="button" data-testid="history-previous" disabled={historyLoading || historyPage === 0} onClick={() => { setDetailId(''); setHistoryPage((page) => page - 1); }} className="rounded-md border border-slate-300 px-3 py-2 disabled:cursor-not-allowed disabled:text-slate-400">上一页</button>
