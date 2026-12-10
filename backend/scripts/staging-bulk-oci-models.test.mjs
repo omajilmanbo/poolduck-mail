@@ -14,7 +14,7 @@ test('serializes one Bcc group without adding visible recipients', () => {
   const bcc = [mailbox(), mailbox()];
   const wire = JSON.parse(JSON.stringify(SubmitEmailDetails.getJsonObj({
     recipients: { bcc },
-    subject: '[POOLDUCK TEST] Schedule',
+    subject: 'Schedule',
     bodyText: 'Fictional opening hours',
   })));
   assert.deepEqual(wire.recipients, { bcc });

@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { createAttemptMessageId } from '../mail-jobs/mail-message-id';
 import { MailProviderConfig, parseMailProviderConfig } from '../mail-jobs/mail-provider.config';
 import { checkOciPace } from '../mail-jobs/oci-mail-rate-limiter';
-import { assertStagingMailEnvelope } from '../mail-jobs/staging-mail-egress';
+import { isValidMailSnapshot } from '../mail-jobs/mail-snapshot';
+import { BULK_MAIL_GROUP_CAPACITY } from './bulk-mail-mode';
 import { PrismaService } from '../prisma.service';
 import { bulkRetryDelays, checkBulkEligibility, groupTargets, stopRemaining } from './bulk-mail-processor.service';
 import { OciBulkMailProvider } from './oci-bulk-mail.provider';
@@ -114,19 +115,8 @@ export class OciBulkMailProcessor implements OnModuleInit, OnModuleDestroy {
       await stopRemaining(tx, key, key.now);
       return 'settled';
     }
-    const outside = await tx.bulkMailRecipient.findFirst({
-      where: { tenantId: key.tenantId, batchId: key.batchId, email: { notIn: [...config.egress.recipients] } },
-      select: { id: true },
-    });
     const targets = await groupTargets(tx, key);
-    if (outside) {
-      await stopRemaining(tx, key, key.now);
-      return 'settled';
-    }
-    try {
-      assertStagingMailEnvelope(config.egress, { to: [], cc: [], bcc: targets.map(t => t.email),
-        subject: key.subject, body: key.body }, 'bulk');
-    } catch {
+    if (targets.length > BULK_MAIL_GROUP_CAPACITY || !isValidMailSnapshot(targets.map(t => t.email), key.subject, key.body)) {
       await stopRemaining(tx, key, key.now);
       return 'settled';
     }

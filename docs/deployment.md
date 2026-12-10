@@ -37,14 +37,13 @@
   `AUTH_LOGIN_MAX_PER_TENANT` / `AUTH_LOGIN_MAX_PER_IDENTIFIER` /
   `AUTH_LOGIN_MAX_PER_COMPOSITE`
 - `MAIL_PROVIDER`
-- `STAGING_MAIL_TEST_RECIPIENTS`（两个完整测试地址的私有 JSON 数组）、`STAGING_MAIL_MAX_MESSAGE_BYTES`（正整数），仅用于 Staging OCI 最终出站校验。
 - `REAL_MAIL_SEND_ENABLED` / `OCI_EMAIL_REGION` / `OCI_EMAIL_SENDER_COMPARTMENT_ID` / `OCI_EMAIL_FROM_ADDRESS` /
   `OCI_EMAIL_MESSAGE_ID_DOMAIN`（Staging 历史预检已验证四项非秘密值；真实模式须独立启用）
 - `LOG_LEVEL`
 - `CORS_ORIGIN`
 - `TENANT_CONTEXT_ENFORCED`
 
-全局模式只接受 `mock/false` 或 Staging 的 `oci_email_delivery_https/true`。错误组合或实发所需参数缺失时启动失败。OCI 使用既有 Instance Principal、region、approved sender compartment、From 与 Message-ID domain。业务层按正常租户、地点、人员和用途选人；出站逐一检查最终原地址与测试标题。新任务固化模式，服务切换不能把旧 mock 任务用于真实验收。
+全局模式只接受 `mock/false` 或 Staging 的 `oci_email_delivery_https/true`。错误组合或实发所需参数缺失时启动失败。OCI 使用既有 Instance Principal、region、approved sender compartment、From 与 Message-ID domain。业务层按正常租户、地点、人员和用途选人；出站逐项核对最终信封、标题、正文与获准业务快照。新任务固化模式，服务切换不能把旧 mock 任务用于真实验收。
 
 扫码和群发 OCI 预约共用已有每秒节流；云端服务上限与实际余量分别核对。#139 的通用分钟/日限额继续暂缓。
 

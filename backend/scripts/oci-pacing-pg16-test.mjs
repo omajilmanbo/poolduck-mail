@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from 'pg';
 import { PrismaService } from '../dist/prisma.service.js';
 import { AuditService } from '../dist/audit/audit.service.js';
 import { LicenseService } from '../dist/license/license.service.js';
 import { LocationAccessService } from '../dist/location-access/location-access.service.js';
 import { MailJobsService } from '../dist/mail-jobs/mail-jobs.service.js';
+import { OciEmailDeliveryProvider, guardedScanClient } from '../dist/mail-jobs/oci-email-delivery.provider.js';
 import { OciMailRateLimiter } from '../dist/mail-jobs/oci-mail-rate-limiter.js';
 import { ScanEventsService } from '../dist/scan-events/scan-events.service.js';
 import { localPostgresUrl } from './synthetic-subscriptions-test-db.mjs';
@@ -176,6 +178,52 @@ async function exercise() {
   }
 }
 
+// Run both original #151 actions through the normal scan and first-claim paths.
+async function checkScanTransport(db, fixtures) {
+  const config = { ...oci, region: 'ap-tokyo-1', senderCompartmentId: 'ocid1.compartment.oc1..synthetic',
+    fromAddress: 'sender@example.invalid' };
+  const wire = [];
+  const provider = new OciEmailDeliveryProvider(config, guardedScanClient(config, { async send(request) {
+    const details = JSON.parse(request.body);
+    wire.push(details);
+    return Response.json({ messageId: details.messageId, envelopeId: randomUUID(), suppressedRecipients: [] },
+      { headers: { 'opc-request-id': randomUUID() } });
+  } }));
+  const audit = new AuditService(db);
+  const scanner = new ScanEventsService(db, new LicenseService(db), audit, new LocationAccessService(db, audit), config);
+  const sender = worker(db, provider, config);
+  const jobs = [];
+  for (const [ref, action, label] of [[fixtures[0], 'E', '入室'], [fixtures[1], 'X', '退室']]) {
+    const tenantId = ref.tenant.id;
+    const account = await db.user.findFirstOrThrow({ where: { tenantId, username: 'synthetic' } });
+    const result = await scanner.createScanEvent({ tenant_id: tenantId, user_id: account.id, role: 'operator' },
+      { location_id: ref.location.locationCode, scan_code: action + ref.person.personCode }, randomUUID());
+    const job = await readJob(db, result.mail_job_id);
+    assert.equal(job.subject, `【${ref.tenant.name}】【${ref.location.name}】からのお知らせ-${label}`);
+    assert.equal(job.toEmail, ref.person.email);
+    assert.equal(job.deliveryAttempts.length, 0);
+    jobs.push(job);
+  }
+  const old = await dueJob(db, fixtures[0]);
+  await db.mailJob.update({ where: { id: old.id }, data: { status: 'failed',
+    scheduledAt: null, errorMessage: 'STAGING_MAIL_EGRESS_DENIED' } });
+  const before = await readJob(db, old.id);
+  await assert.rejects(processJob(sender, old), { status: 409 });
+  await delay(10_050); // Let the normal cancellation window expire.
+  for (const job of jobs) {
+    assert.equal((await processJob(sender, job)).status, 'sent');
+    const actual = wire.at(-1);
+    assert.deepEqual(actual.recipients, { to: [{ email: job.toEmail }] });
+    assert.equal(actual.subject, job.subject);
+    assert.equal(actual.bodyText, job.body);
+    assert.equal((await readJob(db, job.id)).deliveryAttempts.length, 1);
+    await delay(60); // Shared OCI pacing between two independent first attempts.
+  }
+  assert.equal(wire.length, 2);
+  assert.deepEqual(await readJob(db, old.id), before);
+  console.log('Both #151 actions reached only the in-memory HTTP transport with the exact business snapshot; historical failure stayed terminal.');
+}
+
 async function checkModePinning(db) {
   const [session] = await db.$queryRaw`SELECT current_setting('TimeZone') AS zone`;
   assert.equal(session.zone, 'Asia/Tokyo');
@@ -306,6 +354,7 @@ async function checkModePinning(db) {
   await assert.rejects(firstWorker, { status: 409 });
   assert.deepEqual((await readJob(db, stale.id)).deliveryAttempts.map(a => a.status).sort(), ['abandoned', 'blocked']);
   assert(!calls.has(stale.id));
+  await checkScanTransport(db, [first, other]);
   console.log('Pinned scan modes, unchanged templates, idempotency/cancellation, old claim guard, cross-tenant, mode-switch retries and legacy NULL rows passed with in-memory providers.');
 }
 

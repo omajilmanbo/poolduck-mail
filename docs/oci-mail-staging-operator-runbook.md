@@ -46,7 +46,7 @@ COMMIT;
 
 - **扫码。** 历史 `waiting`（含犹豫期）、`queued`（含未来重试和额度延后）、`processing` 任一非零就停止。已结算的 `sent`、`failed`、`canceled` 可保留。对 `delivery_unknown` 核对既有对账结论，结果未明就停止，禁止重发。
 - **群发。** 未停止批次的 `queued` 组可能在恢复 mock 后按顺序、到期时间、资格和额度被领取。`processing` 是在途状态，过期领取按 `delivery_unknown` 收尾并停止后续组。批次总数须等于 `settled_batches`，且所有尝试的 `incomplete`、`missing_call_closure` 为 0。这里复用 [#261 的闭合判定](development.md#群发保留与应用回退验收)：已完成的 `deferred`、`not_submitted` 没有 provider 调用；已结算的历史组和尝试可以保留。闭合不证明送达，未对账的 unknown 仍停止。
-- **停止条件。** 有历史待发、在途、未闭合或不认识的状态，或查询失败、覆盖不全，均保持 mock 并跳过真实测试。计数满足条件后仍保持 mock，按 [Staging 手册 §3.10](staging-manual.md#310-全局发信模式切换与回退) 核对虚构资料、两个完整测试地址、标题标记和发件身份。完成安装后由负责人通过正常业务入口确认新任务。
+- **停止条件。** 有历史待发、在途、未闭合或不认识的状态，或查询失败、覆盖不全，均保持 mock 并跳过真实测试。计数满足条件后仍保持 mock，按 [Staging 手册 §3.10](staging-manual.md#310-全局发信模式切换与回退) 核对本次业务收件范围、邮件内容及发件身份。完成安装后由负责人通过正常业务入口确认新任务。
 
 ## B. 历史单封验收
 
