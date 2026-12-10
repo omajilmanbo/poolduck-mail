@@ -142,8 +142,8 @@ describe('Tenant-scoped history APIs', () => {
     // Hold the data snapshot at BEGIN while the predecessor lookup crosses the deadline.
     function readClock(sql: string, transactionStart = wallTime) {
       switch (sql.trim().toLowerCase()) {
-        case 'select current_timestamp as now': return [{ now: new Date(transactionStart) }];
-        case 'select clock_timestamp() as now': return [{ now: new Date(wallTime) }];
+        case "select current_timestamp at time zone 'utc' as now": return [{ now: new Date(transactionStart) }];
+        case "select clock_timestamp() at time zone 'utc' as now": return [{ now: new Date(wallTime) }];
         default: throw new Error('Unexpected database clock query');
       }
     }
@@ -172,7 +172,7 @@ describe('Tenant-scoped history APIs', () => {
     });
     expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'RepeatableRead' });
     expect(sampleWallTime).toHaveBeenCalledTimes(1);
-    expect(sampleWallTime).toHaveBeenCalledWith('SELECT clock_timestamp() AS now');
+    expect(sampleWallTime).toHaveBeenCalledWith("SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now");
     expect(prisma.$queryRawUnsafe).not.toHaveBeenCalled();
   });
 

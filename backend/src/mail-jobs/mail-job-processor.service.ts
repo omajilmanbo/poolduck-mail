@@ -7,9 +7,9 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
 import { MailJobsService } from './mail-jobs.service';
+import { SCAN_DUE_SQL, SCAN_OVERDUE_SQL } from './mail-job-claim.sql';
 
 const POLL_INTERVAL_MS = 1_000;
-const STALE_CLAIM_MS = 60_000;
 const CLAIM_ALERT_THRESHOLD_MS = 5_000;
 
 export type ClaimLatencySummary = {
@@ -70,30 +70,15 @@ export class MailJobProcessorService implements OnModuleInit, OnModuleDestroy {
     if (this.running) return 0;
     this.running = true;
     try {
-      await this.mailJobs.recoverStaleProcessingJobs(
-        new Date(Date.now() - STALE_CLAIM_MS),
-      );
+      await this.mailJobs.recoverStaleProcessingJobs();
       const due = await this.prisma.$queryRawUnsafe<
         Array<{ id: string; tenantId: string; overdueMs: number | string }>
       >(
         `SELECT "id", "tenant_id" AS "tenantId",
-                GREATEST(
-                  0,
-                  EXTRACT(EPOCH FROM (
-                    CURRENT_TIMESTAMP - CASE
-                      WHEN "status" = 'waiting' THEN "send_not_before"
-                      ELSE COALESCE("scheduled_at", "created_at")
-                    END
-                  )) * 1000
-                )::double precision AS "overdueMs"
+                GREATEST(0, EXTRACT(EPOCH FROM (${SCAN_OVERDUE_SQL})) * 1000)::double precision AS "overdueMs"
          FROM "mail_jobs"
-         WHERE ("status" = 'waiting' AND "send_not_before" <= CURRENT_TIMESTAMP)
-            OR ("status" = 'queued' AND "scheduled_at" <= CURRENT_TIMESTAMP)
-            OR ("status" = 'queued' AND "scheduled_at" IS NULL AND "send_not_before" IS NULL)
-         ORDER BY CASE
-           WHEN "status" = 'waiting' THEN "send_not_before"
-           ELSE COALESCE("scheduled_at", "created_at")
-         END ASC, "id" ASC
+         WHERE ${SCAN_DUE_SQL}
+         ORDER BY "overdueMs" DESC, "id" ASC
          LIMIT 20`,
       );
       const pollStartedAt = Date.now();
@@ -127,16 +112,9 @@ export class MailJobProcessorService implements OnModuleInit, OnModuleDestroy {
       }
       const [backlog] = await this.prisma.$queryRawUnsafe<Array<{ dueCount: number; oldestDueMs: number }>>(`
         SELECT COUNT(*)::int AS "dueCount",
-          COALESCE(MAX(GREATEST(0, EXTRACT(EPOCH FROM (
-            CURRENT_TIMESTAMP - CASE
-              WHEN "status" = 'waiting' THEN "send_not_before"
-              ELSE COALESCE("scheduled_at", "created_at")
-            END
-          )) * 1000)), 0)::double precision AS "oldestDueMs"
+          COALESCE(MAX(GREATEST(0, EXTRACT(EPOCH FROM (${SCAN_OVERDUE_SQL})) * 1000)), 0)::double precision AS "oldestDueMs"
         FROM "mail_jobs"
-        WHERE ("status" = 'waiting' AND "send_not_before" <= CURRENT_TIMESTAMP)
-           OR ("status" = 'queued' AND "scheduled_at" <= CURRENT_TIMESTAMP)
-           OR ("status" = 'queued' AND "scheduled_at" IS NULL AND "send_not_before" IS NULL)
+        WHERE ${SCAN_DUE_SQL}
       `);
       if (backlog && (backlog.dueCount > 0 || rateDeferredCount > 0)) {
         const payload = JSON.stringify({

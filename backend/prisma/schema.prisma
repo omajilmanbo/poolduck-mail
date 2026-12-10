@@ -259,6 +259,7 @@ model ScanAdjustment {
 }
 
 model MailJob {
+  deliveryMode          String?                  @map("delivery_mode") @db.VarChar(8)
   id                    String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId              String                   @map("tenant_id") @db.Uuid
   locationId            String                   @map("location_id") @db.Uuid
@@ -455,7 +456,6 @@ model PlatformTenantIdempotency {
 }
 
 model BulkMailConsent {
-  stagingGrantKey String?      @map("staging_grant_key") @db.VarChar(101)
   tenantId   String        @map("tenant_id") @db.Uuid
   personId   String        @map("person_id") @db.Uuid
   locationId String        @map("location_id") @db.Uuid
@@ -479,7 +479,6 @@ model BulkMailOptOut {
 
 model BulkMailBatch {
   deliveryMode String            @default(dbgenerated("'mock'::character varying")) @map("delivery_mode") @db.VarChar(8)
-  routeKey   String?             @map("route_key") @db.VarChar(64)
   id         String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId   String              @map("tenant_id") @db.Uuid
   actorId    String              @map("actor_id") @db.Uuid

@@ -33,6 +33,7 @@ describe('history CSV exports', () => {
       {} as LicenseService,
       audit,
       locationAccess as never,
+      { kind: 'mock' },
     );
 
     const csv = await service.exportScanEvents(user, range);
@@ -66,6 +67,7 @@ describe('history CSV exports', () => {
       {} as LicenseService,
       { record: jest.fn().mockResolvedValue(true) } as unknown as AuditService,
       { resourceLocationWhere: jest.fn().mockReturnValue({}) } as never,
+      { kind: 'mock' },
     );
 
     const csv = await service.exportScanEvents(user, range);
@@ -119,6 +121,7 @@ describe('history CSV exports', () => {
       {} as LicenseService,
       {} as AuditService,
       {} as never,
+      { kind: 'mock' },
     );
     await expect(service.exportScanEvents(user, {
       created_from: '2026-01-01T00:00:00.000Z', created_to: '2026-03-01T00:00:00.000Z',

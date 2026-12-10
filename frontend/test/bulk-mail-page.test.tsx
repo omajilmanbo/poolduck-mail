@@ -7,8 +7,8 @@ const locations = [
   { id: 'bamboo', name: '竹馆', people: [{ id: 'c', name: '竹一' }] },
 ];
 const records = [
-  { id: 'later', created_at: '2026-11-30T16:00:00Z', can_stop: false, delivery_mode: 'staging_oci' },
-  { id: 'earlier', created_at: '2026-11-30T15:00:00Z', can_stop: false, delivery_mode: 'mock' },
+  { id: 'later', created_at: '2026-11-30T16:00:00Z', can_stop: false },
+  { id: 'earlier', created_at: '2026-11-30T15:00:00Z', can_stop: false },
 ];
 const subject = '虚构接待通知';
 const body = '第一段\n\n<请在两点抵达>';
@@ -55,13 +55,13 @@ const previewData = { preview_id: 'preview-one', locations: [
 ], person_count: 3, address_count: 2, subject, body };
 
 function previewResponse() {
-  return json({ ...previewData, delivery_mode: 'mock' });
+  return json(previewData);
 }
 
-it.each(['mock', 'staging_oci', undefined])('submits the preview with the original confirmation dialog (%s)', async mode => {
+it('submits only the signed preview token from the original confirmation dialog', async () => {
   const confirm = vi.fn<(options?: RequestInit) => Response>(() => json({ id: 'sent' }));
   server({
-    '/api/bulk-mail/preview': () => json({ ...previewData, delivery_mode: mode }),
+    '/api/bulk-mail/preview': previewResponse,
     '/api/bulk-mail/confirm': confirm,
   });
   render(<BulkMailPage />);
@@ -77,29 +77,7 @@ it.each(['mock', 'staging_oci', undefined])('submits the preview with the origin
   fireEvent.click(submit);
   await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
   expect(JSON.parse(String(confirm.mock.calls[0][0]?.body)))
-    .toEqual({ preview_id: 'preview-one', delivery_mode: mode });
-});
-
-it('explains the test title before preview and discards a real preview if the account switches to mock', async () => {
-  let mode = 'staging_oci';
-  const realSubject = '[POOLDUCK TEST] 虚构接待通知';
-  server({
-    '/api/bulk-mail/recipients': () => json({ locations, delivery_mode: mode }),
-    '/api/bulk-mail/preview': () => json({ ...previewData, subject: realSubject, delivery_mode: mode }),
-  });
-  render(<BulkMailPage />);
-  await screen.findByText(/标题须以 \[POOLDUCK TEST\] 开头/);
-  expect(screen.queryByText(/发信模式：/)).toBeNull();
-  selectAllAndWrite();
-  const review = screen.getByRole<HTMLButtonElement>('button', { name: '确认并发送' });
-  expect(review.disabled).toBe(true);
-  fireEvent.change(screen.getByLabelText('标题'), { target: { value: realSubject } });
-  fireEvent.click(review);
-  await screen.findByRole('dialog');
-  mode = 'mock';
-  fireEvent.focus(window);
-  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-  expect(screen.queryByText(/发信模式：/)).toBeNull();
+    .toEqual({ preview_id: 'preview-one' });
 });
 
 it('starts empty on each visit, expands without selecting, and fixes selection to individual people', async () => {
@@ -159,8 +137,8 @@ it('uses a server preview, preserves the draft when returning and retries a lost
     .toEqual({ person_ids: ['a', 'b', 'c'], subject, body });
   expect(confirm.mock.calls.map(([request]) => JSON.parse(request.body)))
     .toEqual([
-      { preview_id: 'preview-one', delivery_mode: 'mock' },
-      { preview_id: 'preview-one', delivery_mode: 'mock' },
+      { preview_id: 'preview-one' },
+      { preview_id: 'preview-one' },
     ]);
 });
 
@@ -332,16 +310,16 @@ it('blocks multiline subject pastes and Unicode line separators before requestin
   expect(proceed.disabled).toBe(true);
 });
 
-it('preserves the directory and history when the account has no delivery route', async () => {
+it('preserves the directory and history when preview is temporarily unavailable', async () => {
   const fetch = server({
-    '/api/bulk-mail/preview': () => json({ code: 'BULK_DELIVERY_UNAVAILABLE' }, 403),
+    '/api/bulk-mail/preview': () => json({}, 503),
     '/api/bulk-mail/records': () => json({ records, next_cursor: null }),
   });
   render(<BulkMailPage />);
   await screen.findByLabelText('标题');
   selectAllAndWrite();
   fireEvent.click(screen.getByRole('button', { name: '确认并发送' }));
-  await screen.findByText('当前账号未配置群发投递通道。');
+  await screen.findByText('预览暂时无法加载，请重试。');
   expect(screen.getByRole('table', { name: '发送记录' })).toBeTruthy();
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(fetch.mock.calls.some(([url]) => url.endsWith('/confirm'))).toBe(false);

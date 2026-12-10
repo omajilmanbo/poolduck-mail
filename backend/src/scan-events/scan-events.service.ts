@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -11,6 +12,7 @@ import { AuthenticatedUserResponse } from '../auth/auth.types';
 import { LicenseService } from '../license/license.service';
 import { LocationAccessService } from '../location-access/location-access.service';
 import { mailHistoryFailureMessage, safeMailFailureMessage } from '../mail-jobs/mail-history-failure';
+import { MAIL_PROVIDER_CONFIG_TOKEN, MailProviderConfig } from '../mail-jobs/mail-provider.config';
 import { PrismaService } from '../prisma.service';
 import { CreateScanEventDto, ExportScanEventsDto, ListScanEventsDto } from './dto';
 import { findSameActionWarnings } from './same-action-warning';
@@ -34,6 +36,7 @@ const MAIL_TEMPLATE_KEYS = {
   exit: 'scan_exit_notice_v2',
 } as const;
 const SCAN_DEDUPLICATION_WINDOW_MS = 10_000;
+const SCAN_CANCELLATION_WINDOW_MS = 10_000;
 const IDEMPOTENCY_RETENTION_MS = 24 * 60 * 60 * 1000;
 const SCAN_ROUTE = 'POST:/api/scan-events';
 const ACTION_CODE_PATTERN = /^([EX])([0-9A-HJKMNP-TV-Z]{12})$/;
@@ -79,6 +82,7 @@ export class ScanEventsService {
     private readonly licenseService: LicenseService,
     private readonly audit: AuditService,
     private readonly locationAccess: LocationAccessService,
+    @Inject(MAIL_PROVIDER_CONFIG_TOKEN) private readonly mailProviderConfig: MailProviderConfig,
   ) {}
 
   async listScanEvents(
@@ -518,6 +522,7 @@ export class ScanEventsService {
           action: parsedCode.action,
         });
 
+        const deadline = new Date(receivedAt.getTime() + SCAN_CANCELLATION_WINDOW_MS);
         const mailJob = await tx.mailJob.create({
           data: {
             tenantId: user.tenant_id,
@@ -534,6 +539,10 @@ export class ScanEventsService {
             subject: mailSubject,
             body: mailBody,
             templateKey: MAIL_TEMPLATE_KEYS[parsedCode.action],
+            deliveryMode: this.mailProviderConfig.kind === 'mock' ? 'mock' : 'oci',
+            createdAt: receivedAt,
+            cancelUntil: deadline,
+            sendNotBefore: deadline,
             status: 'waiting',
           },
           select: {
@@ -1104,7 +1113,7 @@ export class ScanEventsService {
     $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
   }, clock: 'transaction' | 'wall' = 'transaction'): Promise<Date> {
     const rows = await client.$queryRawUnsafe<Array<{ now: Date }>>(
-      clock === 'wall' ? 'SELECT clock_timestamp() AS now' : 'SELECT CURRENT_TIMESTAMP AS now',
+      clock === 'wall' ? "SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now" : "SELECT CURRENT_TIMESTAMP AT TIME ZONE 'UTC' AS now",
     );
     const now = rows[0]?.now;
     if (!(now instanceof Date) || Number.isNaN(now.getTime())) {

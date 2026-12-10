@@ -1,10 +1,10 @@
 # ADR-032：指定 Staging 账号的常设群发自测
 
-- 状态：Accepted
+- 状态：Superseded（2026-12-10，由 ADR-033 取代）
 - 日期：2026-12-09（按负责人当日最新决定修订）
 - 相关 Issue：[#285](https://github.com/omajilmanbo/poolduck-mail/issues/285)
 
-负责人已合并 [#286](https://github.com/omajilmanbo/poolduck-mail/pull/286)，批准固定稿 `259ea74` 的常设 Staging 自测设计。2026-12-09 按负责人后续决定，发信模式统一在现有控制台查看。
+以下记录保留 12 月 9 日已批准的历史方案及当时的运维要求。当前规则见 [ADR-033](ADR-033-global-mail-mode.md)，实际切换与回退见 [Staging 手册 §3.10](../staging-manual.md#310-全局发信模式切换与回退)。
 
 ## Context
 

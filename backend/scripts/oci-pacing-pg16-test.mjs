@@ -8,11 +8,11 @@ import { LicenseService } from '../dist/license/license.service.js';
 import { LocationAccessService } from '../dist/location-access/location-access.service.js';
 import { MailJobsService } from '../dist/mail-jobs/mail-jobs.service.js';
 import { OciMailRateLimiter } from '../dist/mail-jobs/oci-mail-rate-limiter.js';
+import { ScanEventsService } from '../dist/scan-events/scan-events.service.js';
+import { localPostgresUrl } from './synthetic-subscriptions-test-db.mjs';
 
 assert(['local', 'test'].includes(process.env.APP_ENV), 'Local/test only');
-const url = new URL(process.env.DATABASE_URL);
-assert(['postgresql:', 'postgres:'].includes(url.protocol));
-assert(['127.0.0.1', 'localhost'].includes(url.hostname) && !url.search, 'Use a local PostgreSQL URL without query parameters');
+const url = localPostgresUrl(process.env.DATABASE_URL);
 process.env.MAIL_PROVIDER = 'mock';
 process.env.REAL_MAIL_SEND_ENABLED = 'false';
 url.pathname = '/postgres';
@@ -31,10 +31,11 @@ const fake = {
   },
 };
 
-function worker(db) {
+const oci = { kind: 'oci_email_delivery_https', messageIdDomain: 'example.invalid' };
+function worker(db, provider = fake, config = oci, license = new LicenseService(db)) {
   const audit = new AuditService(db);
-  return new MailJobsService(db, new LicenseService(db), fake, audit,
-    new LocationAccessService(db, audit), { kind: 'oci_email_delivery_https', messageIdDomain: 'example.invalid' },
+  return new MailJobsService(db, license, provider, audit,
+    new LocationAccessService(db, audit), config,
     new OciMailRateLimiter(db));
 }
 
@@ -53,9 +54,9 @@ async function fixture(db, suffix) {
   return { tenant, location, person };
 }
 
-async function dueJob(db, { tenant, location, person }) {
+async function dueJob(db, { tenant, location, person }, deliveryMode = 'oci') {
   const keys = { tenantId: tenant.id, locationId: location.id, personMappingId: person.id };
-  const [{ receivedAt }] = await db.$queryRaw`SELECT CURRENT_TIMESTAMP - INTERVAL '1 minute' AS "receivedAt"`;
+  const [{ receivedAt }] = await db.$queryRaw`SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - INTERVAL '1 minute' AS "receivedAt"`;
   const deadline = new Date(receivedAt.getTime() + 10_000);
   const scan = await db.scanEvent.create({ data: {
     ...keys, scanCode: person.scanCode, scanType: 'entry', action: 'entry',
@@ -66,7 +67,7 @@ async function dueJob(db, { tenant, location, person }) {
     ...keys, scanEventId: scan.id, tenantNameSnapshot: tenant.name, locationNameSnapshot: location.name,
     personNameSnapshot: person.personName, personCodeSnapshot: person.personCode, actionSnapshot: 'entry',
     toEmail: person.email, subject: 'Synthetic', body: 'Synthetic', templateKey: 'synthetic',
-    status: 'queued', retryCount: 1, scheduledAt: new Date(deadline.getTime() + 30_000),
+    deliveryMode, status: 'queued', retryCount: 1, scheduledAt: new Date(deadline.getTime() + 30_000),
     createdAt: receivedAt, cancelUntil: deadline, sendNotBefore: deadline,
   } });
 }
@@ -175,16 +176,159 @@ async function exercise() {
   }
 }
 
+async function checkModePinning(db) {
+  const [session] = await db.$queryRaw`SELECT current_setting('TimeZone') AS zone`;
+  assert.equal(session.zone, 'Asia/Tokyo');
+  const first = await fixture(db, '1');
+  const other = await fixture(db, '2');
+  const mockConfig = { kind: 'mock' };
+  const sentByMock = [];
+  const mock = worker(db, { send: async ({ mailJobId }) => {
+    sentByMock.push(mailJobId);
+    return { success: true, provider: 'sandbox' };
+  } }, mockConfig);
+  const real = worker(db);
+  const audit = new AuditService(db);
+  const locations = new LocationAccessService(db, audit);
+  for (const [refs, config, mode] of [[first, mockConfig, 'mock'], [other, oci, 'oci']]) {
+    const { tenant, location, person } = refs;
+    const account = await db.user.create({ data: {
+      tenantId: tenant.id, username: 'synthetic', passwordHash: 'synthetic', role: 'operator',
+    } });
+    await db.operatorLocationAssignment.create({ data: { tenantId: tenant.id, locationId: location.id, operatorId: account.id } });
+    const actor = { tenant_id: tenant.id, user_id: account.id, role: 'operator' };
+    const scanner = new ScanEventsService(db, new LicenseService(db), audit, locations, config);
+    const input = { location_id: location.locationCode, scan_code: 'E' + person.personCode };
+    const result = await scanner.createScanEvent(actor, input, 'synthetic-mode-check');
+    const stored = await readJob(db, result.mail_job_id);
+    assert.equal(stored.deliveryMode, mode);
+    assert.equal(stored.subject, '【Synthetic tenant】【Synthetic location】からのお知らせ-入室');
+    assert.equal(stored.status, 'waiting');
+    assert.equal(stored.sendNotBefore.getTime() - Date.parse(result.server_time), 10_000);
+    assert.deepEqual(stored.cancelUntil, stored.sendNotBefore);
+    await assert.rejects(processJob(mode === 'mock' ? mock : real, stored), { status: 409 });
+    const switched = new ScanEventsService(db, new LicenseService(db), audit, locations, mode === 'mock' ? oci : mockConfig);
+    assert.equal((await switched.createScanEvent(actor, input, 'synthetic-mode-check')).mail_job_id, stored.id);
+    assert.equal((await readJob(db, stored.id)).deliveryMode, mode);
+    assert.equal((await scanner.cancelScanEvent(actor, stored.scanEventId)).mail_status, 'canceled');
+  }
+
+  // Old manual/automatic claim statements do not know the transaction-local
+  // protocol. Even a due job whose ID and tenant are known must stay untouched.
+  const legacyClaim = job => db.$executeRaw`UPDATE mail_jobs SET status = 'processing',
+    claim_attempt_id = ${randomUUID()}::uuid, claimed_at = CURRENT_TIMESTAMP
+    WHERE id = ${job.id}::uuid AND tenant_id = ${job.tenantId}::uuid
+    AND status = 'queued' AND scheduled_at <= CURRENT_TIMESTAMP`;
+  for (const [stored, processor] of [['mock', real], ['oci', mock], [null, real]]) {
+    const job = await dueJob(db, first, stored);
+    if (stored) {
+      await db.mailJob.update({ where: { id: job.id }, data: { scheduledAt: new Date(0) } });
+      assert.equal(await legacyClaim(job), 0);
+    }
+    const result = await processJob(processor, job);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.provider_result.error_message, 'MAIL_MODE_CHANGED');
+    const blocked = await readJob(db, job.id);
+    assert.equal(blocked.sentAt, null);
+    assert.equal(blocked.scheduledAt, null);
+    assert.equal(blocked.retryCount, job.retryCount);
+    assert.equal(blocked.deliveryAttempts.length, 1);
+    assert.equal(blocked.deliveryAttempts[0].status, 'blocked');
+    assert.equal(blocked.deliveryAttempts[0].providerInvokedAt, null);
+    await assert.rejects(processJob(stored === 'oci' ? real : mock, job), { status: 409 });
+  }
+
+  const historical = await dueJob(db, first, null);
+  await db.mailDeliveryAttempt.create({ data: { tenantId: historical.tenantId, mailJobId: historical.id,
+    status: 'retry_scheduled', providerInvokedAt: new Date(0), completedAt: new Date(1),
+    rfcMessageId: '<prior@example.invalid>', errorCode: 'OCI_QUOTA_REJECTED' } });
+  assert.equal((await processJob(mock, historical)).provider_result.error_message, 'MAIL_MODE_CHANGED');
+  assert.equal(calls.size, 0);
+  assert.equal(sentByMock.length, 0);
+  const oldMock = await dueJob(db, first, null);
+  await db.$executeRaw`UPDATE mail_jobs SET scheduled_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + INTERVAL '30 seconds'
+    WHERE id = ${oldMock.id}::uuid`;
+  await assert.rejects(processJob(mock, oldMock), { status: 409 });
+  await db.mailJob.update({ where: { id: oldMock.id }, data: { scheduledAt: new Date(0) } });
+  assert.equal((await processJob(mock, oldMock)).status, 'sent');
+  assert.deepEqual(sentByMock, [oldMock.id]);
+  const oldWaiting = await dueJob(db, first, null);
+  await db.$executeRaw`UPDATE mail_jobs SET status = 'waiting', retry_count = 0, scheduled_at = NULL,
+    cancel_until = LOCALTIMESTAMP + INTERVAL '10 seconds', send_not_before = LOCALTIMESTAMP + INTERVAL '10 seconds'
+    WHERE id = ${oldWaiting.id}::uuid`;
+  await assert.rejects(processJob(mock, oldWaiting), { status: 409 });
+  await db.$executeRaw`UPDATE mail_jobs SET cancel_until = LOCALTIMESTAMP - INTERVAL '1 second',
+    send_not_before = LOCALTIMESTAMP - INTERVAL '1 second' WHERE id = ${oldWaiting.id}::uuid`;
+  assert.equal((await processJob(mock, oldWaiting)).status, 'sent');
+  const positive = await dueJob(db, other);
+  await db.$executeRaw`UPDATE mail_jobs SET status = 'waiting', retry_count = 0, scheduled_at = NULL,
+    send_not_before = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - INTERVAL '1 millisecond'
+    WHERE id = ${positive.id}::uuid`;
+  await assert.rejects(real.processQueuedMailJob(first.tenant.id, positive.id, null), { status: 404 });
+  assert.equal((await processJob(real, positive)).status, 'sent');
+  assert.equal(calls.size, 1);
+  assert.equal(calls.get(positive.id).length, 1);
+
+  const paused = Promise.withResolvers(), resume = Promise.withResolvers();
+  const license = new LicenseService(db);
+  const delayedCheck = {
+    async checkTenantLicense(tenantId) {
+      paused.resolve();
+      await resume.promise;
+      return license.checkTenantLicense(tenantId);
+    },
+    assertCanSend: status => license.assertCanSend(status),
+  };
+  const stale = await dueJob(db, other);
+  // Keep a pending retry in the future under both positive and negative session offsets.
+  await db.$executeRaw`UPDATE mail_jobs SET scheduled_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + INTERVAL '30 seconds'
+    WHERE id = ${stale.id}::uuid`;
+  await assert.rejects(processJob(real, stale), { status: 409 });
+  await db.mailJob.update({ where: { id: stale.id }, data: { scheduledAt: new Date(0) } });
+  const firstWorker = processJob(worker(db, fake, oci, delayedCheck), stale);
+  const outcome = Promise.allSettled([firstWorker]);
+  try {
+    await Promise.race([paused.promise, firstWorker.then(() => assert.fail('worker did not pause'))]);
+    const [stamp] = await db.$queryRaw`SELECT claimed_at BETWEEN (statement_timestamp() AT TIME ZONE 'UTC') - INTERVAL '60 seconds'
+      AND (statement_timestamp() AT TIME ZONE 'UTC') + INTERVAL '1 millisecond' AS fresh FROM mail_jobs WHERE id = ${stale.id}::uuid`;
+    assert.equal(stamp.fresh, true, 'a new OCI claim must carry the UTC database timestamp');
+    const pinned = await readJob(db, stale.id);
+    assert.deepEqual(pinned.deliveryAttempts[0].claimedAt, pinned.claimedAt);
+    assert.equal(await mock.recoverStaleProcessingJobs(), 0, 'a fresh claim must stay with its owner');
+    await db.$executeRaw`UPDATE mail_jobs SET claimed_at = (statement_timestamp() AT TIME ZONE 'UTC') - INTERVAL '61 seconds'
+      WHERE id = ${stale.id}::uuid`;
+    assert.equal(await mock.recoverStaleProcessingJobs(), 1, 'the expired claim must be recovered');
+    assert.equal((await processJob(mock, stale)).provider_result.error_message, 'MAIL_MODE_CHANGED');
+  } finally {
+    resume.resolve();
+    await outcome;
+  }
+  await assert.rejects(firstWorker, { status: 409 });
+  assert.deepEqual((await readJob(db, stale.id)).deliveryAttempts.map(a => a.status).sort(), ['abandoned', 'blocked']);
+  assert(!calls.has(stale.id));
+  console.log('Pinned scan modes, unchanged templates, idempotency/cancellation, old claim guard, cross-tenant, mode-switch retries and legacy NULL rows passed with in-memory providers.');
+}
+
 await admin.connect();
 try {
   const { rows: [version] } = await admin.query("SELECT current_setting('server_version') AS version, current_setting('server_version_num')::int AS number");
   assert.equal(Math.floor(version.number / 10000), 16, 'Requires PG16');
   await admin.query(`CREATE DATABASE "${database}"`);
   try {
+    if (process.argv[2] === '--mode-pinning') {
+      await admin.query(`ALTER DATABASE "${database}" SET timezone TO 'Asia/Tokyo'`);
+    }
     url.pathname = '/' + database;
     process.env.DATABASE_URL = url.href;
-    execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], { stdio: 'pipe' });
-    await exercise();
+    execFileSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], {
+      cwd: new URL('..', import.meta.url), stdio: 'pipe',
+    });
+    if (process.argv[2] === '--mode-pinning') {
+      const db = new PrismaService();
+      try { await checkModePinning(db); } finally { await db.$disconnect(); }
+    } else {
+      await exercise();
+    }
     console.log('PASS PostgreSQL', version.version);
   } finally {
     await admin.query(`DROP DATABASE "${database}"`);

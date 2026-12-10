@@ -4,6 +4,7 @@ import { JwtService } from '@nestjs/jwt';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma.service';
+import * as mockQuota from '../src/mail-jobs/mock-mail-quota';
 
 describe('Mail Jobs API', () => {
   let app: INestApplication;
@@ -11,6 +12,7 @@ describe('Mail Jobs API', () => {
   let prisma: {
     $transaction: jest.Mock;
     $executeRawUnsafe: jest.Mock;
+    $queryRaw: jest.Mock;
     user: {
       findFirst: jest.Mock;
     };
@@ -44,6 +46,7 @@ describe('Mail Jobs API', () => {
 
   beforeEach(async () => {
     jest.useFakeTimers().setSystemTime(sentAt);
+    jest.spyOn(mockQuota, 'checkMockMailQuota').mockResolvedValue({ admitted: true, now: sentAt, addressCount: 1 });
     delete process.env.MAIL_MOCK_SEND_RESULT;
 
     prisma = {
@@ -53,6 +56,7 @@ describe('Mail Jobs API', () => {
           : Promise.all(input as Promise<unknown>[]),
       ),
       $executeRawUnsafe: jest.fn(),
+      $queryRaw: jest.fn().mockResolvedValue([{ id: mailJobId }]),
       user: {
         findFirst: jest.fn(),
       },
@@ -86,6 +90,7 @@ describe('Mail Jobs API', () => {
   });
 
   afterEach(async () => {
+    jest.restoreAllMocks();
     jest.useRealTimers();
     await app.close();
   });
@@ -249,10 +254,10 @@ describe('Mail Jobs API', () => {
         scheduled_at: null,
         provider_result: { error_message: 'SUBSCRIPTION_NOT_SENDABLE' },
       });
-      expect(prisma.mailJob.update).toHaveBeenCalledWith({
-        where: { id: mailJobId },
-        data: {
-          status: 'failed',
+        expect(prisma.mailJob.update).toHaveBeenCalledWith({
+          where: { id: mailJobId, tenantId, status: 'processing', claimAttemptId: expect.any(String) },
+          data: {
+            status: 'failed',
           scheduledAt: null,
           errorMessage: 'SUBSCRIPTION_NOT_SENDABLE',
         },
@@ -337,6 +342,7 @@ describe('Mail Jobs API', () => {
     });
     prisma.mailJob.findFirstOrThrow.mockResolvedValue({
       id: mailJobId,
+      deliveryMode: 'mock',
       toEmail: 'taro.yamada@example.local',
       subject: 'Office Aからのお知らせ',
       body: 'mail body',

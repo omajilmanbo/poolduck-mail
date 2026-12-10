@@ -39,6 +39,13 @@ jobs:
       - name: Test
         run: npm test
 
+      - name: Test with the explicit mock mail configuration
+        env:
+          APP_ENV: test
+          MAIL_PROVIDER: mock
+          REAL_MAIL_SEND_ENABLED: 'false'
+        run: npm test
+
   frontend:
     name: Frontend checks
     runs-on: ubuntu-latest
@@ -188,11 +195,11 @@ jobs:
           REAL_MAIL_SEND_ENABLED: 'false'
         run: npm --prefix backend run test:bulk-mail-groups
 
-      - name: Verify scoped bulk grants with both Staging scan configurations on synthetic PG16
+      - name: Verify scan job mode pinning across upgrade and rollback on synthetic PG16
         env:
           MAIL_PROVIDER: mock
           REAL_MAIL_SEND_ENABLED: 'false'
-        run: node backend/scripts/staging-bulk-access-pg16-test.mjs
+        run: node backend/scripts/oci-pacing-pg16-test.mjs --mode-pinning
 
   e2e:
     name: Critical E2E (${{ matrix.mail_result }})

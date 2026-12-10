@@ -1,32 +1,33 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { StagingBulkMailProcessor } from '../dist/bulk-mail/staging-bulk-processor.service.js';
-import { stagingBulkScopeKey } from '../dist/bulk-mail/staging-bulk-config.js';
+import { OciBulkMailProcessor } from '../dist/bulk-mail/oci-bulk-mail-processor.service.js';
 import { OciMailRateLimiter } from '../dist/mail-jobs/oci-mail-rate-limiter.js';
+import { CLAIM_DUE_MAIL_JOB_SQL } from '../dist/mail-jobs/mail-job-claim.sql.js';
 
 // Called only by the local disposable PG16 fixture. Workers receive this fake
 // provider directly; no Nest application, OCI client or instance identity is constructed.
 export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixture, readyScan) {
-  const fixture = await makeFixture(2);
+  const fixture = await makeFixture(3, true);
   const other = await makeFixture(1);
-  const { tenantId, actorId, locationId, people, user } = fixture;
+  const outside = await makeFixture(2);
+  const { tenantId, people, user } = fixture;
   const oldPreview = await service.preview(user, {
     person_ids: [people[0].id], subject: 'Mock draft', body: 'Synthetic',
   });
-  const recipients = people.map(p => ({ personId: p.id, email: p.email }));
+  const recipients = people.slice(0, 2).map(p => ({ personId: p.id, email: p.email }));
   recipients[0].email = recipients[0].email.toUpperCase();
-  await db.personMapping.update({ where: { id: people[0].id }, data: { email: recipients[0].email } });
-  const scope = { tenantId, actorId, locationId, recipients };
-  const marker = stagingBulkScopeKey(scope) + ':' + randomUUID();
-  // Fixture starts with unowned mock permissions. Only this isolated data is replaced.
-  await db.bulkMailConsent.deleteMany({ where: { tenantId } });
-  await db.bulkMailConsent.createMany({ data: recipients.map(p => ({
-    tenantId, locationId, personId: p.personId, email: p.email.toLowerCase(), stagingGrantKey: marker,
+  await db.personMapping.updateMany({ where: { id: { in: [people[0].id, people[2].id] } },
+    data: { email: recipients[0].email } });
+  await db.personMapping.update({ where: { id: other.people[0].id }, data: { email: recipients[0].email } });
+  // Mapping changes withdraw consent. Re-establish only ordinary synthetic
+  // consent for the three changed records in their respective tenants.
+  await db.bulkMailConsent.createMany({ data: [people[0], people[2], other.people[0]].map(p => ({
+    tenantId: p.tenantId, locationId: p.locationId, personId: p.id, email: p.email,
   })) });
-  const env = { APP_ENV: 'staging', NODE_ENV: 'development', CI: 'false', STAGING_BULK_OCI_ENABLED: 'true',
-    MAIL_PROVIDER: 'mock', REAL_MAIL_SEND_ENABLED: 'false',
-    STAGING_BULK_OCI_SCOPE: JSON.stringify(scope), STAGING_BULK_OCI_MAX_MESSAGE_BYTES: '200000',
+  const env = { APP_ENV: 'staging', NODE_ENV: 'development', CI: 'false',
+    MAIL_PROVIDER: 'oci_email_delivery_https', REAL_MAIL_SEND_ENABLED: 'true',
+    STAGING_MAIL_TEST_RECIPIENTS: JSON.stringify(recipients.map(p => p.email)), STAGING_MAIL_MAX_MESSAGE_BYTES: '200000',
     OCI_EMAIL_REGION: 'ap-tokyo-1', OCI_EMAIL_SENDER_COMPARTMENT_ID: 'ocid1.compartment.oc1..synthetic',
     OCI_EMAIL_FROM_ADDRESS: 'fake@example.invalid', OCI_EMAIL_MESSAGE_ID_DOMAIN: 'example.invalid',
   };
@@ -47,10 +48,10 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
     calls.push(input);
     return submit(input);
   } };
-  const first = new StagingBulkMailProcessor(db, fake);
-  const second = new StagingBulkMailProcessor(otherDb, fake);
-  async function group(id) {
-    return db.bulkMailGroup.findFirstOrThrow({ where: { batchId: id }, include: {
+  const first = new OciBulkMailProcessor(db, fake);
+  const second = new OciBulkMailProcessor(otherDb, fake);
+  async function group(id, position = 0) {
+    return db.bulkMailGroup.findFirstOrThrow({ where: { batchId: id, position }, include: {
       attempts: { orderBy: { createdAt: 'asc' } },
     } });
   }
@@ -58,15 +59,15 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
     subject: '[POOLDUCK TEST] Synthetic group', body: 'Fictional content.' });
   const newPreview = async selected => {
     const p = await service.preview(user, draft(selected));
-    assert.equal(p.delivery_mode, 'staging_oci');
+    assert(!Object.hasOwn(p, 'delivery_mode'));
     return p.preview_id;
   };
-  const confirm = token => service.confirm(user, token, 'staging_oci');
+  const confirm = token => service.confirm(user, token);
   const batch = async selected => (await confirm(await newPreview(selected))).id;
-  async function reach(id, status, worker = first) {
+  async function reach(id, status, worker = first, position = 0) {
     for (let i = 0; i < 150; i++) {
       await worker.processDueGroups();
-      const row = await group(id);
+      const row = await group(id, position);
       if (row.status === status) return row;
       await delay(20);
     }
@@ -75,25 +76,26 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
   Object.assign(process.env, env);
   try {
     await assert.rejects(() => service.confirm(user, oldPreview.preview_id));
-    const mockPreview = await service.preview(other.user, draft(other.people));
-    assert.equal(mockPreview.delivery_mode, 'mock');
+    const otherPreview = await service.preview(other.user, draft(other.people));
     await assert.rejects(() => service.preview(user, draft(other.people)));
-    await assert.rejects(() => service.preview(user, { ...draft(), subject: 'Missing prefix' }));
+    const ordinaryTitle = await service.preview(user, { ...draft(), subject: 'Ordinary title' });
+    const ordinaryBatch = await confirm(ordinaryTitle.preview_id);
+    assert.equal((await reach(ordinaryBatch.id, 'stopped')).attempts.length, 0);
+    const outsidePreview = await service.preview(outside.user, draft(outside.people));
+    const mixed = await service.confirm(outside.user, outsidePreview.preview_id);
+    assert.equal((await reach(mixed.id, 'stopped')).attempts.length, 0);
+    assert.equal(calls.length, 0);
     const preview = await newPreview();
-    // Change only the scan selector. This fixture contains injected providers only.
-    process.env.MAIL_PROVIDER = 'oci_email_delivery_https';
-    process.env.REAL_MAIL_SEND_ENABLED = 'true';
     assert((await service.recipients(other.user)).locations.length > 0);
-    await assert.rejects(() => service.confirm(other.user, mockPreview.preview_id, 'mock'));
-    await assert.rejects(() => service.preview(other.user, draft(other.people)),
-      e => e.getResponse().code === 'BULK_DELIVERY_UNAVAILABLE');
-    await assert.rejects(() => service.confirm(user, preview, 'mock'));
+    await assert.rejects(() => service.confirm(user, otherPreview.preview_id));
     const [one, duplicate] = await Promise.all([confirm(preview), confirm(preview)]);
     assert.deepEqual(one, duplicate);
     assert.equal((await group(one.id)).attempts.length, 0);
-    assert.equal((await group(one.id)).status, 'oci_queued');
-    // The previous application's worker only knew these two runnable statuses.
-    assert.equal(await db.bulkMailGroup.count({ where: { batchId: one.id, status: { in: ['queued', 'processing'] } } }), 0);
+    assert.equal((await group(one.id)).status, 'global_oci_queued');
+    const signedBatch = await db.bulkMailBatch.findUniqueOrThrow({ where: { id: one.id } });
+    assert.equal(signedBatch.deliveryMode, 'oci');
+    const [binding] = await db.$queryRaw`SELECT route_key FROM bulk_mail_batches WHERE id = ${one.id}::uuid`;
+    assert.equal(binding.route_key, null);
     submit = input => ({ ...accepted(input), status: 'partial', targetStates: ['accepted', 'suppressed'] });
     await Promise.all([first.processDueGroups(), second.processDueGroups()]);
     const partial = await group(one.id);
@@ -102,13 +104,16 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
     assert.equal(calls.length, 1);
     assert.equal(partial.attempts.length, 1);
     assert.equal(partial.attempts[0].acceptedCount, 1);
+    assert.equal(partial.attempts[0].targetCount, 2);
     assert.equal(partial.attempts[0].suppressedCount, 1);
     assert(partial.attempts[0].providerCallClosedAt && partial.attempts[0].envelopeId);
     assert.equal(await second.processDueGroups(), 0);
     assert.equal((await group(fixture.id)).attempts.length, 0);
 
     const scan = await readyScan(fixture);
+    await db.mailJob.update({ where: { id: scan.id }, data: { deliveryMode: 'oci' } });
     const scanAttempt = await db.mailDeliveryAttempt.create({ data: { tenantId, mailJobId: scan.id } });
+    assert.equal(await db.$executeRawUnsafe(CLAIM_DUE_MAIL_JOB_SQL, scanAttempt.id, scan.id, tenantId, false), 1);
     // Age and advance only synthetic timestamps to deterministically test the shared lock and query.
     const future = new Date(Date.now() + 5000);
     await db.bulkMailAttempt.update({ where: { id: partial.attempts[0].id }, data: { providerInvokedAt: future } });
@@ -120,7 +125,7 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
     const single = await batch([people[0]]);
     await first.processDueGroups();
     const waiting = await group(single);
-    assert.equal(waiting.status, 'oci_queued');
+    assert.equal(waiting.status, 'global_oci_queued');
     assert.equal(waiting.attempts.length, 0);
     assert.equal(waiting.scheduledAt.getTime(), future.getTime() + 50);
     await db.mailDeliveryAttempt.update({ where: { id: scanAttempt.id }, data: { providerInvokedAt: new Date(0) } });
@@ -128,6 +133,25 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
     submit = accepted;
     await reach(single, 'accepted');
     assert.deepEqual(calls.at(-1).bcc, [recipients[0].email]);
+    // This independent authorized tenant uses the same selector and its own consent.
+    const otherBatch = await service.confirm(other.user, otherPreview.preview_id);
+    await reach(otherBatch.id, 'accepted');
+    assert.deepEqual(calls.at(-1).bcc, [recipients[0].email]);
+
+    // The private envelope ceiling is two distinct addresses. Preserve the
+    // production 50-address capacity and exercise a smaller partition on PG.
+    const partitioned = await batch();
+    const secondGroup = await db.bulkMailGroup.create({ data: { tenantId, batchId: partitioned,
+      status: 'global_oci_queued', position: 1 } });
+    await db.bulkMailRecipient.updateMany({ where: { tenantId, batchId: partitioned, personId: people[1].id },
+      data: { groupId: secondGroup.id } });
+    const beforeGroups = calls.length;
+    submit = async input => {
+      assert.equal(await second.processDueGroups(), 0, 'later group must wait for the first receipt');
+      return accepted(input);
+    };
+    await reach(partitioned, 'accepted', first, 1);
+    assert.deepEqual(calls.slice(beforeGroups).map(call => call.bcc), recipients.map(p => [p.email]));
 
     const retry = await batch();
     submit = () => ({ status: 'temporary_rejection', errorCode: 'OCI_QUOTA_REJECTED', closed: true });
@@ -141,7 +165,7 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
       const row = await group(retry);
       assert.equal(row.attempts.length, i + 1);
       if (i < 3) {
-        assert.equal(row.status, 'oci_queued');
+        assert.equal(row.status, 'global_oci_queued');
         assert.equal(row.scheduledAt - row.attempts.at(-1).completedAt, [30000,120000,600000][i]);
         await db.bulkMailGroup.update({ where: { id: row.id }, data: { scheduledAt: new Date(0) } });
       } else assert.equal(row.status, 'failed');
@@ -183,7 +207,7 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
     await assert.rejects(() => reach(interrupted, 'accepted'));
     await db.$executeRawUnsafe('DROP TRIGGER synthetic_real_completion ON bulk_mail_attempts');
     const inFlight = await group(interrupted);
-    assert.equal(inFlight.status, 'oci_processing');
+    assert.equal(inFlight.status, 'global_oci_processing');
     assert.equal(inFlight.attempts[0].status, 'invoked');
     await db.bulkMailGroup.update({ where: { id: inFlight.id }, data: { claimedAt: new Date(0) } });
     const countInterrupted = calls.length;
@@ -195,15 +219,32 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
     const canceled = await batch();
     await service.stop(user, canceled);
     assert.equal((await group(canceled)).status, 'canceled');
+    const legacy = await batch();
+    const oldGroup = await group(legacy);
+    await db.bulkMailGroup.update({ where: { id: oldGroup.id }, data: { status: 'oci_queued' } });
+    assert.equal((await reach(legacy, 'stopped')).attempts.length, 0);
+    const oldInFlight = await batch([people[0]]);
+    const legacyGroup = await group(oldInFlight);
+    const oldAttempt = randomUUID();
+    await db.bulkMailGroup.update({ where: { id: legacyGroup.id }, data: { status: 'oci_processing', claimedAt: new Date() } });
+    await db.bulkMailAttempt.create({ data: { id: oldAttempt, tenantId, groupId: legacyGroup.id, targetCount: 1,
+      status: 'invoked', providerInvokedAt: new Date(), rfcMessageId: '<' + oldAttempt + '@example.invalid>' } });
+    assert.equal(await first.processDueGroups(), 0);
+    await db.bulkMailGroup.update({ where: { id: legacyGroup.id }, data: { claimedAt: new Date(0) } });
+    const legacyUnknown = await reach(oldInFlight, 'delivery_unknown');
+    assert.equal(legacyUnknown.attempts[0].id, oldAttempt);
+    assert.equal(legacyUnknown.attempts[0].providerCallClosedAt, null);
     const retired = await batch();
-    process.env.STAGING_BULK_OCI_ENABLED = 'false';
+    process.env.MAIL_PROVIDER = 'mock';
+    process.env.REAL_MAIL_SEND_ENABLED = 'false';
     assert.equal((await reach(retired, 'stopped')).attempts.length, 0);
-    process.env.STAGING_BULK_OCI_ENABLED = 'true';
+    Object.assign(process.env, env);
     assert.equal(await second.processDueGroups(), 0);
-    const rotated = await batch([people[0]]);
-    const newMarker = stagingBulkScopeKey(scope) + ':' + randomUUID();
-    await db.bulkMailConsent.updateMany({ where: { tenantId }, data: { stagingGrantKey: newMarker } });
-    assert.equal((await reach(rotated, 'stopped')).attempts.length, 0);
+    const revoked = await batch([people[0]]);
+    const consentKey = { tenantId, personId: people[0].id };
+    await db.bulkMailConsent.delete({ where: { tenantId_personId: consentKey } });
+    await db.bulkMailConsent.create({ data: { ...consentKey, locationId: fixture.locationId, email: people[0].email } });
+    assert.equal((await reach(revoked, 'stopped')).attempts.length, 0);
     const optedOut = await batch();
     await db.bulkMailOptOut.create({ data: { tenantId, email: ' ' + recipients[0].email + ' ' } });
     // Removing the opt-out later cannot release the already confirmed group.
@@ -213,7 +254,7 @@ export async function exerciseStagingBulkDispatch(db, otherDb, service, makeFixt
     await db.personMapping.update({ where: { id: people[0].id }, data: { email: recipients[0].email.toLowerCase() } });
     assert.equal((await reach(changed, 'stopped')).attempts.length, 0);
     assert.equal(calls.length, countInterrupted);
-    console.log('Staging route on private PG16: signed confirmation, partial and single Bcc, shared OCI pacing, retry cap, unknown/recovery, stop, grant rotation, opt-out and exact-address checks passed with injected provider.');
+    console.log('Global provider on private PG16: signed confirmation, independent tenants, partial/single Bcc, shared OCI pacing, retry cap, unknown/recovery, stop, consent, opt-out and exact-address checks passed with injected provider.');
   } finally {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;

@@ -2,18 +2,19 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { createAttemptMessageId } from '../mail-jobs/mail-message-id';
+import { MailProviderConfig, parseMailProviderConfig } from '../mail-jobs/mail-provider.config';
 import { checkOciPace } from '../mail-jobs/oci-mail-rate-limiter';
+import { assertStagingMailEnvelope } from '../mail-jobs/staging-mail-egress';
 import { PrismaService } from '../prisma.service';
-import { bulkRetryDelays, checkBulkEligibility, stopRemaining } from './bulk-mail-processor.service';
-import { matchesStagingBulkSelection, readStagingBulkConfig, stagingBulkRouteKey } from './staging-bulk-config';
-import { StagingBulkOciProvider } from './staging-bulk-oci.provider';
+import { bulkRetryDelays, checkBulkEligibility, groupTargets, stopRemaining } from './bulk-mail-processor.service';
+import { OciBulkMailProvider } from './oci-bulk-mail.provider';
 
 type Tx = Prisma.TransactionClient;
-type Config = NonNullable<ReturnType<typeof readStagingBulkConfig>>;
-type Outcome = Awaited<ReturnType<StagingBulkOciProvider['submit']>>;
+type Config = Extract<MailProviderConfig, { kind: 'oci_email_delivery_https' }>;
+type Outcome = Awaited<ReturnType<OciBulkMailProvider['submit']>>;
 type GroupKey = { tenantId: string; batchId: string; groupId: string };
 type Candidate = GroupKey & {
-  now: Date; status: string; actorId: string; subject: string; body: string; routeKey: string | null;
+  now: Date; status: string; subject: string; body: string;
 };
 type Invocation = GroupKey & {
   config: Config; attemptId: string; messageId: string; subject: string; body: string;
@@ -21,21 +22,24 @@ type Invocation = GroupKey & {
 };
 
 function activeConfig() {
-  try { return readStagingBulkConfig(); } catch { return null; }
+  try {
+    const config = parseMailProviderConfig(process.env);
+    return config.kind === 'oci_email_delivery_https' ? config : null;
+  } catch { return null; }
 }
 
 @Injectable()
-export class StagingBulkMailProcessor implements OnModuleInit, OnModuleDestroy {
-  private readonly logger = new Logger(StagingBulkMailProcessor.name);
+export class OciBulkMailProcessor implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(OciBulkMailProcessor.name);
   private timer?: ReturnType<typeof setInterval>;
   private running = false;
 
-  constructor(private readonly prisma: PrismaService, private readonly provider: StagingBulkOciProvider) {}
+  constructor(private readonly prisma: PrismaService, private readonly provider: OciBulkMailProvider) {}
 
   onModuleInit() {
     if (process.env.APP_ENV !== 'staging' || process.env.MAIL_JOB_PROCESSOR_ENABLED === 'false') return;
     this.timer = setInterval(() => {
-      void this.processDueGroups().catch(() => this.logger.error('Staging bulk processing failed'));
+      void this.processDueGroups().catch(() => this.logger.error('OCI bulk processing failed'));
     }, 1_000);
     this.timer.unref();
   }
@@ -66,26 +70,34 @@ export class StagingBulkMailProcessor implements OnModuleInit, OnModuleDestroy {
   private async claim(tx: Tx, config: Config | null): Promise<Invocation | 'settled' | null> {
     const [key] = await tx.$queryRaw<Candidate[]>`
       SELECT b.tenant_id AS "tenantId", b.id AS "batchId", g.id AS "groupId",
-        b.actor_id AS "actorId", b.subject, b.body, b.route_key AS "routeKey", g.status,
+        b.subject, b.body, g.status,
         statement_timestamp() AT TIME ZONE 'UTC' AS now
       FROM bulk_mail_batches b JOIN bulk_mail_groups g ON (g.tenant_id,g.batch_id) = (b.tenant_id,b.id)
       WHERE b.delivery_mode = 'oci' AND (
-        (g.status = 'oci_queued' AND (${config === null} OR b.stopped_at IS NOT NULL
-          OR b.eligibility_loss_reason IS NOT NULL OR g.scheduled_at IS NULL
-          OR g.scheduled_at <= (statement_timestamp() AT TIME ZONE 'UTC')))
-        OR (g.status = 'oci_processing' AND g.claimed_at <
+        g.status = 'oci_queued'
+        OR (g.status = 'global_oci_queued' AND (${config === null} OR b.stopped_at IS NOT NULL
+          OR b.eligibility_loss_reason IS NOT NULL OR (
+            (g.scheduled_at IS NULL OR g.scheduled_at <= (statement_timestamp() AT TIME ZONE 'UTC'))
+            AND NOT EXISTS (SELECT 1 FROM bulk_mail_groups earlier
+              WHERE (earlier.tenant_id,earlier.batch_id) = (g.tenant_id,g.batch_id)
+              AND earlier.position < g.position AND earlier.status IN ('global_oci_processing','global_oci_queued')))))
+        OR (g.status IN ('oci_processing','global_oci_processing') AND g.claimed_at <
           (statement_timestamp() AT TIME ZONE 'UTC') - INTERVAL '60 seconds'))
       ORDER BY b.created_at, b.id, g.position LIMIT 1 FOR UPDATE OF b SKIP LOCKED`;
     if (!key) return null;
     const where = { tenantId: key.tenantId, id: key.groupId, batchId: key.batchId };
 
-    if (key.status === 'oci_processing') {
+    // Retired account-scoped groups are never converted to the global queue.
+    if (key.status === 'oci_queued') {
+      await stopRemaining(tx, key, key.now);
+      return 'settled';
+    }
+    if (key.status === 'oci_processing' || key.status === 'global_oci_processing') {
       // A concurrent caller may have settled immediately before we got the lock.
-      const stale = await tx.bulkMailGroup.updateMany({ where: { ...where, status: 'oci_processing',
+      const stale = await tx.bulkMailGroup.updateMany({ where: { ...where, status: key.status,
         claimedAt: { lt: new Date(key.now.getTime() - 60_000) } }, data: { status: 'delivery_unknown' } });
       if (!stale.count) return null;
-      const recipients = await tx.bulkMailRecipient.findMany({ where: { tenantId: key.tenantId, groupId: key.groupId },
-        select: { id: true } });
+      const recipients = await groupTargets(tx, key);
       await tx.bulkMailAttempt.updateMany({
         where: { tenantId: key.tenantId, groupId: key.groupId, status: 'invoked' },
         data: { status: 'delivery_unknown', completedAt: key.now, errorCode: 'PROVIDER_OUTCOME_UNKNOWN',
@@ -94,30 +106,27 @@ export class StagingBulkMailProcessor implements OnModuleInit, OnModuleDestroy {
       await stopRemaining(tx, key, key.now);
       return 'settled';
     }
-    const queued = await tx.bulkMailGroup.findFirst({ where: { ...where, status: 'oci_queued' },
+    const queued = await tx.bulkMailGroup.findFirst({ where: { ...where, status: 'global_oci_queued' },
       select: { scheduledAt: true } });
     if (!queued) return null;
     const check = await checkBulkEligibility(tx, key);
-    if (!config || check.reason || key.tenantId !== config.tenantId || key.actorId !== config.actorId) {
+    if (!config || check.reason) {
       await stopRemaining(tx, key, key.now);
       return 'settled';
     }
-    const targets = await tx.bulkMailRecipient.findMany({
-      where: { tenantId: key.tenantId, batchId: key.batchId }, orderBy: { id: 'asc' },
-      select: { id: true, groupId: true, personId: true, locationId: true, email: true },
+    const outside = await tx.bulkMailRecipient.findFirst({
+      where: { tenantId: key.tenantId, batchId: key.batchId, email: { notIn: [...config.egress.recipients] } },
+      select: { id: true },
     });
-    const consents = await tx.bulkMailConsent.findMany({
-      where: { tenantId: key.tenantId, locationId: config.locationId,
-        personId: { in: config.recipients.map(person => person.personId) } },
-      select: { stagingGrantKey: true, personId: true, email: true },
-    });
-    const grant = consents[0]?.stagingGrantKey;
-    if (!grant || consents.length !== config.recipients.length
-      || !consents.every(c => c.stagingGrantKey === grant && config.recipients.some(
-        r => r.personId === c.personId && r.email.toLowerCase() === c.email))
-      || key.routeKey !== stagingBulkRouteKey(config, grant)
-      || targets.some(t => t.groupId !== key.groupId)
-      || !matchesStagingBulkSelection(config, { ...key, people: targets })) {
+    const targets = await groupTargets(tx, key);
+    if (outside) {
+      await stopRemaining(tx, key, key.now);
+      return 'settled';
+    }
+    try {
+      assertStagingMailEnvelope(config.egress, { to: [], cc: [], bcc: targets.map(t => t.email),
+        subject: key.subject, body: key.body }, 'bulk');
+    } catch {
       await stopRemaining(tx, key, key.now);
       return 'settled';
     }
@@ -138,9 +147,9 @@ export class StagingBulkMailProcessor implements OnModuleInit, OnModuleDestroy {
       return 'settled';
     }
     const attemptId = randomUUID();
-    const messageId = createAttemptMessageId(attemptId, config.oci.messageIdDomain);
-    const won = await tx.bulkMailGroup.updateMany({ where: { ...where, status: 'oci_queued' },
-      data: { status: 'oci_processing', scheduledAt: null, claimedAt: now } });
+    const messageId = createAttemptMessageId(attemptId, config.messageIdDomain);
+    const won = await tx.bulkMailGroup.updateMany({ where: { ...where, status: 'global_oci_queued' },
+      data: { status: 'global_oci_processing', scheduledAt: null, claimedAt: now } });
     if (!won.count) return null;
     await tx.bulkMailAttempt.create({ data: {
       id: attemptId, tenantId: key.tenantId, groupId: key.groupId, status: 'invoked',
@@ -169,7 +178,7 @@ export class StagingBulkMailProcessor implements OnModuleInit, OnModuleDestroy {
       SELECT statement_timestamp() AT TIME ZONE 'UTC' AS now
       FROM bulk_mail_batches WHERE id = ${batchId}::uuid AND tenant_id = ${tenantId}::uuid FOR UPDATE`;
     const group = await tx.bulkMailGroup.findFirst({
-      where: { id: groupId, tenantId, batchId, status: { in: ['oci_processing', 'delivery_unknown'] },
+      where: { id: groupId, tenantId, batchId, status: { in: ['global_oci_processing', 'delivery_unknown'] },
         attempts: { some: { id: attemptId, status: { in: ['invoked', 'delivery_unknown'] }, providerCallClosedAt: null } } },
       select: { status: true, retryCount: true, batch: { select: { stoppedAt: true, eligibilityLossReason: true } } },
     });
@@ -177,7 +186,7 @@ export class StagingBulkMailProcessor implements OnModuleInit, OnModuleDestroy {
     const delivered = 'targetStates' in result;
     const perTarget = delivered ? result.targetStates : targets.map(() => result.status);
     const closed = delivered || result.closed;
-    const retry = result.status === 'temporary_rejection' && closed && group.status === 'oci_processing'
+    const retry = result.status === 'temporary_rejection' && closed && group.status === 'global_oci_processing'
       && !group.batch.stoppedAt && !group.batch.eligibilityLossReason && group.retryCount < bulkRetryDelays.length;
     const rejected = result.status === 'temporary_rejection' || result.status === 'permanent_rejection';
     await tx.bulkMailAttempt.update({ where: { id: attemptId, tenantId }, data: {
@@ -189,7 +198,7 @@ export class StagingBulkMailProcessor implements OnModuleInit, OnModuleDestroy {
       opcRequestId: result.opcRequestId, errorCode: delivered ? null : result.errorCode,
     } });
     let status: string = result.status;
-    if (retry) status = 'oci_queued';
+    if (retry) status = 'global_oci_queued';
     else if (rejected) status = 'failed';
     else if (result.status === 'not_submitted') status = 'stopped';
     await tx.bulkMailGroup.update({ where: { id: groupId, tenantId, batchId }, data: {

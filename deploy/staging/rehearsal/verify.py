@@ -83,7 +83,6 @@ def verify(run):
     deploy("shell-conflict", [*args, "--check"], 1, "shell target overrides",
            {**os.environ, "REAL_MAIL_SEND_ENABLED": "true"})
     for key, value in (("APP_ENV", "production"), ("MAIL_PROVIDER", "oci_email_delivery_https"),
-                       ("STAGING_BULK_OCI_ENABLED", "true"),
                        ("REAL_MAIL_SEND_ENABLED", "true"), ("TENANT_CONTEXT_ENFORCED", "false"),
                        ("DATABASE_URL", values["DATABASE_URL"] + "?host=elsewhere"),
                        ("DATABASE_URL", values["DATABASE_URL"].replace("@postgres:", "@external:")),

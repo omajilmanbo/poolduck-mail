@@ -115,7 +115,7 @@ try {
     { kind: 'mock' },
     null,
   );
-  const scans = new ScanEventsService(prisma, license, audit, locationAccess);
+  const scans = new ScanEventsService(prisma, license, audit, locationAccess, { kind: 'mock' });
 
   report.database_time_boundaries = await validateDatabaseTimeBoundaries(prisma);
   report.concurrent_workers = await validateConcurrentWorkers(prisma, mailJobs);

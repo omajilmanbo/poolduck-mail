@@ -15,6 +15,7 @@ const config: OciMailConfig = {
   senderCompartmentId: 'ocid1.compartment.oc1..synthetic',
   fromAddress: 'sender@synthetic.invalid',
   messageIdDomain: 'mail.synthetic.invalid',
+  egress: { recipients: [recipient, 'second@example.invalid'], maxMessageBytes: 100000 },
 };
 
 describe('OCI fake-client send contract (no network)', () => {
@@ -26,7 +27,7 @@ describe('OCI fake-client send contract (no network)', () => {
       mailJob: {
         findFirst: jest.fn().mockResolvedValue({ id: jobId, status: options.status ?? 'queued' }),
         findFirstOrThrow: jest.fn().mockResolvedValue({
-          id: jobId, toEmail: recipient, subject: 'Synthetic subject', body,
+          id: jobId, deliveryMode: 'oci', toEmail: recipient, subject: '[POOLDUCK TEST] Synthetic subject', body,
           retryCount: options.retryCount ?? 0,
           location: { status: options.location ?? 'active' },
           personMapping: { status: options.person ?? 'active' },
@@ -85,7 +86,7 @@ describe('OCI fake-client send contract (no network)', () => {
       submitEmailDetails: {
         messageId: `<${attemptId}@mail.synthetic.invalid>`,
         sender: { senderAddress: { email: config.fromAddress }, compartmentId: config.senderCompartmentId },
-        recipients: { to: [{ email: recipient }] }, subject: 'Synthetic subject', bodyText: body,
+        recipients: { to: [{ email: recipient }] }, subject: '[POOLDUCK TEST] Synthetic subject', bodyText: body,
       },
     });
     expect(db.mailJob.findFirstOrThrow).toHaveBeenCalledWith(expect.objectContaining({
@@ -106,12 +107,12 @@ describe('OCI fake-client send contract (no network)', () => {
   it.each([
     {
       version: 'v1',
-      subject: 'Original office notice',
+      subject: '[POOLDUCK TEST] Original office notice',
       bodyText: '元の氏名 さんは 20261016090000 に退室しました。',
     },
     {
       version: 'v2',
-      subject: '【元の組織】【元の教室】からのお知らせ-退室',
+      subject: '[POOLDUCK TEST] 【元の組織】【元の教室】からのお知らせ-退室',
       bodyText: [
         '元の氏名 様',
         '',
@@ -130,7 +131,7 @@ describe('OCI fake-client send contract (no network)', () => {
       ))
       .mockResolvedValueOnce(accepted());
     const { db, service } = setup(submitEmail);
-    const persisted = { id: jobId, toEmail: recipient, subject, body: bodyText };
+    const persisted = { id: jobId, deliveryMode: 'oci', toEmail: recipient, subject, body: bodyText };
     db.mailJob.findFirstOrThrow
       .mockResolvedValueOnce({
         ...persisted, retryCount: 0,

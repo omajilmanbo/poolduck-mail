@@ -115,8 +115,6 @@ def validate(model, approved_db, rehearsal):
     for key, value in {"APP_ENV": "staging", "MAIL_PROVIDER": "mock", "REAL_MAIL_SEND_ENABLED": "false",
                        "TENANT_CONTEXT_ENFORCED": "true", "MAIL_MOCK_SEND_RESULT": "success"}.items():
         require(backend.get(key) == value, f"unsafe {key}")
-    require(backend.get("STAGING_BULK_OCI_ENABLED", "false") == "false",
-            "automatic smoke requires the real bulk route to be disabled")
     require(db["POSTGRES_DB"] == approved_db, "database approval mismatch")
     for key in (*SECRETS, "POSTGRES_PASSWORD"):
         require(not inputs[key].startswith(("please_change_me", "<"))

@@ -1,4 +1,6 @@
-// The 50-address mock contract exercises the largest planned OCI submission.
+import { parseMailProviderConfig } from '../mail-jobs/mail-provider.config';
+
+// Both channels partition independent groups at the maximum OCI Bcc size.
 export const BULK_MAIL_GROUP_CAPACITY = 50;
 
 export function isBulkMailWorkspaceEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -6,6 +8,6 @@ export function isBulkMailWorkspaceEnabled(env: NodeJS.ProcessEnv = process.env)
 }
 
 export function isBulkMailMockEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return isBulkMailWorkspaceEnabled(env) && (env.MAIL_PROVIDER ?? 'mock') === 'mock'
-    && (env.REAL_MAIL_SEND_ENABLED ?? 'false') === 'false';
+  if (!isBulkMailWorkspaceEnabled(env)) return false;
+  try { return parseMailProviderConfig(env).kind === 'mock'; } catch { return false; }
 }
