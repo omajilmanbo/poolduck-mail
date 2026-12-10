@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { Client } from 'pg';
 import { syntheticSeedDatabaseUrls } from './synthetic-subscriptions-test-db.mjs';
 import { exerciseStagingBulkDispatch } from './staging-bulk-dispatch-check.mjs';
+import { checkGlobalMailUpgrade } from './global-bulk-upgrade-check.mjs';
 import { PrismaService } from '../dist/prisma.service.js';
 import { BulkMailService } from '../dist/bulk-mail/bulk-mail.service.js';
 import { BulkMailProcessor } from '../dist/bulk-mail/bulk-mail-processor.service.js';
@@ -505,6 +506,7 @@ async function exercise(db, otherDb) {
 const admin = new Client({ connectionString: adminUrl.href });
 await admin.connect();
 try {
+  await checkGlobalMailUpgrade(admin, process.env.DATABASE_URL);
   await admin.query('CREATE DATABASE "' + databaseName + '"');
   try {
     await admin.query('ALTER DATABASE "' + databaseName + '" SET timezone TO \'Pacific/Honolulu\'');

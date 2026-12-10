@@ -12,7 +12,7 @@
 - npm 10+
 - Docker / Docker Compose（Local PostgreSQL 16 与本地应用容器组）
 - PostgreSQL 16（Local 由 `docker-compose.yml` 提供；Staging/Production 数据库与 secrets 策略仍需按对应 Issue 明确）
-- Local 与常规 Staging 发信默认使用 mock。Staging 扫码实发按既有窗口执行。指定账号的常设群发自测使用独立配置，见 [Staging 手册 §3.10](staging-manual.md#310-指定账号群发自测)。
+- Local 与常规 Staging 发信默认使用 mock。Staging 切换对扫码、群发和重试同时生效，详见 [Staging 手册 §3.10](staging-manual.md#310-全局发信模式切换与回退)。
 
 ## 3. 环境变量
 
@@ -37,20 +37,16 @@
   `AUTH_LOGIN_MAX_PER_TENANT` / `AUTH_LOGIN_MAX_PER_IDENTIFIER` /
   `AUTH_LOGIN_MAX_PER_COMPOSITE`
 - `MAIL_PROVIDER`
-- `STAGING_BULK_OCI_ENABLED`（默认 `false`）、`STAGING_BULK_OCI_SCOPE`、`STAGING_BULK_OCI_MAX_MESSAGE_BYTES`。仅在 Staging Backend 注入。扫码可保持默认 `mock/false`，也可沿用单独获准且配置有效的 `oci_email_delivery_https/true`。
+- `STAGING_MAIL_TEST_RECIPIENTS`（两个完整测试地址的私有 JSON 数组）、`STAGING_MAIL_MAX_MESSAGE_BYTES`（正整数），仅用于 Staging OCI 最终出站校验。
 - `REAL_MAIL_SEND_ENABLED` / `OCI_EMAIL_REGION` / `OCI_EMAIL_SENDER_COMPARTMENT_ID` / `OCI_EMAIL_FROM_ADDRESS` /
   `OCI_EMAIL_MESSAGE_ID_DOMAIN`（Staging 历史预检已验证四项非秘密值；真实模式须独立启用）
 - `LOG_LEVEL`
 - `CORS_ORIGIN`
 - `TENANT_CONTEXT_ENFORCED`
 
-扫码通道的 `MAIL_PROVIDER` 接受 `mock` 与 `oci_email_delivery_https`。默认 `mock`，未知值启动失败。
-OCI 模式要求 `APP_ENV=staging`、`REAL_MAIL_SEND_ENABLED=true` 及有效的 region/approved sender compartment/From/Message-ID domain；
-这些非秘密配置只放在容器运行环境，不落数据库。Local、CI、Production 不可启用。#137 已实现 OCI adapter 与提交标识持久化，
-现已实现 #139 阶段性全局 20 次/秒应用节流。OCI Limits API 返回 `18000/分钟`、`50000/24 小时`、单封 `2008192` 字节，但 compartment 有效 quota 未返回数值，#139 保持开放。本地代码已接通真实 selector；2026-10-14 预置四项 OCI 非秘密参数并重建 Backend，当时实测为 `MAIL_PROVIDER=mock`、`REAL_MAIL_SEND_ENABLED=false`，健康检查返回 200。真实切换须完成当次身份/IAM、备份及回滚预检，并取得独立窗口批准。该应用上限不代表 OCI tenancy 可持续配额，且没有应用侧日上限。#138 结果分类已在本地实现。ADR-019 已取消独立收件地址清单；
-收件人取自按 tenant/location/person 映射生成的不可变任务快照。新增人员邮箱仅影响后续新任务，
-已有任务不会追改。真实启用前须人工核查 Staging 人员邮箱仅含经同意的受控测试地址；
-后续人员数据维护同样须遵守此边界，不得导入真实客户地址。
+全局模式只接受 `mock/false` 或 Staging 的 `oci_email_delivery_https/true`。错误组合或实发所需参数缺失时启动失败。OCI 使用既有 Instance Principal、region、approved sender compartment、From 与 Message-ID domain。业务层按正常租户、地点、人员和用途选人；出站逐一检查最终原地址与测试标题。新任务固化模式，服务切换不能把旧 mock 任务用于真实验收。
+
+扫码和群发 OCI 预约共用已有每秒节流；云端服务上限与实际余量分别核对。#139 的通用分钟/日限额继续暂缓。
 
 #141–#143 的 OCI IAM、Email Domain 日志/告警及受控单封准备见 [OCI Staging 准入清单](oci-mail-staging-readiness.md)。2026-10-11 至 10-14 的记录覆盖发件域、DKIM、approved sender、单实例 IAM、容器身份及 #142 日志和告警。10 月 11 日在 mock 下观察到应用指标和合成告警送达。10 月 14 日将指标 IAM 限为 `request.permission='METRIC_WRITE'`，当时从目标容器读取指标返回 404。当前 IAM、指标采集、心跳及通知链路待按当次环境核验。
 

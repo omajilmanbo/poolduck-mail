@@ -8,15 +8,14 @@ import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { AuthenticatedUserResponse } from '../auth/auth.types';
 import { LocationAccessService } from '../location-access/location-access.service';
 import { PrismaService } from '../prisma.service';
+import { parseMailProviderConfig } from '../mail-jobs/mail-provider.config';
 import { initialMockGroupCapacity } from '../mail-jobs/mock-mail-quota';
-import { BULK_MAIL_GROUP_CAPACITY, isBulkMailMockEnabled, isBulkMailWorkspaceEnabled } from './bulk-mail-mode';
+import { BULK_MAIL_GROUP_CAPACITY, isBulkMailWorkspaceEnabled } from './bulk-mail-mode';
 import { BulkMailPreviewDto } from './dto';
-import { matchesStagingBulkSelection, parseStagingBulkScope, readStagingBulkConfig, stagingBulkRouteKey, StagingBulkScope } from './staging-bulk-config';
 
 type Actor = AuthenticatedUserResponse;
 type Tx = Prisma.TransactionClient;
-type StagingConfig = NonNullable<ReturnType<typeof readStagingBulkConfig>>;
-type DeliveryMode = 'mock' | 'staging_oci';
+type DeliveryMode = 'mock' | 'oci';
 type Snapshot = {
   personId: string; personName: string; locationId: string; locationName: string; email: string;
 };
@@ -43,28 +42,29 @@ function signature(user: Actor, purpose: string, payload: string) {
 
 function sealPreview(user: Actor, preview: Preview) {
   const payload = deflateRawSync(JSON.stringify(preview)).toString('base64url');
-  // A pre-ADR-032 backend rejects this three-part token. It cannot silently
-  // create a mock batch from a preview that described a real submission.
-  const token = preview.deliveryMode === 'staging_oci'
-    ? 'oci.' + payload + '.' + signature(user, 'preview-oci', payload)
+  // Older services reject the three-part prefix. The retired scoped OCI token
+  // has a different prefix and HMAC purpose, and cannot enter this queue.
+  const token = preview.deliveryMode === 'oci'
+    ? 'global-oci.' + payload + '.' + signature(user, 'preview-global-oci', payload)
     : payload + '.' + signature(user, 'preview', payload);
   // Express accepts at most 100 KiB per JSON request. Every preview we return must fit its confirmation.
-  if (Buffer.byteLength(JSON.stringify({ preview_id: token, delivery_mode: preview.deliveryMode })) > 100 * 1024) {
+  if (Buffer.byteLength(JSON.stringify({ preview_id: token })) > 100 * 1024) {
     throw new BadRequestException('本次选择和正文超过单次请求大小。');
   }
   return token;
 }
 
 function openPreview(user: Actor, token: string): Preview {
-  const real = token.startsWith('oci.');
-  const [payload, mac, extra] = (real ? token.slice(4) : token).split('.');
+  const prefix = 'global-oci.';
+  const real = token.startsWith(prefix);
+  const [payload, mac, extra] = (real ? token.slice(prefix.length) : token).split('.');
   if (!payload || !mac || extra !== undefined) throw previewChanged();
-  const expected = Buffer.from(signature(user, real ? 'preview-oci' : 'preview', payload));
+  const expected = Buffer.from(signature(user, real ? 'preview-global-oci' : 'preview', payload));
   const actual = Buffer.from(mac);
   if (actual.length !== expected.length || !timingSafeEqual(expected, actual)) throw previewChanged();
   try {
     const preview: Preview = JSON.parse(inflateRawSync(Buffer.from(payload, 'base64url'), { maxOutputLength: 256 * 1024 }).toString());
-    if ((preview.deliveryMode ?? 'mock') !== (real ? 'staging_oci' : 'mock')) throw previewChanged();
+    if ((preview.deliveryMode ?? 'mock') !== (real ? 'oci' : 'mock')) throw previewChanged();
     return preview;
   } catch {
     throw previewChanged();
@@ -89,37 +89,12 @@ function masked(email: string) {
   return local.length === 1 ? '*@' + domain : local[0] + '***' + local.at(-1) + '@' + domain;
 }
 
-function belongsToActor(scope: StagingBulkScope, user: Actor) {
-  return scope.tenantId === user.tenant_id && scope.actorId === user.user_id;
-}
-
-function recipientScopeFor(user: Actor) {
-  if (process.env.APP_ENV !== 'staging' || process.env.STAGING_BULK_OCI_ENABLED !== 'true') return null;
+function globalDeliveryMode(): DeliveryMode {
   try {
-    const scope = parseStagingBulkScope(process.env.STAGING_BULK_OCI_SCOPE);
-    return belongsToActor(scope, user) ? scope : null;
-  } catch {
-    // A broken delivery configuration cannot remove access to the authorized directory.
-    return null;
-  }
-}
-
-function stagingConfigFor(user: Actor) {
-  try {
-    const config = readStagingBulkConfig();
-    return config && belongsToActor(config, user) ? config : null;
+    return parseMailProviderConfig(process.env).kind === 'mock' ? 'mock' : 'oci';
   } catch {
     throw new ServiceUnavailableException('群发投递配置暂不可用。');
   }
-}
-
-function snapshotHash(user: Actor, people: Snapshot[], routeKey: string | null) {
-  return signature(user, routeKey ? 'snapshot-oci:' + routeKey : 'snapshot', JSON.stringify(people));
-}
-
-function deliveryModeFor(route: StagingBulkScope | null): DeliveryMode | undefined {
-  if (route) return 'staging_oci';
-  return isBulkMailMockEnabled() ? 'mock' : undefined;
 }
 
 @Injectable()
@@ -133,17 +108,15 @@ export class BulkMailService {
 
   async recipients(user: Actor) {
     this.assertEnabled(user);
-    const route = recipientScopeFor(user);
     const rows = await this.transaction(tx => tx.location.findMany({
-      where: this.access.locationWhere(user, { status: 'active', deletedAt: null, ...(route && { id: route.locationId }) }),
+      where: this.access.locationWhere(user, { status: 'active', deletedAt: null }),
       orderBy: [{ name: 'asc' }, { id: 'asc' }],
       select: { id: true, name: true, personMappings: {
-        where: { tenantId: user.tenant_id, status: 'active', deletedAt: null,
-          ...(route && { id: { in: route.recipients.map(p => p.personId) } }) },
+        where: { tenantId: user.tenant_id, status: 'active', deletedAt: null },
         orderBy: [{ personName: 'asc' }, { id: 'asc' }], select: { id: true, personName: true },
       } },
     }));
-    return { delivery_mode: deliveryModeFor(route), locations: rows.map(row => ({
+    return { locations: rows.map(row => ({
       id: row.id, name: row.name, people: row.personMappings.map(p => ({ id: p.id, name: p.personName })),
     })) };
   }
@@ -154,12 +127,10 @@ export class BulkMailService {
         || draft.subject.includes('\0') || draft.body.includes('\0') || [...draft.subject].length > 255) {
       throw new BadRequestException('请填写单行标题与纯文本正文。');
     }
-    const route = stagingConfigFor(user);
-    const delivery_mode = deliveryModeFor(route);
-    if (!delivery_mode) throw new ForbiddenException({ code: 'BULK_DELIVERY_UNAVAILABLE', message: '当前账号未配置群发投递通道。' });
-    const { people, routeKey } = await this.transaction(async tx => {
+    const mode = globalDeliveryMode();
+    const people = await this.transaction(async tx => {
       await this.currentActor(tx, user);
-      return this.snapshot(tx, user, draft.person_ids, draft.subject, route);
+      return this.snapshot(tx, user, draft.person_ids, mode);
     });
     const locations = new Map<string, { id: string; name: string; count: number }>();
     for (const person of people) {
@@ -169,32 +140,29 @@ export class BulkMailService {
     }
     const preview_id = sealPreview(user, {
       ...draft, id: randomUUID(), expiresAt: Date.now() + previewLifetime,
-      deliveryMode: delivery_mode, snapshotHash: snapshotHash(user, people, routeKey),
+      deliveryMode: mode, snapshotHash: signature(user, 'snapshot', JSON.stringify(people)),
     });
     return {
-      preview_id, delivery_mode, subject: draft.subject, body: draft.body, locations: [...locations.values()],
+      preview_id, subject: draft.subject, body: draft.body, locations: [...locations.values()],
       person_count: people.length, address_count: new Set(people.map(p => p.email)).size,
     };
   }
 
-  async confirm(user: Actor, token: string, acknowledgedMode?: DeliveryMode) {
+  async confirm(user: Actor, token: string) {
     this.assertEnabled(user);
     const preview = openPreview(user, token);
-    const deliveryMode = preview.deliveryMode ?? 'mock';
-    if (deliveryMode !== (acknowledgedMode ?? 'mock')) throw previewChanged();
     return this.transaction(async tx => {
       await this.currentActor(tx, user);
       const scope = await this.recordScope(tx, user);
       const existing = await tx.bulkMailBatch.findFirst({ where: { ...scope, id: preview.id }, select: { id: true } });
-      const result = (id: string) => acknowledgedMode ? { id, delivery_mode: deliveryMode } : { id };
-      if (existing) return result(existing.id);
+      if (existing) return existing;
       if (Date.now() >= preview.expiresAt) throw previewChanged();
-      const route = stagingConfigFor(user);
-      if (deliveryMode !== deliveryModeFor(route)) throw previewChanged();
-      const { people, routeKey } = await this.snapshot(tx, user, preview.person_ids, preview.subject, route);
-      if (snapshotHash(user, people, routeKey) !== preview.snapshotHash) throw previewChanged();
-      await this.createBatch(tx, user, preview, people, routeKey);
-      return result(preview.id);
+      const mode = globalDeliveryMode();
+      if (mode !== (preview.deliveryMode ?? 'mock')) throw previewChanged();
+      const people = await this.snapshot(tx, user, preview.person_ids, mode);
+      if (signature(user, 'snapshot', JSON.stringify(people)) !== preview.snapshotHash) throw previewChanged();
+      await this.createBatch(tx, user, preview, people, mode);
+      return { id: preview.id };
     }, 'Serializable');
   }
 
@@ -204,7 +172,7 @@ export class BulkMailService {
     if (!current) throw new ForbiddenException();
   }
 
-  private async snapshot(tx: Tx, user: Actor, ids: string[], subject: string, route: StagingConfig | null) {
+  private async snapshot(tx: Tx, user: Actor, ids: string[], mode: DeliveryMode) {
     const tenantId = user.tenant_id;
     const now = new Date();
     const subscription = await tx.subscription.findFirst({
@@ -220,48 +188,42 @@ export class BulkMailService {
     });
     if (!ids.length || rows.length !== ids.length) throw previewChanged();
     const consents = await tx.bulkMailConsent.findMany({
-      where: { tenantId, personId: { in: route ? route.recipients.map(p => p.personId) : ids } },
-      select: { personId: true, locationId: true, email: true, ...(route && { stagingGrantKey: true }) },
+      where: { tenantId, personId: { in: ids } },
+      select: { personId: true, locationId: true, email: true },
     });
     const byPerson = new Map(consents.map(row => [row.personId, row]));
     const people = rows.map(row => {
       const normalized = row.email.trim().toLowerCase();
-      const email = route ? row.email : normalized;
+      const email = mode === 'oci' ? row.email : normalized;
       const consent = byPerson.get(row.id);
       if (!isEmail(email) || consent?.locationId !== row.locationId || consent.email !== normalized) throw previewChanged();
       return { personId: row.id, personName: row.personName, locationId: row.locationId, locationName: row.location.name, email };
     });
-    let routeKey: string | null = null;
-    if (route) {
-      const marker = consents[0]?.stagingGrantKey;
-      if (!marker || consents.length !== route.recipients.length || !route.recipients.every(p => {
-        const consent = byPerson.get(p.personId);
-        return consent?.locationId === route.locationId && consent.stagingGrantKey === marker
-          && consent.email === p.email.toLowerCase();
-      })) throw previewChanged();
-      routeKey = stagingBulkRouteKey(route, marker);
-      if (!routeKey || !matchesStagingBulkSelection(route, { tenantId, actorId: user.user_id, subject, people })) throw previewChanged();
-    }
-    const addresses = [...new Set(people.map(person => person.email.toLowerCase()))];
+    const exactAddresses = new Set(people.map(person => person.email));
+    const addresses = [...new Set([...exactAddresses].map(email => email.toLowerCase()))];
+    // Consent and opt-outs use folded keys. A real envelope must retain the
+    // selected spelling; two spellings for one key cannot be merged safely.
+    if (addresses.length !== exactAddresses.size) throw previewChanged();
     const optedOut = await tx.$queryRaw<{ blocked: number }[]>`
       SELECT 1 AS blocked FROM bulk_mail_opt_outs
       WHERE tenant_id = ${tenantId}::uuid AND bulk_mail_address_key(email) IN (${Prisma.join(addresses)})
       LIMIT 1`;
     if (optedOut.length) throw previewChanged();
-    return { people, routeKey };
+    return people;
   }
 
-  private async createBatch(tx: Tx, user: Actor, preview: Preview, people: Snapshot[], routeKey: string | null) {
+  private async createBatch(tx: Tx, user: Actor, preview: Preview, people: Snapshot[], mode: DeliveryMode) {
     const tenantId = user.tenant_id;
     const batchId = preview.id;
     const emails = [...new Set(people.map(p => p.email))].sort();
-    const capacity = routeKey ? emails.length : await initialMockGroupCapacity(tx, BULK_MAIL_GROUP_CAPACITY);
+    const capacity = mode === 'oci' ? BULK_MAIL_GROUP_CAPACITY : await initialMockGroupCapacity(tx, BULK_MAIL_GROUP_CAPACITY);
     const groups = Array.from({ length: Math.ceil(emails.length / capacity) }, (_, position) => ({
-      tenantId, batchId, id: randomUUID(), position, ...(routeKey && { status: 'oci_queued' }),
+      tenantId, batchId, id: randomUUID(), position, status: mode === 'oci' ? 'global_oci_queued' : 'queued',
     }));
     const groupForAddress = new Map(emails.map((email, i) => [email, groups[Math.floor(i / capacity)].id]));
+    // The database default persists mock and allows pre-mode mock fixtures to be upgraded.
     await tx.bulkMailBatch.create({ data: { tenantId, id: batchId, actorId: user.user_id,
-      subject: preview.subject, body: preview.body, ...(routeKey && { deliveryMode: 'oci', routeKey }) }, select: { id: true } });
+      subject: preview.subject, body: preview.body, ...(mode === 'oci' && { deliveryMode: mode }) }, select: { id: true } });
     await tx.bulkMailGroup.createMany({ data: groups });
     await tx.bulkMailRecipient.createMany({
       data: people.map(person => ({ tenantId, batchId, groupId: groupForAddress.get(person.email)!, ...person })),
@@ -310,12 +272,12 @@ export class BulkMailService {
       const rows = await tx.bulkMailBatch.findMany({
         where: { ...scope, ...boundary }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: pageSize + 1, select: {
-          id: true, createdAt: true, deliveryMode: true, stoppedAt: true, eligibilityLossReason: true,
-          _count: { select: { groups: { where: { status: { in: ['queued', 'processing', 'oci_queued', 'oci_processing'] } } } } },
+          id: true, createdAt: true, stoppedAt: true, eligibilityLossReason: true,
+          _count: { select: { groups: { where: { status: { in: ['queued', 'processing', 'oci_queued', 'oci_processing', 'global_oci_queued', 'global_oci_processing'] } } } } },
         },
       });
       const records = rows.slice(0, pageSize).map(row => ({
-        id: row.id, created_at: row.createdAt.toISOString(), delivery_mode: row.deliveryMode === 'oci' ? 'staging_oci' : 'mock',
+        id: row.id, created_at: row.createdAt.toISOString(),
         can_stop: row.stoppedAt === null && row.eligibilityLossReason === null && row._count.groups > 0,
       }));
       const last = records.at(-1);
@@ -373,9 +335,9 @@ export class BulkMailService {
       // before the worker committed a retry. Lock any group seen in-flight so a
       // changed row forces a fresh snapshot and a new permission check.
       await tx.$queryRaw`SELECT id FROM bulk_mail_groups WHERE batch_id = ${id}::uuid
-        AND tenant_id = ${tenantId}::uuid AND status IN ('processing','oci_processing') FOR UPDATE`;
+        AND tenant_id = ${tenantId}::uuid AND status IN ('processing','oci_processing','global_oci_processing') FOR UPDATE`;
       const changed = await tx.bulkMailBatch.updateMany({ where: { id, tenantId, stoppedAt: null }, data: { stoppedAt: new Date() } });
-      await tx.bulkMailGroup.updateMany({ where: { tenantId, batchId: id, status: { in: ['queued', 'oci_queued'] } },
+      await tx.bulkMailGroup.updateMany({ where: { tenantId, batchId: id, status: { in: ['queued', 'oci_queued', 'global_oci_queued'] } },
         data: { status: 'canceled', scheduledAt: null } });
       if (changed.count) {
         await tx.auditLog.create({ data: { tenantId, actorUserId: user.user_id, action: 'bulk_mail.stop',

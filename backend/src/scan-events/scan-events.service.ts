@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -11,6 +12,7 @@ import { AuthenticatedUserResponse } from '../auth/auth.types';
 import { LicenseService } from '../license/license.service';
 import { LocationAccessService } from '../location-access/location-access.service';
 import { mailHistoryFailureMessage, safeMailFailureMessage } from '../mail-jobs/mail-history-failure';
+import { MAIL_PROVIDER_CONFIG_TOKEN, MailProviderConfig } from '../mail-jobs/mail-provider.config';
 import { PrismaService } from '../prisma.service';
 import { CreateScanEventDto, ExportScanEventsDto, ListScanEventsDto } from './dto';
 import { findSameActionWarnings } from './same-action-warning';
@@ -79,6 +81,7 @@ export class ScanEventsService {
     private readonly licenseService: LicenseService,
     private readonly audit: AuditService,
     private readonly locationAccess: LocationAccessService,
+    @Inject(MAIL_PROVIDER_CONFIG_TOKEN) private readonly mailProviderConfig: MailProviderConfig,
   ) {}
 
   async listScanEvents(
@@ -534,6 +537,7 @@ export class ScanEventsService {
             subject: mailSubject,
             body: mailBody,
             templateKey: MAIL_TEMPLATE_KEYS[parsedCode.action],
+            deliveryMode: this.mailProviderConfig.kind === 'mock' ? 'mock' : 'oci',
             status: 'waiting',
           },
           select: {

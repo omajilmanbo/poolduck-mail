@@ -1,5 +1,5 @@
 import {
-  ArrayNotEmpty, ArrayUnique, IsArray, IsIn, IsNotEmpty, IsOptional, IsString, IsUUID, Matches, MaxLength,
+  ArrayNotEmpty, ArrayUnique, IsArray, IsNotEmpty, IsOptional, IsString, IsUUID, Matches, MaxLength,
 } from 'class-validator';
 
 export class BulkMailPreviewDto {
@@ -24,10 +24,6 @@ export class BulkMailConfirmDto {
   @IsString()
   @IsNotEmpty()
   preview_id!: string;
-
-  @IsOptional()
-  @IsIn(['mock', 'staging_oci'])
-  delivery_mode?: 'mock' | 'staging_oci';
 }
 
 export class BulkMailRecordsDto {

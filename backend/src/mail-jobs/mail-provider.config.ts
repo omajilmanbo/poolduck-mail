@@ -1,4 +1,5 @@
 import { MailProvider } from './mail-provider.types';
+import { readStagingMailEgress, StagingMailEgress } from './staging-mail-egress';
 
 export const MAIL_PROVIDER_TOKEN = Symbol('MAIL_PROVIDER');
 export const MAIL_PROVIDER_CONFIG_TOKEN = Symbol('MAIL_PROVIDER_CONFIG');
@@ -11,6 +12,7 @@ export type MailProviderConfig =
       senderCompartmentId: string;
       fromAddress: string;
       messageIdDomain: string;
+      egress: StagingMailEgress;
     };
 
 const domainPattern = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
@@ -30,17 +32,20 @@ function invalid(code: string): never {
 
 export function parseMailProviderConfig(env: NodeJS.ProcessEnv): MailProviderConfig {
   const provider = env.MAIL_PROVIDER ?? 'mock';
-  if (provider === 'mock') return { kind: 'mock' };
+  if (provider === 'mock') {
+    if ((env.REAL_MAIL_SEND_ENABLED ?? 'false') !== 'false') invalid('MOCK_MAIL_CONFIG_CONFLICT');
+    return { kind: 'mock' };
+  }
   if (provider !== 'oci_email_delivery_https') invalid('MAIL_PROVIDER_INVALID');
 
   if (env.APP_ENV !== 'staging' || env.NODE_ENV === 'test' || (env.CI && env.CI !== 'false')) {
     invalid('REAL_MAIL_ENV_NOT_ALLOWED');
   }
   if (env.REAL_MAIL_SEND_ENABLED !== 'true') invalid('REAL_MAIL_SEND_DISABLED');
-  return parseOciIdentity(env);
+  return { ...parseOciIdentity(env), egress: readStagingMailEgress(env) };
 }
 
-export function parseOciIdentity(env: NodeJS.ProcessEnv): Extract<MailProviderConfig, { kind: 'oci_email_delivery_https' }> {
+function parseOciIdentity(env: NodeJS.ProcessEnv): Omit<Extract<MailProviderConfig, { kind: 'oci_email_delivery_https' }>, 'egress'> {
   const region = env.OCI_EMAIL_REGION ?? '';
   const senderCompartmentId = env.OCI_EMAIL_SENDER_COMPARTMENT_ID ?? '';
   const fromAddress = env.OCI_EMAIL_FROM_ADDRESS ?? '';

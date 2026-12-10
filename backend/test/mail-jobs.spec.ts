@@ -249,10 +249,10 @@ describe('Mail Jobs API', () => {
         scheduled_at: null,
         provider_result: { error_message: 'SUBSCRIPTION_NOT_SENDABLE' },
       });
-      expect(prisma.mailJob.update).toHaveBeenCalledWith({
-        where: { id: mailJobId },
-        data: {
-          status: 'failed',
+        expect(prisma.mailJob.update).toHaveBeenCalledWith({
+          where: { id: mailJobId, tenantId, status: 'processing', claimAttemptId: expect.any(String) },
+          data: {
+            status: 'failed',
           scheduledAt: null,
           errorMessage: 'SUBSCRIPTION_NOT_SENDABLE',
         },
@@ -337,6 +337,7 @@ describe('Mail Jobs API', () => {
     });
     prisma.mailJob.findFirstOrThrow.mockResolvedValue({
       id: mailJobId,
+      deliveryMode: 'mock',
       toEmail: 'taro.yamada@example.local',
       subject: 'Office Aからのお知らせ',
       body: 'mail body',

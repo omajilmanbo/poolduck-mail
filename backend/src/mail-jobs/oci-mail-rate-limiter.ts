@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 
@@ -48,6 +48,12 @@ export class OciMailRateLimiter {
 
   async reserve(tenantId: string, mailJobId: string, attemptId: string, rfcMessageId: string): Promise<OciRateDecision> {
     return this.prisma.$transaction(async (tx) => {
+      const owner = await tx.$queryRaw<{ id: string }[]>`SELECT j.id FROM mail_jobs j
+        JOIN mail_delivery_attempts a ON (a.tenant_id,a.mail_job_id,a.id) = (j.tenant_id,j.id,j.claim_attempt_id)
+        WHERE j.id = ${mailJobId}::uuid AND j.tenant_id = ${tenantId}::uuid AND j.delivery_mode = 'oci'
+          AND j.status = 'processing' AND j.claim_attempt_id = ${attemptId}::uuid
+          AND a.status = 'claimed' AND a.provider_invoked_at IS NULL AND a.completed_at IS NULL FOR UPDATE OF j,a`;
+      if (!owner.length) throw new ConflictException('Mail claim changed');
       const { now, scheduledAt } = await checkOciPace(tx);
       if (scheduledAt) {
         await tx.mailJob.update({

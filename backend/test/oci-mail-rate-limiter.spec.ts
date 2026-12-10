@@ -9,6 +9,7 @@ describe('OCI global application pacing', () => {
 
   function setup(latest: Date | null, recentCount = latest ? 1 : 0, oldest = latest) {
     const prisma = {
+      $queryRaw: jest.fn().mockResolvedValue([{ id: jobId }]),
       $queryRawUnsafe: jest.fn()
         .mockResolvedValueOnce([{ acquired: 1 }])
         .mockResolvedValueOnce([{ dbNow: now, latest, recentCount, oldest }]),

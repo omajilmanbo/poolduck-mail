@@ -8,6 +8,7 @@ describe('mail job retry policy', () => {
     kind: 'oci_email_delivery_https', region: 'ap-tokyo-1',
     senderCompartmentId: 'ocid1.compartment.oc1..synthetic',
     fromAddress: 'sender@example.com', messageIdDomain: 'mail.example.com',
+    egress: { recipients: ['recipient@example.com', 'second@example.invalid'], maxMessageBytes: 2008192 },
   };
 
   beforeEach(() => jest.useFakeTimers().setSystemTime(now));
@@ -43,6 +44,28 @@ describe('mail job retry policy', () => {
   it('does not call the provider when another processor owns the atomic claim', async () => {
     const { service, provider } = setup(0, 0, 'processing');
     await expect(service.processQueuedMailJob('tenant-1', 'job-1', null)).rejects.toBeInstanceOf(ConflictException);
+    expect(provider.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['mock', ociConfig], [null, ociConfig], ['oci', { kind: 'mock' }],
+  ] as const)('blocks a due retry created for %s on a different active mode', async (stored, config) => {
+    const { service, prisma, provider, rateLimiter } = setup(1, 1, 'queued', 'person@example.invalid', config, stored);
+    const result = await service.processQueuedMailJob('tenant-1', 'job-1', null);
+    expect(result).toMatchObject({ status: 'failed', retry_count: 1, scheduled_at: null,
+      provider_result: { success: false, error_message: 'MAIL_MODE_CHANGED' } });
+    expect(provider.send).not.toHaveBeenCalled();
+    expect(rateLimiter.reserve).not.toHaveBeenCalled();
+    expect(prisma.mailDeliveryAttempt.update).toHaveBeenCalledWith({
+      where: { id: expect.any(String) }, data: expect.objectContaining({ status: 'blocked', errorCode: 'MAIL_MODE_CHANGED' }),
+    });
+  });
+
+  it('blocks a legacy retry with OCI evidence on the mock processor', async () => {
+    const { service, prisma, provider } = setup(1, 1, 'queued', 'person@example.invalid', { kind: 'mock' }, null);
+    prisma.mailDeliveryAttempt.findFirst.mockResolvedValue({ id: 'previous-oci-attempt' });
+    await expect(service.processQueuedMailJob('tenant-1', 'job-1', null))
+      .resolves.toMatchObject({ status: 'failed', provider_result: { error_message: 'MAIL_MODE_CHANGED' } });
     expect(provider.send).not.toHaveBeenCalled();
   });
 
@@ -201,7 +224,7 @@ describe('mail job retry policy', () => {
 
   it('returns a stale pre-provider claim to waiting without invoking the provider', async () => {
     const { service, prisma, provider } = setup(0, 0);
-    prisma.mailJob.findMany.mockResolvedValue([
+    prisma.$queryRaw.mockResolvedValue([
       {
         id: 'job-1',
         tenantId: 'tenant-1',
@@ -244,7 +267,7 @@ describe('mail job retry policy', () => {
 
   it('moves a stale invoked claim to delivery_unknown and never auto-retries it', async () => {
     const { service, prisma, provider } = setup(0, 0);
-    prisma.mailJob.findMany.mockResolvedValue([
+    prisma.$queryRaw.mockResolvedValue([
       {
         id: 'job-1',
         tenantId: 'tenant-1',
@@ -279,8 +302,10 @@ describe('mail job retry policy', () => {
     expect(provider.send).not.toHaveBeenCalled();
   });
 
-  function setup(retryCount: number, claim: number, currentStatus = 'queued', toEmail = 'recipient@example.local', config: MailProviderConfig = { kind: 'mock' }) {
+  function setup(retryCount: number, claim: number, currentStatus = 'queued', toEmail = 'recipient@example.local',
+    config: MailProviderConfig = { kind: 'mock' }, deliveryMode: string | null = config.kind === 'mock' ? 'mock' : 'oci') {
     const prisma = {
+      $queryRaw: jest.fn(),
       $executeRawUnsafe: jest.fn().mockResolvedValue(claim),
       mailJob: {
         findMany: jest.fn().mockResolvedValue([]),
@@ -289,6 +314,7 @@ describe('mail job retry policy', () => {
         findFirstOrThrow: jest.fn().mockResolvedValue({
           id: 'job-1',
           toEmail,
+          deliveryMode,
           subject: 'subject',
           body: 'Tenant，Officeからのお知らせ：Person　さんは　20260723000000　に退室しました。',
           retryCount,
@@ -298,6 +324,7 @@ describe('mail job retry policy', () => {
         update: jest.fn().mockResolvedValue(undefined),
       },
       mailDeliveryAttempt: {
+        findFirst: jest.fn(),
         create: jest.fn().mockResolvedValue(undefined),
         update: jest.fn().mockResolvedValue(undefined),
         findUnique: jest.fn(),

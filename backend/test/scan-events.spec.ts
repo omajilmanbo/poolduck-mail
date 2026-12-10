@@ -241,6 +241,7 @@ describe('Scan Events API', () => {
           subject: '【Poolduck Tenant】【Office A】からのお知らせ-入室',
           body: '山田 太郎 様\n\n区分：入室\n時刻：2026年06月22日 12:04:05（日本時間）\n\n※このメールは入退室メール送信アプリから自動送信されています。\nお心当たりがない場合は、お手数ですが、このメールを破棄してください。',
           templateKey: 'scan_entry_notice_v2',
+          deliveryMode: 'mock',
           status: 'waiting',
         },
         select: {

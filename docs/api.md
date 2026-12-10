@@ -385,15 +385,15 @@ ADR-017 当前契约：
 
 ## 群发邮件
 
-以下路径均位于 `/api/bulk-mail`，只接受租户登录会话，目标邮箱由服务端读取。Staging 的两种有效扫码模式均开放群发工作区。在配置专用测试账号的 Staging，该账号新预览的 `delivery_mode` 为 `staging_oci`，标题须以 `[POOLDUCK TEST]` 开头。同一份确认只能建立一批。
+以下路径均位于 `/api/bulk-mail`，只接受租户登录会话。群发与扫码使用同一全局发信配置。服务端从已授权的业务人员映射读取目标邮箱。同一份预览重复确认只建立一批。
 
 | 方法及路径 | 用途 |
 | --- | --- |
-| GET `/availability` | 返回 `{available}` 表示受支持环境的群发入口是否开放。入口和记录查询独立于发信配置。签名预览和提交时再核对通道、订阅、角色和地点。 |
-| GET `/recipients` | 返回 `{locations, delivery_mode}`。地点和人员列出当前授权范围内的有效 ID 和名称。专用实发账号限已配置的地点和人员。扫码使用 OCI 且该账号没有群发通道时，省略 `delivery_mode`，可继续查看授权名单和记录。 |
-| POST `/preview` | 输入 `person_ids, subject, body`。返回签名的 `preview_id`、`delivery_mode`、每地点人数、人员总数、地址数和完整文本。签名绑定租户、操作人、投递模式与快照，新提交有效期 15 分钟。当前账号没有投递通道时返回 403 `BULK_DELIVERY_UNAVAILABLE`。 |
-| POST `/confirm` | 用户确认后，客户端自动回传预览中的 `{preview_id, delivery_mode}`。服务端验证模式与签名预览一致，重新校验名单、用途许可、权限及投递配置，返回 `{id, delivery_mode}`。已确认的同一预览在可见范围内返回原批号。资格或配置变化时重新预览。旧客户端省略模式只能确认模拟批次，返回 `{id}`。 |
-| GET `/records` | 返回 `records: [{id,created_at,delivery_mode,can_stop}]` 和 `next_cursor`，用 `cursor` 读取下一页，每页 25 批。模式读取自批次确认时的记录，`can_stop` 表示仍可申请停止待发组。 |
+| GET `/availability` | 返回 `{available}` 表示受支持环境的群发入口是否开放。入口和记录查询独立于发信配置。 |
+| GET `/recipients` | 返回 `{locations}`，列出当前授权范围内有效地点和活动人员的 ID 和名称。 |
+| POST `/preview` | 输入 `person_ids, subject, body`。返回服务端签名的 `preview_id`、每地点人数、人员总数、去重地址数和完整文本。签名绑定租户、操作人、当时的全局发信模式与收件快照，新提交有效期 15 分钟。 |
+| POST `/confirm` | 只接收 `{preview_id}`。服务端重新核对当前发信模式、权限、用途许可、退订和名单，返回 `{id}`。未确认的预览遇到模式或资格变化时返回 409，需重新预览。在记录可见范围内重放已确认的同一预览，返回原批号。 |
+| GET `/records` | 返回 `records: [{id,created_at,can_stop}]` 和 `next_cursor`，用 `cursor` 读取下一页，每页 25 批。`can_stop` 表示仍可申请停止待发组。 |
 | GET `/records/:id/recipients`、`/records/:id/content` | 分别返回分地点的人员及脱敏邮箱、原始确认的标题正文。经理读本租户，operator 限本人且当前仍有该批全部地点授权。不可见详情返回 404。 |
 | POST `/records/:id/stop` | 按记录权限停止尚未领取的组及待重试项。重复操作返回同一批号。 |
 

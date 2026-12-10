@@ -235,6 +235,7 @@ export class MailJobsService {
           toEmail: true,
           subject: true,
           body: true,
+          deliveryMode: true,
           retryCount: true,
           location: { select: { status: true } },
           personMapping: { select: { status: true } },
@@ -262,6 +263,20 @@ export class MailJobsService {
       });
     }
 
+    const currentMode = this.mailProviderConfig.kind === 'mock' ? 'mock' : 'oci';
+    // A legacy NULL row can continue on mock only when there is no evidence
+    // of a previous OCI reservation, submission or pacing deferral.
+    const legacyMock = mailJob.deliveryMode === null && currentMode === 'mock'
+      && !(await this.prisma.mailDeliveryAttempt.findFirst({
+        where: { tenantId, mailJobId, OR: [
+          { rfcMessageId: { not: null } }, { envelopeId: { not: null } }, { opcRequestId: { not: null } },
+          { status: 'deferred', errorCode: 'PROVIDER_RATE_LIMITED' },
+        ] },
+        select: { id: true },
+      }));
+    if (!legacyMock && mailJob.deliveryMode !== currentMode) {
+      return this.blockClaimedJob(tenantId, mailJob.id, attemptId, actorUserId, mailJob.retryCount, 'MAIL_MODE_CHANGED');
+    }
     const license = await this.licenseService.checkTenantLicense(tenantId);
     try {
       this.licenseService.assertCanSend(license.status);
@@ -386,9 +401,10 @@ export class MailJobsService {
     }
 
     if (isOci && providerResult.disposition !== 'transient') {
+      const permanentCode = providerResult.errorCode === 'OCI_AUTH_REJECTED' || providerResult.errorCode === 'STAGING_MAIL_EGRESS_DENIED'
+        ? providerResult.errorCode : 'OCI_REQUEST_REJECTED';
       const errorCode = providerResult.disposition === 'suppressed' ? 'RECIPIENT_SUPPRESSED'
-        : providerResult.disposition === 'permanent' ? providerResult.errorCode === 'OCI_AUTH_REJECTED' ? 'OCI_AUTH_REJECTED' : 'OCI_REQUEST_REJECTED'
-          : 'PROVIDER_OUTCOME_UNKNOWN';
+        : providerResult.disposition === 'permanent' ? permanentCode : 'PROVIDER_OUTCOME_UNKNOWN';
       const unknown = errorCode === 'PROVIDER_OUTCOME_UNKNOWN';
       const status = unknown ? 'delivery_unknown' : 'failed';
       const completedAt = new Date();
@@ -480,12 +496,12 @@ export class MailJobsService {
     attemptId: string,
     actorUserId: string | null,
     retryCount: number,
-    errorCode: 'SUBSCRIPTION_NOT_SENDABLE' | 'RESOURCE_NOT_SENDABLE',
+    errorCode: 'SUBSCRIPTION_NOT_SENDABLE' | 'RESOURCE_NOT_SENDABLE' | 'MAIL_MODE_CHANGED',
   ): Promise<SendMailJobResponse> {
     const completedAt = new Date();
     await this.prisma.$transaction([
       this.prisma.mailJob.update({
-        where: { id: mailJobId },
+        where: { id: mailJobId, tenantId, status: 'processing', claimAttemptId: attemptId },
         data: { status: 'failed', scheduledAt: null, errorMessage: errorCode },
       }),
       this.prisma.mailDeliveryAttempt.update({
@@ -496,58 +512,62 @@ export class MailJobsService {
     await this.audit.record({
       tenantId,
       actorUserId,
-      action: errorCode === 'SUBSCRIPTION_NOT_SENDABLE' ? 'subscription.mail_send.denied' : 'resource.mail_send.denied',
+      action: errorCode === 'MAIL_MODE_CHANGED' ? 'mail.mode.denied'
+        : errorCode === 'SUBSCRIPTION_NOT_SENDABLE' ? 'subscription.mail_send.denied' : 'resource.mail_send.denied',
       resourceType: 'mail_job',
       resourceId: mailJobId,
       result: 'denied',
       metadata: { reason: errorCode, attempt_id: attemptId },
     });
-    return this.failureResponse(mailJobId, retryCount, null, errorCode);
+    return this.failureResponse(mailJobId, retryCount, null, errorCode, undefined, 'failed',
+      errorCode === 'MAIL_MODE_CHANGED' ? 'none' : undefined);
   }
 
   async recoverStaleProcessingJobs(staleBefore: Date): Promise<number> {
-    const stale = await this.prisma.mailJob.findMany({
-      where: { status: 'processing', claimedAt: { lte: staleBefore } },
-      select: { id: true, tenantId: true, claimAttemptId: true, retryCount: true, sendNotBefore: true },
-      take: 20,
-      orderBy: [{ claimedAt: 'asc' }, { id: 'asc' }],
-    });
-    for (const job of stale) {
-      const attempt = job.claimAttemptId
-        ? await this.prisma.mailDeliveryAttempt.findUnique({
+    return this.prisma.$transaction(async tx => {
+      const stale = await tx.$queryRaw<Array<{
+        id: string; tenantId: string; claimAttemptId: string | null; retryCount: number; sendNotBefore: Date | null;
+      }>>`SELECT id, tenant_id AS "tenantId", claim_attempt_id AS "claimAttemptId",
+        retry_count AS "retryCount", send_not_before AS "sendNotBefore" FROM mail_jobs
+        WHERE status = 'processing' AND claimed_at <= ${staleBefore}::timestamp
+        ORDER BY claimed_at, id LIMIT 20 FOR UPDATE SKIP LOCKED`;
+      for (const job of stale) {
+        const attempt = job.claimAttemptId
+          ? await tx.mailDeliveryAttempt.findUnique({
+              where: { id: job.claimAttemptId },
+              select: { providerInvokedAt: true, completedAt: true },
+            })
+          : null;
+        if (attempt?.completedAt) continue;
+        if (!attempt || attempt.providerInvokedAt) {
+          await tx.mailJob.updateMany({
+            where: { id: job.id, tenantId: job.tenantId, status: 'processing' },
+            data: { status: 'delivery_unknown', errorMessage: 'PROVIDER_OUTCOME_UNKNOWN' },
+          });
+          if (job.claimAttemptId && attempt) {
+            await tx.mailDeliveryAttempt.update({
+              where: { id: job.claimAttemptId },
+              data: { status: 'delivery_unknown', completedAt: new Date(), errorCode: 'PROVIDER_OUTCOME_UNKNOWN' },
+            });
+          }
+        } else if (job.claimAttemptId) {
+          await tx.mailJob.updateMany({
+            where: { id: job.id, tenantId: job.tenantId, status: 'processing', claimAttemptId: job.claimAttemptId },
+            data: {
+              status: job.retryCount === 0 && job.sendNotBefore ? 'waiting' : 'queued',
+              claimedAt: null,
+              claimAttemptId: null,
+              errorMessage: null,
+            },
+          });
+          await tx.mailDeliveryAttempt.update({
             where: { id: job.claimAttemptId },
-            select: { providerInvokedAt: true, completedAt: true },
-          })
-        : null;
-      if (attempt?.completedAt) continue;
-      if (!job.claimAttemptId || attempt?.providerInvokedAt) {
-        await this.prisma.mailJob.updateMany({
-          where: { id: job.id, tenantId: job.tenantId, status: 'processing' },
-          data: { status: 'delivery_unknown', errorMessage: 'PROVIDER_OUTCOME_UNKNOWN' },
-        });
-        if (job.claimAttemptId) {
-          await this.prisma.mailDeliveryAttempt.update({
-            where: { id: job.claimAttemptId },
-            data: { status: 'delivery_unknown', completedAt: new Date(), errorCode: 'PROVIDER_OUTCOME_UNKNOWN' },
+            data: { status: 'abandoned', completedAt: new Date(), errorCode: 'STALE_BEFORE_PROVIDER' },
           });
         }
-      } else {
-        await this.prisma.mailJob.updateMany({
-          where: { id: job.id, tenantId: job.tenantId, status: 'processing', claimAttemptId: job.claimAttemptId },
-          data: {
-            status: job.retryCount === 0 && job.sendNotBefore ? 'waiting' : 'queued',
-            claimedAt: null,
-            claimAttemptId: null,
-            errorMessage: null,
-          },
-        });
-        await this.prisma.mailDeliveryAttempt.update({
-          where: { id: job.claimAttemptId },
-          data: { status: 'abandoned', completedAt: new Date(), errorCode: 'STALE_BEFORE_PROVIDER' },
-        });
       }
-    }
-    return stale.length;
+      return stale.length;
+    });
   }
 
   private historySelect() {

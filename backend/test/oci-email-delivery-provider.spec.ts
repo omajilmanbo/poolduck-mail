@@ -3,6 +3,7 @@ import {
   OciEmailDeliveryProvider,
   OciMailConfig,
   OciSubmitClient,
+  guardedScanClient,
   classifyOciSubmitError,
 } from '../src/mail-jobs/oci-email-delivery.provider';
 import { createAttemptMessageId } from '../src/mail-jobs/mail-message-id';
@@ -13,16 +14,31 @@ const config: OciMailConfig = {
   senderCompartmentId: 'ocid1.compartment.oc1..synthetic',
   fromAddress: 'sender@example.com',
   messageIdDomain: 'mail.example.com',
+  egress: { recipients: ['recipient@example.com', 'second@example.invalid'], maxMessageBytes: 100000 },
 };
 const input = {
   mailJobId: '44444444-4444-4444-8444-444444444444',
   attemptId: '11111111-1111-4111-8111-111111111111',
   toEmail: 'recipient@example.com',
-  subject: 'Synthetic subject',
+  subject: '[POOLDUCK TEST] Synthetic subject',
   body: 'Synthetic plain text',
 };
 
 describe('OCI Email Delivery submission adapter', () => {
+  it('checks the serialized To against the test envelope before reaching transport', async () => {
+    const send = jest.fn<Promise<Response>, [common.HttpRequest]>(async () => Response.json({
+      messageId: 'receipt', envelopeId: 'envelope', suppressedRecipients: [],
+    }, { headers: { 'opc-request-id': 'request' } }));
+    const provider = new OciEmailDeliveryProvider(config, guardedScanClient(config, { send }));
+    for (const change of [{ toEmail: 'unlisted@example.invalid' }, { toEmail: input.toEmail.toUpperCase() },
+      { subject: 'No test marker' }, { body: 'x'.repeat(100000) }, { toEmail: input.toEmail + ',second@example.invalid' }]) {
+      expect((await provider.send({ ...input, ...change })).errorCode).toBe('STAGING_MAIL_EGRESS_DENIED');
+    }
+    expect(send).not.toHaveBeenCalled();
+    expect((await provider.send(input)).success).toBe(true);
+    expect(JSON.parse(send.mock.calls[0][0].body).recipients).toEqual({ to: [{ email: input.toEmail }] });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
   it('maps one immutable recipient, plain text and opaque Message-ID with no SDK retry', async () => {
     const submitEmail = jest.fn().mockResolvedValue({
       opcRequestId: 'oci-request-synthetic',
@@ -47,7 +63,7 @@ describe('OCI Email Delivery submission adapter', () => {
           compartmentId: config.senderCompartmentId,
         },
         recipients: { to: [{ email: 'recipient@example.com' }] },
-        subject: 'Synthetic subject',
+        subject: input.subject,
         bodyText: 'Synthetic plain text',
       },
     });
@@ -78,6 +94,17 @@ describe('OCI Email Delivery submission adapter', () => {
 
     expect(result).toMatchObject({ success: false, disposition: 'suppressed', errorCode: 'RECIPIENT_SUPPRESSED' });
     expect(JSON.stringify(result)).not.toContain(input.toEmail);
+  });
+
+  it('treats foreign or duplicate suppressions as an unknown outcome', async () => {
+    for (const suppressedRecipients of [[{ email: 'elsewhere@example.invalid' }], [{ email: input.toEmail }, { email: input.toEmail }]]) {
+      const submitEmail = jest.fn().mockResolvedValue({ opcRequestId: 'req', emailSubmittedResponse: {
+        messageId: 'receipt', envelopeId: 'envelope', suppressedRecipients,
+      } });
+      const provider = new OciEmailDeliveryProvider(config, { submitEmail } as unknown as OciSubmitClient);
+      await expect(provider.send(input)).resolves.toMatchObject({ success: false, disposition: 'unknown' });
+      expect(submitEmail).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('classifies a transport failure as unknown without a second SDK call or raw response persistence', async () => {

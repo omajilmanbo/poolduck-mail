@@ -218,7 +218,7 @@ flowchart TD
 
 群发流程允许 operator 使用已授权地点。预览与租户、发起人和收件快照绑定，最终确认创建一个可幂等重放的批次。独立处理器对去重后的地址分组，按确认时持久化的通道提交。发送记录按批展示日期、收件人和邮件内容。日常保留和整租户清理复用既有调度与平台入口，按租户锁、批次锁及调用闭合证据串行协调。退订独立于批次。Local、测试、CI 和 Staging 的群发入口、授权收件树及历史只读访问独立于发信配置。切换扫码 provider 或缺少发件身份时，已授权用户仍可查看这些数据。扫码沿用固定模板。设计和浏览器验收见 [ADR-031](decisions/ADR-031-location-bulk-notice.md) 与 [Q01](testing/business-requirements-matrix.md#Q01)。
 
-指定 Staging 账号按专用配置和用途许可新确认群发。扫码切换到 OCI 时，未配置群发通道的账号可查看原有记录，提交新批次前会收到未配置提示。收件范围、组回执和中断后对账见 [ADR-032](decisions/ADR-032-staging-bulk-mail-self-test.md)。
+所有业务账号按全局 provider 处理新扫码、群发和重试。扫码按原模板单 To，群发按互不重叠的 Bcc 组提交。历史模式用于防止误升级，Staging 限制实际出站目标。见 [ADR-033](decisions/ADR-033-global-mail-mode.md)。
 
 ### 扫码动作修正与独立补录（ADR-027）
 

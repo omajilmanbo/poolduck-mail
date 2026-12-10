@@ -12,9 +12,11 @@ import { AuthModule } from '../src/auth/auth.module';
 import { BulkMailController } from '../src/bulk-mail/bulk-mail.controller';
 import { BulkMailService } from '../src/bulk-mail/bulk-mail.service';
 import { BulkMailConfirmDto, BulkMailPreviewDto } from '../src/bulk-mail/dto';
-import * as stagingBulk from '../src/bulk-mail/staging-bulk-config';
 import { LocationAccessService } from '../src/location-access/location-access.service';
 import { LocationAccessModule } from '../src/location-access/location-access.module';
+import { parseMailProviderConfig } from '../src/mail-jobs/mail-provider.config';
+import { PlatformAuthController } from '../src/platform/platform-auth.controller';
+import { PlatformAuthService } from '../src/platform/platform-auth.service';
 import { PrismaModule } from '../src/prisma.module';
 import { PrismaService } from '../src/prisma.service';
 
@@ -93,209 +95,153 @@ describe('bulk mail preview, confirmation and records', () => {
       expect(db.personMapping.findMany).not.toHaveBeenCalled();
       db.user.findFirst.mockResolvedValue(current);
       process.env.APP_ENV = 'staging';
-      await http.get('/api/bulk-mail/recipients').set('Authorization', auth).expect(200, { locations: [], delivery_mode: 'mock' });
+      await http.get('/api/bulk-mail/recipients').set('Authorization', auth).expect(200, { locations: [] });
       await http.post('/api/bulk-mail/preview').set('Authorization', auth)
         .send({ ...draft, tenant_id: randomUUID() }).expect(400);
       await http.post('/api/bulk-mail/confirm').set('Authorization', auth)
         .send({ preview_id: 'sample', subject: 'different' }).expect(400);
+      for (const route of ['preview', 'confirm']) {
+        const body = route === 'preview' ? draft : { preview_id: 'sample' };
+        await http.post('/api/bulk-mail/' + route).set('Authorization', auth)
+          .send({ ...body, delivery_mode: 'mock' }).expect(400);
+      }
       await http.get('/api/bulk-mail/records/invalid/content').set('Authorization', auth).expect(400);
       expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
+      configureOci();
+      const preview = await http.post('/api/bulk-mail/preview').set('Authorization', auth).send(draft).expect(201);
+      expect(preview.body).not.toHaveProperty('delivery_mode');
+      const confirm = { preview_id: preview.body.preview_id };
+      const receipt = await http.post('/api/bulk-mail/confirm').set('Authorization', auth).send(confirm).expect(201);
+      expect(receipt.body).toEqual({ id: expect.any(String) });
+      db.bulkMailBatch.findFirst.mockResolvedValueOnce(receipt.body);
+      await http.post('/api/bulk-mail/confirm').set('Authorization', auth).send(confirm).expect(201, receipt.body);
+      expect(db.bulkMailBatch.create).toHaveBeenCalledTimes(1);
     } finally { await app.close(); }
   });
 
-  it.each([['mock', 'false'], ['oci_email_delivery_https', 'true']])(
-    'opens the workspace with %s scans and routes only the authorized operator to grouped OCI', async (provider, enabled) => {
-      // Mount only business routes. No scan client, provider or worker exists in this HTTP fixture.
-      const { db } = setup();
-      const pair = people.slice(0, 2);
-      const scope = { tenantId: user.tenant_id, actorId: user.user_id, locationId: sites[0].id,
-        recipients: pair.map(p => ({ personId: p.id, email: p.email })) };
-      Object.assign(process.env, {
-        APP_ENV: 'staging', NODE_ENV: 'development', CI: 'false', MAIL_PROVIDER: provider, REAL_MAIL_SEND_ENABLED: enabled,
-        STAGING_BULK_OCI_ENABLED: 'true', STAGING_BULK_OCI_SCOPE: JSON.stringify(scope), STAGING_BULK_OCI_MAX_MESSAGE_BYTES: '100000',
-        OCI_EMAIL_REGION: 'ap-tokyo-1', OCI_EMAIL_MESSAGE_ID_DOMAIN: 'example.invalid',
-        OCI_EMAIL_FROM_ADDRESS: 'sender@example.invalid', OCI_EMAIL_SENDER_COMPARTMENT_ID: 'ocid1.compartment.oc1..synthetic',
-      });
-      const grant = stagingBulk.stagingBulkScopeKey(scope) + ':' + randomUUID();
-      db.personMapping.findMany.mockResolvedValue(pair);
-      db.bulkMailConsent.findMany.mockResolvedValue(pair.map(p => ({
-        personId: p.id, email: p.email, locationId: p.locationId, stagingGrantKey: grant,
-      })));
-      const current = { id: user.user_id, role: user.role, tenantId: user.tenant_id, status: 'active',
-        tenant: { tenantCode: 'TEST123456', status: 'active' } };
-      db.user.findFirst.mockResolvedValue(current);
-      db.location.findMany.mockResolvedValue([{ ...sites[0], personMappings: pair }]);
-      const fixture = await Test.createTestingModule({
-        imports: [AuthModule, AuditModule, LocationAccessModule, PrismaModule],
-        controllers: [BulkMailController], providers: [BulkMailService],
-      }).overrideProvider(PrismaService).useValue(db).compile();
-      const app = fixture.createNestApplication();
-      await app.init();
-      try {
-        const client = request(app.getHttpServer());
-        const token = fixture.get(JwtService).sign({ sub: user.user_id, user_id: user.user_id, tenant_id: user.tenant_id,
-          role: user.role, session_id: randomUUID(), token_type: 'access' });
-        const auth = 'Bearer ' + token;
-        const path = '/api/bulk-mail';
-        await client.get(path + '/availability').set('Authorization', auth).expect(200, { available: true });
-        const tree = await client.get(path + '/recipients').set('Authorization', auth).expect(200);
-        expect(tree.body.locations[0].people.map((p: {id: string}) => p.id)).toEqual(scope.recipients.map(p => p.personId));
-        expect(db.location.findMany.mock.calls[0][0].where).toMatchObject({ tenantId: scope.tenantId, id: scope.locationId });
-        await client.get(path + '/records').set('Authorization', auth).expect(200, { records: [], next_cursor: null });
-        const mail = { subject: '[POOLDUCK TEST] Fiction', body: 'Fiction', person_ids: pair.map(p => p.id) };
-        const preview = await client.post(path + '/preview').set('Authorization', auth).send(mail).expect(201);
-        expect(preview.body.delivery_mode).toBe('staging_oci');
-        const confirm = { preview_id: preview.body.preview_id, delivery_mode: preview.body.delivery_mode };
-        const batch = await client.post(path + '/confirm').set('Authorization', auth).send(confirm).expect(201);
-        db.bulkMailBatch.findFirst.mockResolvedValueOnce({ id: batch.body.id });
-        await client.post(path + '/confirm').set('Authorization', auth).send(confirm).expect(201, batch.body);
-        expect(db.bulkMailBatch.create).toHaveBeenCalledTimes(1);
-        expect(db.bulkMailGroup.createMany.mock.calls[0][0].data).toEqual([expect.objectContaining({ status: 'oci_queued' })]);
-
-        delete process.env.OCI_EMAIL_FROM_ADDRESS;
-        await client.get(path + '/availability').set('Authorization', auth).expect(200, { available: true });
-        await client.get(path + '/recipients').set('Authorization', auth).expect(200, tree.body);
-        await client.get(path + '/records').set('Authorization', auth).expect(200);
-        await client.post(path + '/preview').set('Authorization', auth).send(mail).expect(503);
-        await client.post(path + '/confirm').set('Authorization', auth).send(confirm).expect(503);
-        process.env.OCI_EMAIL_FROM_ADDRESS = 'sender@example.invalid';
-
-        // The same user no longer matches the scoped route after its actor is changed.
-        process.env.STAGING_BULK_OCI_SCOPE = JSON.stringify({ ...scope, actorId: randomUUID() });
-        await client.get(path + '/recipients').set('Authorization', auth).expect(200);
-        await client.get(path + '/records').set('Authorization', auth).expect(200);
-        await client.post(path + '/confirm').set('Authorization', auth).send(confirm).expect(409);
-        if (provider === 'mock') {
-          const result = await client.post(path + '/preview').set('Authorization', auth).send(mail).expect(201);
-          expect(result.body.delivery_mode).toBe('mock');
-        } else {
-          const denied = await client.post(path + '/preview').set('Authorization', auth).send(mail).expect(403);
-          expect(denied.body.code).toBe('BULK_DELIVERY_UNAVAILABLE');
-        }
-        expect(db.bulkMailBatch.create).toHaveBeenCalledTimes(1);
-      } finally { await app.close(); }
+  function configureOci() {
+    // Business routes only, with synthetic values and no provider client or background worker.
+    Object.assign(process.env, {
+      APP_ENV: 'staging', NODE_ENV: 'development', CI: 'false', MAIL_PROVIDER: 'oci_email_delivery_https',
+      REAL_MAIL_SEND_ENABLED: 'true', OCI_EMAIL_REGION: 'ap-tokyo-1', OCI_EMAIL_MESSAGE_ID_DOMAIN: 'example.invalid',
+      OCI_EMAIL_FROM_ADDRESS: 'sender@example.invalid', OCI_EMAIL_SENDER_COMPARTMENT_ID: 'ocid1.compartment.oc1..synthetic',
+      STAGING_MAIL_TEST_RECIPIENTS: JSON.stringify(['first@example.invalid', 'second@example.invalid']),
+      STAGING_MAIL_MAX_MESSAGE_BYTES: '100000',
     });
-
-  function stagingSetup() {
-    const { db, service } = setup();
-    process.env.APP_ENV = 'staging';
-    const pair = people.slice(0, 2);
-    const selected = pair.map(p => ({ personId: p.id, email: p.email }));
-    const config = { tenantId: user.tenant_id, actorId: user.user_id, locationId: sites[0].id,
-      recipients: selected, routeKey: 'a'.repeat(64), maxMessageBytes: 2_000_000 } as
-      NonNullable<ReturnType<typeof stagingBulk.readStagingBulkConfig>>;
-    const grantKey = stagingBulk.stagingBulkScopeKey(config) + ':' + randomUUID();
-    process.env.STAGING_BULK_OCI_ENABLED = 'true';
-    process.env.STAGING_BULK_OCI_SCOPE = JSON.stringify(config);
-    const consents = pair.map(p => ({ personId: p.id, email: p.email, locationId: p.locationId, stagingGrantKey: grantKey }));
-    const setting = jest.spyOn(stagingBulk, 'readStagingBulkConfig').mockReturnValue(config);
-    db.personMapping.findMany.mockResolvedValue(pair);
-    db.bulkMailConsent.findMany.mockResolvedValue(consents);
-    const realDraft = { ...draft, person_ids: pair.map(p => p.id), subject: '[POOLDUCK TEST] Fictional notice' };
-    return { db, service, config, setting, consents, pair, realDraft };
   }
 
-  it('binds a new real preview to the exact account, content and one unsplit group; a second preview can form a new batch', async () => {
-    const { db, service, realDraft, config } = stagingSetup();
-    db.mockMailQuota.findUnique.mockResolvedValue({ addressesPerMinute: 1, addressesPerDay: 1 });
-    const first = await service.preview(user, realDraft);
-    expect(first).toMatchObject({ delivery_mode: 'staging_oci', address_count: 2 });
-    expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
-    await expect(service.confirm(user, first.preview_id)).rejects.toThrow();
-    await expect(service.confirm(user, first.preview_id, 'mock')).rejects.toThrow();
-    const submitted = await service.confirm(user, first.preview_id, 'staging_oci');
-    const batch = db.bulkMailBatch.create.mock.calls[0][0].data;
-    expect(batch).toMatchObject({ deliveryMode: 'oci', actorId: user.user_id, tenantId: user.tenant_id,
-      routeKey: expect.any(String), subject: realDraft.subject, body: realDraft.body });
-    expect(batch.routeKey).not.toEqual(config.routeKey);
-    expect(db.bulkMailGroup.createMany.mock.calls[0][0].data).toEqual([expect.objectContaining({ status: 'oci_queued' })]);
-    expect(db.mockMailQuota.findUnique).not.toHaveBeenCalled();
-    db.bulkMailBatch.findFirst.mockResolvedValueOnce({ id: submitted.id, deliveryMode: 'oci' });
-    expect(await service.confirm(user, first.preview_id, 'staging_oci')).toEqual(submitted);
-    const second = await service.preview(user, realDraft);
-    expect((await service.confirm(user, second.preview_id, 'staging_oci')).id).not.toEqual(submitted.id);
+  const actors = [user, { ...user, user_id: randomUUID(), tenant_id: randomUUID(), role: 'tenant_manager' }];
+
+  // Use the same configuration factory as MailJobsModule, without constructing a provider or worker.
+  function consoleMailMode() {
+    return new PlatformAuthController({} as PlatformAuthService, parseMailProviderConfig(process.env)).mailMode();
+  }
+
+  it.each(['mock', 'oci_email_delivery_https'] as const)('matches console %s to both tenant roles', async provider => {
+    if (provider === 'oci_email_delivery_https') configureOci();
+    const consoleResponse = consoleMailMode();
+    expect(consoleResponse).toStrictEqual({ mode: provider });
+    const expectedBatchMode = consoleResponse.mode === 'mock' ? 'mock' : 'oci';
+    const { db, service } = setup();
+    for (const actor of actors) {
+      expect(await service.recipients(actor)).toEqual({ locations: [] });
+      const preview = await service.preview(actor, draft);
+      expect(Object.keys(preview).sort()).toEqual(['address_count', 'body', 'locations', 'person_count', 'preview_id', 'subject']);
+      expect(preview.locations).toHaveLength(2);
+      expect(preview).toMatchObject({ person_count: 3, address_count: 2, subject: draft.subject });
+      const due = await service.confirm(actor, preview.preview_id);
+      expect(due).toEqual({ id: expect.any(String) });
+      const data = db.bulkMailBatch.create.mock.lastCall[0].data;
+      expect(data).toMatchObject({ tenantId: actor.tenant_id, actorId: actor.user_id });
+      expect(data.deliveryMode ?? 'mock').toBe(expectedBatchMode);
+      expect(data).not.toHaveProperty('routeKey');
+      expect(db.bulkMailGroup.createMany.mock.lastCall[0].data[0].status)
+        .toBe(expectedBatchMode === 'oci' ? 'global_oci_queued' : 'queued');
+      db.bulkMailBatch.findFirst.mockResolvedValueOnce(due);
+      await expect(service.confirm(actor, preview.preview_id)).resolves.toEqual(due);
+    }
     expect(db.bulkMailBatch.create).toHaveBeenCalledTimes(2);
   });
 
-  it('rejects stale real and legacy mock previews across configuration or consent changes', async () => {
-    const { db, service, config, setting, realDraft, consents } = stagingSetup();
-    setting.mockReturnValue(null);
-    const mock = await service.preview(user, realDraft);
-    // Reproduce the original 031 signed wire format before a delivery mode existed.
+  it.each([
+    ['mock', 'true', 'MOCK_MAIL_CONFIG_CONFLICT'],
+    ['oci_email_delivery_https', 'false', 'REAL_MAIL_SEND_DISABLED'],
+  ])('rejects %s with REAL_MAIL_SEND_ENABLED=%s for the console configuration and both roles', async (provider, enabled, code) => {
+    configureOci();
+    const { db, service } = setup();
+    const previews = await Promise.all(actors.map(actor => service.preview(actor, draft)));
+    Object.assign(process.env, { MAIL_PROVIDER: provider, REAL_MAIL_SEND_ENABLED: enabled });
+    expect(consoleMailMode).toThrow(new Error(code));
+    for (const [i, actor] of actors.entries()) {
+      await expect(service.recipients(actor)).resolves.toStrictEqual({ locations: [] });
+      await expect(service.records(actor)).resolves.toStrictEqual({ records: [], next_cursor: null });
+      for (const call of [() => service.preview(actor, draft), () => service.confirm(actor, previews[i].preview_id)]) {
+        await expect(call()).rejects.toMatchObject({ status: 503, message: '群发投递配置暂不可用。' });
+      }
+    }
+    expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects unconfirmed cross-mode and retired scoped tokens, keeping old mock previews in mock', async () => {
+    const { db, service } = setup();
+    const mock = await service.preview(user, draft);
     const original = JSON.parse(inflateRawSync(Buffer.from(mock.preview_id.split('.')[0], 'base64url')).toString());
     delete original.deliveryMode;
-    const payload = deflateRawSync(JSON.stringify(original)).toString('base64url');
-    const mac = createHmac('sha256', process.env.JWT_SECRET!).update(JSON.stringify([
-      'bulk-mail-v1', 'preview', user.tenant_id, user.user_id, user.role, payload,
+    function tokenFor(value: unknown, purpose: string) {
+      const payload = deflateRawSync(JSON.stringify(value)).toString('base64url');
+      const mac = createHmac('sha256', process.env.JWT_SECRET!).update(JSON.stringify([
+        'bulk-mail-v1', purpose, user.tenant_id, user.user_id, user.role, payload,
+      ])).digest('base64url');
+      return payload + '.' + mac;
+    }
+    const legacyMock = tokenFor(original, 'preview');
+    const retiredOci = 'oci.' + tokenFor({ ...original, deliveryMode: 'staging_oci' }, 'preview-oci');
+    configureOci();
+    for (const token of [mock.preview_id, legacyMock, retiredOci]) {
+      await expect(service.confirm(user, token)).rejects.toMatchObject({ status: 409 });
+    }
+    const current = await service.preview(user, draft);
+    expect(current.preview_id.startsWith('global-oci.')).toBe(true);
+    const [, payload, mac] = current.preview_id.split('.');
+    const oldSignature = createHmac('sha256', process.env.JWT_SECRET!).update(JSON.stringify([
+      'bulk-mail-v1', 'preview-oci', user.tenant_id, user.user_id, user.role, payload,
     ])).digest('base64url');
-    const legacyToken = payload + '.' + mac;
-    setting.mockReturnValue(config);
-    for (const token of [mock.preview_id, legacyToken]) {
-      await expect(service.confirm(user, token)).rejects.toThrow();
-      await expect(service.confirm(user, token, 'staging_oci')).rejects.toThrow();
-    }
-    const pending = await service.preview(user, realDraft);
-    setting.mockReturnValue(null);
-    await expect(service.confirm(user, pending.preview_id, 'staging_oci')).rejects.toThrow();
-    setting.mockReturnValue(config);
-    const replacement = stagingBulk.stagingBulkScopeKey(config) + ':' + randomUUID();
-    db.bulkMailConsent.findMany.mockResolvedValue(consents.map(row => ({ ...row, stagingGrantKey: replacement })));
-    await expect(service.confirm(user, pending.preview_id, 'staging_oci')).rejects.toThrow();
+    expect(mac).not.toBe(oldSignature);
+    process.env.MAIL_PROVIDER = 'mock';
+    process.env.REAL_MAIL_SEND_ENABLED = 'false';
+    await expect(service.confirm(user, current.preview_id)).rejects.toMatchObject({ status: 409 });
     expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
-    setting.mockReturnValue(null);
-    await expect(service.confirm(user, legacyToken)).resolves.toEqual({ id: original.id });
+    expect(await service.confirm(user, legacyMock)).toEqual({ id: original.id });
   });
 
-  it('rejects an unapproved person, changed raw address, missing grant or wrong subject without creating a batch', async () => {
-    const { db, service, realDraft, consents, pair } = stagingSetup();
-    await expect(service.preview(user, { ...realDraft, subject: 'Fictional notice' })).rejects.toThrow();
-    db.personMapping.findMany.mockResolvedValueOnce([{ ...pair[0], email: pair[0].email.toUpperCase() }, pair[1]]);
-    await expect(service.preview(user, realDraft)).rejects.toThrow();
-    db.personMapping.findMany.mockResolvedValueOnce([pair[0], people[2]]);
-    await expect(service.preview(user, { ...realDraft, person_ids: [pair[0].id, people[2].id] })).rejects.toThrow();
-    db.bulkMailConsent.findMany.mockResolvedValueOnce(consents.map(row => ({ ...row, stagingGrantKey: null })));
-    await expect(service.preview(user, realDraft)).rejects.toThrow();
+  it('keeps reads available while an invalid global mail configuration prevents new work', async () => {
+    const { db, service } = setup();
+    configureOci();
+    const { preview_id } = await service.preview(user, draft);
+    delete process.env.OCI_EMAIL_FROM_ADDRESS;
+    await expect(service.records(user)).resolves.toEqual({ records: [], next_cursor: null });
+    await expect(service.recipients(user)).resolves.toEqual({ locations: [] });
+    await expect(service.preview(user, draft)).rejects.toMatchObject({ status: 503 });
+    await expect(service.confirm(user, preview_id)).rejects.toMatchObject({ status: 503 });
     expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
   });
 
-  it('keeps other sessions on mock and restricts the real recipient tree to the configured, authorized records', async () => {
-    const { db, service, config, realDraft } = stagingSetup();
-    const restricted = await service.recipients(user);
-    expect(restricted.delivery_mode).toEqual('staging_oci');
-    const tree = db.location.findMany.mock.calls[0][0];
-    expect(tree.where).toMatchObject({ id: config.locationId, tenantId: config.tenantId,
-      operatorLocationAssignments: { some: { operatorId: user.user_id } } });
-    expect(new Set(tree.select.personMappings.where.id.in)).toEqual(new Set(config.recipients.map(p => p.personId)));
-    for (const other of [{ ...user, user_id: randomUUID() }, { ...user, tenant_id: randomUUID() }]) {
-      expect((await service.recipients(other)).delivery_mode).toEqual('mock');
-      expect((await service.preview(other, realDraft)).delivery_mode).toEqual('mock');
-    }
-  });
-
-  it('preserves the approved address spelling and requires the full grant even for a single recipient', async () => {
-    const { db, service, config, setting, realDraft, consents, pair } = stagingSetup();
-    const email = pair[0].email.toUpperCase();
-    const current = { ...config, recipients: [{ personId: pair[0].id, email }, config.recipients[1]] };
-    setting.mockReturnValue(current);
-    const marker = stagingBulk.stagingBulkScopeKey(current) + ':' + randomUUID();
-    const fullGrant = consents.map(row => ({ ...row, stagingGrantKey: marker }));
-    db.personMapping.findMany.mockResolvedValue([{ ...pair[0], email }]);
-    db.bulkMailConsent.findMany.mockResolvedValueOnce(fullGrant.slice(0, 1)).mockResolvedValue(fullGrant);
-    const selected = { ...realDraft, person_ids: [pair[0].id] };
-    await expect(service.preview(user, selected)).rejects.toThrow();
-    const preview = await service.preview(user, selected);
-    expect(preview).toMatchObject({ person_count: 1, address_count: 1 });
-    await service.confirm(user, preview.preview_id, 'staging_oci');
-    expect(db.bulkMailRecipient.createMany.mock.calls[0][0].data).toEqual([expect.objectContaining({ email })]);
-  });
-
-  it('rejects invalid enabled configuration without silently creating a mock batch', async () => {
-    const { db, service, realDraft, setting } = stagingSetup();
-    setting.mockImplementation(() => { throw new Error('STAGING_BULK_SCOPE_INVALID'); });
-    await expect(service.recipients(user)).resolves.toHaveProperty('locations');
-    expect(setting).not.toHaveBeenCalled();
-    await expect(service.preview(user, realDraft)).rejects.toMatchObject({ status: 503 });
+  it('preserves literal real addresses, allowing exact duplicates and rejecting ambiguous spellings', async () => {
+    configureOci();
+    const { db, service } = setup();
+    const exact = people.map(p => ({ ...p, email: p.email.toUpperCase() }));
+    db.personMapping.findMany.mockResolvedValue(exact);
+    const preview = await service.preview(user, draft);
+    expect(preview.address_count).toBe(2);
+    const changed = [exact[0], exact[1], people[2]];
+    db.personMapping.findMany.mockResolvedValue(changed);
+    await expect(service.confirm(user, preview.preview_id)).rejects.toMatchObject({ status: 409 });
+    await expect(service.preview(user, draft)).rejects.toMatchObject({ status: 409 });
     expect(db.bulkMailBatch.create).not.toHaveBeenCalled();
+    db.personMapping.findMany.mockResolvedValue(exact);
+    await service.confirm(user, preview.preview_id);
+    expect(db.bulkMailRecipient.createMany.mock.calls[0][0].data.map((row: { email: string }) => row.email))
+      .toEqual(exact.map(p => p.email));
   });
 
   it('shows two distinct addresses for three people, writes only on final confirmation, and replays the same batch', async () => {
@@ -396,7 +342,8 @@ describe('bulk mail preview, confirmation and records', () => {
     expect(db.bulkMailGroup.createMany).not.toHaveBeenCalled();
   });
 
-  it('splits 51 distinct addresses into stable, disjoint groups of 50 and 1', async () => {
+  it.each(['mock', 'oci'])('splits 51 distinct addresses into stable, disjoint %s groups of 50 and 1', async mode => {
+    if (mode === 'oci') configureOci();
     const { db, service } = setup();
     const rows = Array.from({ length: 51 }, (_, i) => ({ ...people[0], id: randomUUID(),
       email: String(i).padStart(2, '0') + '@example.test' }));
@@ -474,9 +421,7 @@ describe('bulk mail preview, confirmation and records', () => {
     const first = await service.records(manager);
     const last = rows[24];
     expect(first.records).toHaveLength(25);
-    expect(first.records[0]).toEqual({ id: rows[0].id, created_at: createdAt.toISOString(), can_stop: true,
-      delivery_mode: 'staging_oci' });
-    expect(first.records[1].delivery_mode).toBe('mock');
+    expect(first.records[0]).toEqual({ id: rows[0].id, created_at: createdAt.toISOString(), can_stop: true });
     expect(first.records.slice(1, 4).map(row => row.can_stop)).toEqual([false, false, false]);
     const second = await service.records(manager, first.next_cursor!);
     expect(second.records).toHaveLength(1);
@@ -485,8 +430,8 @@ describe('bulk mail preview, confirmation and records', () => {
     expect(query.where).toEqual({ tenantId: user.tenant_id, OR: [{ createdAt: { lt: createdAt } },
       { createdAt, id: { lt: last.id } }] });
     expect(query.select).toEqual({
-      id: true, createdAt: true, deliveryMode: true, stoppedAt: true, eligibilityLossReason: true,
-      _count: { select: { groups: { where: { status: { in: ['queued', 'processing', 'oci_queued', 'oci_processing'] } } } } },
+      id: true, createdAt: true, stoppedAt: true, eligibilityLossReason: true,
+      _count: { select: { groups: { where: { status: { in: ['queued', 'processing', 'oci_queued', 'oci_processing', 'global_oci_queued', 'global_oci_processing'] } } } } },
     });
     await expect(service.records(manager, 'bad')).rejects.toThrow();
   });
@@ -518,7 +463,7 @@ describe('bulk mail preview, confirmation and records', () => {
     await expect(service.stop(user, id)).resolves.toEqual({ id });
     expect(db.bulkMailGroup.updateMany).toHaveBeenCalledTimes(2);
     expect(db.bulkMailGroup.updateMany).toHaveBeenCalledWith({
-      where: { tenantId: user.tenant_id, batchId: id, status: { in: ['queued', 'oci_queued'] } },
+      where: { tenantId: user.tenant_id, batchId: id, status: { in: ['queued', 'oci_queued', 'global_oci_queued'] } },
       data: { status: 'canceled', scheduledAt: null },
     });
     expect(db.subscription.findFirst).not.toHaveBeenCalled();

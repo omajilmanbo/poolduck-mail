@@ -32,7 +32,7 @@ function resultsFor(attemptId: string, targets: Target[], status: string, suppre
   };
 }
 
-async function groupTargets(tx: Tx, key: GroupKey) {
+export async function groupTargets(tx: Tx, key: GroupKey) {
   return uniqueTargets(await tx.bulkMailRecipient.findMany({
     where: { tenantId: key.tenantId, batchId: key.batchId, groupId: key.groupId },
     orderBy: { id: 'asc' }, select: { id: true, email: true },
@@ -87,7 +87,7 @@ export async function stopRemaining(tx: Tx, key: GroupKey, at: Date) {
     where: { tenantId: key.tenantId, id: key.batchId, stoppedAt: null }, data: { stoppedAt: at },
   });
   await tx.bulkMailGroup.updateMany({
-    where: { tenantId: key.tenantId, batchId: key.batchId, status: { in: ['queued', 'oci_queued'] } },
+    where: { tenantId: key.tenantId, batchId: key.batchId, status: { in: ['queued', 'oci_queued', 'global_oci_queued'] } },
     data: { status: 'stopped', scheduledAt: null },
   });
 }
@@ -124,7 +124,8 @@ export async function checkBulkEligibility(tx: Tx, key: GroupKey) {
       ) THEN 'recipient_scope_changed'
       WHEN EXISTS (SELECT 1 FROM bulk_mail_recipients r
         WHERE r.tenant_id = b.tenant_id AND r.batch_id = b.id
-        GROUP BY r.email HAVING COUNT(DISTINCT r.group_id) > 1) THEN 'overlapping_groups'
+        GROUP BY bulk_mail_address_key(r.email)
+        HAVING COUNT(DISTINCT r.group_id) > 1 OR COUNT(DISTINCT r.email) > 1) THEN 'overlapping_groups'
       ELSE NULL END AS reason
     FROM bulk_mail_batches b
     JOIN tenants t ON t.id = b.tenant_id
