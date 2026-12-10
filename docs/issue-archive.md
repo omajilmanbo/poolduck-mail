@@ -23,6 +23,7 @@ GitHub Issue 是 Scope、状态、验收标准和讨论记录的权威来源；�
 
 | Issue | 摘要 | 阶段备注 | 人工确认 |
 |---|---|---|---|
+| [#290](https://github.com/omajilmanbo/poolduck-mail/issues/290) | 简化设备扫码列表，移除邮件任务列和连续提示中的内部编号 | 验收见[连续同动作提示](testing.md#连续同动作提示)，实施状态见 GitHub | 是，展示范围已确认 |
 | #61 | 自动处理扫码后创建的 `queued` mail job，并移除 GUI 手动发送按钮；真实 SMTP/provider 不在该项范围内 | 已完成并关闭 | 是，改变邮件发送行为 |
 | #73 | 实现 tenant_manager 的 location 管理 API 与安全停用规则 | 已完成并关闭；不依赖商业配额或计费配置 | 是，停用行为与 queued 任务处理已确认 |
 | #83 | 商业订阅概览、location allowance 与续订提醒 | 已关闭为 `not_planned`；MVP 仅保留 #64/#65 的安全门禁与页面修正 | 是，商业化范围延后 |

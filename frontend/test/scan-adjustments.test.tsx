@@ -368,7 +368,8 @@ describe('authorized scan history adjustments', () => {
       expect(scans).toBe(2);
       expect((screen.getByTestId('scan-code-input') as HTMLInputElement).value).toBe('');
     });
-    expect(screen.getAllByText('new-mail')).toHaveLength(1);
+    const table = screen.getByRole('table', { name: '扫码记录' });
+    expect(within(table).getAllByText('可取消等待中', { exact: true })).toHaveLength(1);
     const cancel = await screen.findByRole('button', { name: /取消发送/ });
     expect((cancel as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(cancel);
@@ -417,7 +418,9 @@ describe('authorized scan history adjustments', () => {
     await screen.findByText('Other History');
     await act(async () => finishScan(json({ ...device, mail_job_id: 'old-location-mail', status: 'waiting', mail_status: 'waiting', can_cancel: true,
       server_time: new Date().toISOString(), cancel_until: new Date(Date.now() + 8_000).toISOString() }, 201)));
-    expect(screen.queryByText('old-location-mail')).toBeNull();
+    const table = screen.getByRole('table', { name: '扫码记录' });
+    expect(within(table).getAllByRole('row')).toHaveLength(2);
+    expect(within(table).getByRole('cell', { name: 'Other History' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /取消发送/ })).toBeNull();
   });
 

@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Download, type Page } from '@playwright/test';
+import type { ScanHistoryItem } from '../src/api/client';
 
 test.use({ timezoneId: 'Asia/Tokyo' });
 
@@ -274,6 +275,79 @@ test('operator can view history but has neither CSV export button', async ({ pag
   await expect(page.getByRole('button', { name: '导出扫描' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '导出邮件' })).toHaveCount(0);
 });
+
+for (const role of ['operator', 'tenant_manager']) {
+  test(`scan history shows the time without internal references for ${role}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const now = '2026-12-10T01:02:03.000Z';
+    const deviceTime = '2026-12-10T00:35:00.000Z';
+    const manualTime = '2026-12-10T00:45:00.000Z';
+    const reason = '系统未通过邮件服务的发信认证，本次任务不会自动重试';
+    const row = (id: string, status: ScanHistoryItem['status'], error: string | null): ScanHistoryItem => ({
+      scan_event_id: id, location_id: firstLocation, location_name: 'Synthetic Office 0',
+      person_code: '01K0ABC80001', person_name: id, scan_code: '01K0ABC80001', scan_type: 'entry',
+      action: 'entry', effective_action: 'entry', action_source: 'person_action_code',
+      received_at: now, server_time: now, same_action_warning: null,
+      status, mail_status: status, effective_status: 'active', canceled_at: null,
+      cancel_until: status === 'waiting' ? '2026-12-10T01:02:13.000Z' : null, can_cancel: status === 'waiting',
+      mail_job: { mail_job_id: 'synthetic-mail-' + id, action: 'entry', status, sent_at: null, error_message: error },
+    });
+    const sent = row('Synthetic sent', 'sent', null);
+    sent.same_action_warning = { previous_scan_event_id: 'synthetic-previous-device', previous_received_at: deviceTime };
+    const failed = row('Synthetic failed', 'failed', reason);
+    failed.same_action_warning = {
+      previous_scan_event_id: null, previous_adjustment_id: 'synthetic-previous-adjustment', previous_received_at: manualTime,
+    };
+    const generic = row('Synthetic generic', 'failed', '邮件发送失败');
+    const waiting = row('Synthetic waiting', 'waiting', null);
+    const items = [sent, failed, generic, waiting];
+
+    await page.clock.setFixedTime(new Date(now));
+    await mockWorkspace(page, role);
+    await page.goto('/');
+    const table = page.getByRole('table', { name: '扫码记录' });
+    await expect(table.getByRole('cell', { name: '暂无扫码记录' })).toHaveAttribute('colspan', '5');
+    await page.route(url => url.pathname === '/api/scan-events', route =>
+      route.fulfill({ json: { items, next_cursor: null } }));
+    await page.route(url => url.pathname === '/api/scan-events/' + encodeURIComponent(sent.scan_event_id), route =>
+      route.fulfill({ json: sent }));
+    await page.route(url => url.pathname === '/api/scan-events/' + encodeURIComponent(waiting.scan_event_id) + '/cancel', route => {
+      expect(route.request().method()).toBe('POST');
+      Object.assign(waiting, {
+        status: 'canceled', mail_status: 'canceled', effective_status: 'canceled',
+        can_cancel: false, canceled_at: now, effective_action: null,
+      });
+      return route.fulfill({ json: waiting });
+    });
+
+    await page.getByTestId('history-refresh').click();
+    await expect(table.getByRole('columnheader')).toHaveText(['人员名称', 'scan_code', '动作', '时间', '状态']);
+    await expect(table.getByRole('cell', { name: '01K0ABC80001', exact: true })).toHaveCount(4);
+    const sentRow = table.getByRole('row', { name: /Synthetic sent/ });
+    const failedRow = table.getByRole('row', { name: /Synthetic failed/ });
+    const waitingRow = table.getByRole('row', { name: /Synthetic waiting/ });
+    await expect(sentRow.getByTestId('mail-status')).toHaveText('已发送');
+    await expect(failedRow.getByTestId('mail-status')).toHaveText('发送失败');
+    await expect(failedRow.getByRole('cell', { name: /发送失败/ })).toContainText(reason);
+    await expect(table.getByRole('row', { name: /Synthetic generic/ }).getByTestId('mail-status')).toHaveText('发送失败');
+    await sentRow.getByText('前一次有效扫码', { exact: true }).click();
+    await failedRow.getByText('前一次有效动作（人工补录）', { exact: true }).click();
+    await expect(sentRow).toContainText('连续进入，可能漏扫或选错动作码。');
+    await expect(failedRow).toContainText('连续进入，可能漏扫或选错动作码。');
+    await expect(sentRow.locator('time')).toHaveAttribute('datetime', deviceTime);
+    await expect(failedRow.locator('time')).toHaveAttribute('datetime', manualTime);
+    await expect(sentRow.locator('time')).toBeVisible();
+    await expect(failedRow.locator('time')).toBeVisible();
+    await expect(table).not.toContainText(/synthetic-(mail|previous)-|邮件发送失败/);
+    await sentRow.getByRole('button', { name: '查看扫码详情' }).click();
+    const detail = page.getByRole('region', { name: '扫码详情' });
+    await expect(detail.getByText('邮件动作快照')).toBeVisible();
+    await detail.getByRole('button', { name: '关闭详情' }).click();
+    await expect(detail).toHaveCount(0);
+    await waitingRow.getByRole('button', { name: /取消发送/ }).click();
+    await expect(waitingRow.getByTestId('mail-status')).toHaveText('已取消');
+  });
+}
 
 test('manual occurrence uses its own JST dates and the device CSV keeps all 11 columns', async ({ page }) => {
   await mockWorkspace(page);
