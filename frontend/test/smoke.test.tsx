@@ -113,6 +113,16 @@ describe('frontend API client', () => {
     );
   });
 
+  it.each(['内部错误', ['内部错误'], undefined])('does not expose unrecognized server messages (%j)', async message => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ code: 'UNEXPECTED', message, error: 'internal_error' }),
+      { status: 500, headers: { 'content-type': 'application/json' } },
+    )));
+    await expect(createApiClient().getMe()).rejects.toMatchObject({
+      code: 'UNEXPECTED', status: 500, message: '処理に失敗しました。しばらくしてからもう一度お試しください。',
+    });
+  });
+
   it('turns login network failures into a clear API connection error', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
 
@@ -128,7 +138,7 @@ describe('frontend API client', () => {
       name: 'ApiNetworkError',
       status: 0,
       code: 'NETWORK_ERROR',
-      message: expect.stringContaining('无法连接后端 API'),
+      message: expect.stringContaining('サーバーに接続できません'),
     });
 
     await expect(
@@ -156,17 +166,18 @@ describe('workspace helpers', () => {
   });
 
   it('uses MVP status labels for mail jobs', () => {
-    expect(mailStatusLabel('waiting')).toBe('可取消等待中');
-    expect(mailStatusLabel('queued')).toBe('发送中');
-    expect(mailStatusLabel('sent')).toBe('已发送');
-    expect(mailStatusLabel('failed')).toBe('发送失败');
-    expect(mailStatusLabel('canceled')).toBe('已取消');
-    expect(mailStatusLabel('delivery_unknown')).toBe('投递结果未知');
+    expect(mailStatusLabel('waiting')).toBe('送信待ち');
+    expect(mailStatusLabel('queued')).toBe('送信処理待ち');
+    expect(mailStatusLabel('processing')).toBe('送信中');
+    expect(mailStatusLabel('sent')).toBe('送信済み');
+    expect(mailStatusLabel('failed')).toBe('送信失敗');
+    expect(mailStatusLabel('canceled')).toBe('キャンセル済み');
+    expect(mailStatusLabel('delivery_unknown')).toBe('送信結果不明');
   });
 
   it('uses explicit labels for persisted scan actions', () => {
-    expect(scanActionLabel('entry')).toBe('进入');
-    expect(scanActionLabel('exit')).toBe('离开');
-    expect(scanActionLabel('unknown')).toBe('动作未知');
+    expect(scanActionLabel('entry')).toBe('入室');
+    expect(scanActionLabel('exit')).toBe('退室');
+    expect(scanActionLabel('unknown')).toBe('区分不明');
   });
 });

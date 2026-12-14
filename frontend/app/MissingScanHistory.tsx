@@ -39,18 +39,18 @@ function OccurrenceField() {
   const [localTime, setLocalTime] = useState('');
   const instants = localOccurrences(localTime);
   return <>
-    <label className="text-sm font-medium">发生时间
+    <label className="text-sm font-medium">入退室日時
       <input name="occurred_at" type="datetime-local" step="1" required className={historyFieldClass}
         value={localTime} onChange={event => setLocalTime(event.target.value)} />
     </label>
     {instants.length > 1 && <div>
-      <label className="text-sm font-medium">UTC 偏移
+      <label className="text-sm font-medium">UTCとの時差
         <select key={localTime} name="occurred_offset" required defaultValue="" className={historyFieldClass}>
-          <option value="" disabled>选择发生时的偏移</option>
+          <option value="" disabled>入退室時の時差を選択</option>
           {instants.map(({ iso, offset }) => <option key={iso} value={iso}>{offsetLabel(offset)}</option>)}
         </select>
       </label>
-      <p className="mt-1 text-xs text-slate-600">时钟回拨时此时间出现两次，请选择当时的 UTC 偏移。</p>
+      <p className="mt-1 text-xs text-slate-600">時計が戻るため、同じ時刻が2回あります。入退室時のUTCとの時差を選択してください。</p>
     </div>}
   </>;
 }
@@ -78,14 +78,14 @@ function MissingDetail({ api, token, manager, onSessionExpired, id, locationId, 
       if (failure instanceof ApiError && (failure.status === 403 || failure.status === 404)) { onDenied(); return; }
       if (!current) return;
       if (failure instanceof ApiError && failure.status === 401) onSessionExpired();
-      else setError('无法读取补录详情，请重新打开。');
+      else setError('補記の詳細を読み込めませんでした。もう一度開いてください。');
     });
     return () => { current = false; };
   }, [api, id, locationId, onDenied, onSessionExpired, token]);
 
-  return <HistoryDetail title="补录详情" onClose={onClose}>
-    {error ? <p role="alert" className="mt-3 text-sm text-red-700">{error}</p> : !detail ? <p role="status" className="mt-3 text-sm">正在加载补录详情…</p> : <>
-      <p className="mt-3 text-sm">人工补录 · {scanActionLabel(detail.effective_action)} · <HistoryTime value={detail.occurred_at} /></p>
+  return <HistoryDetail title="補記の詳細" onClose={onClose}>
+    {error ? <p role="alert" className="mt-3 text-sm text-red-700">{error}</p> : !detail ? <p role="status" className="mt-3 text-sm">補記の詳細を読み込んでいます…</p> : <>
+      <p className="mt-3 text-sm">手動で補記 · {scanActionLabel(detail.effective_action)} · <HistoryTime value={detail.occurred_at} /></p>
       {manager && <AdjustmentEvidence evidence={detail} />}
     </>}
   </HistoryDetail>;
@@ -112,8 +112,8 @@ export function MissingScanHistory({ api, token, manager, onSessionExpired, loca
   const cursor = cursors[page];
   const occurredFrom = localDayBoundary(from);
   const occurredBefore = localDayBoundary(to, true);
-  const dateError = (from && !occurredFrom) || (to && !occurredBefore) ? '请选择有效的发生日期。'
-    : from && to && from > to ? '发生起始日期不能晚于结束日期' : '';
+  const dateError = (from && !occurredFrom) || (to && !occurredBefore) ? '有効な入退室日を選択してください。'
+    : from && to && from > to ? '入退室日の開始日は終了日以前にしてください。' : '';
   const request = JSON.stringify([locationId, from, to, cursor, revision]);
   const visible = result?.request === request ? result : undefined;
   const loading = Boolean(locationId && !dateError && !visible);
@@ -133,7 +133,7 @@ export function MissingScanHistory({ api, token, manager, onSessionExpired, loca
       if (failure instanceof ApiError && (failure.status === 403 || failure.status === 404)) { onAccessDenied(); return; }
       if (!current) return;
       if (failure instanceof ApiError && failure.status === 401) { onSessionExpired(); return; }
-      setResult({ request, rows: [], nextCursor: null, error: '无法加载补录记录，请刷新重试。' });
+      setResult({ request, rows: [], nextCursor: null, error: '補記履歴を読み込めませんでした。更新してもう一度お試しください。' });
     });
     return () => { current = false; };
   }, [api, cursor, dateError, locationId, occurredBefore, occurredFrom, onAccessDenied, onSessionExpired, request, token]);
@@ -146,48 +146,48 @@ export function MissingScanHistory({ api, token, manager, onSessionExpired, loca
 
   return <>
     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
-      <h2 className="font-semibold">漏扫补录</h2>
+      <h2 className="font-semibold">スキャン漏れの補記</h2>
       <div className="flex flex-wrap gap-2">
         {manager && (canInsert || attempts.has(scope)) && !editing && <button type="button" className={historyButtonClass}
-          onClick={() => { setDetailId(''); setNotice(''); setEditing(true); }}>{attempts.has(scope) ? '查看上次补录提交' : '新增补录'}</button>}
+          onClick={() => { setDetailId(''); setNotice(''); setEditing(true); }}>{attempts.has(scope) ? '前回の補記内容を確認' : '補記を追加'}</button>}
         <button type="button" className={historyButtonClass} disabled={!locationId || loading || Boolean(dateError)}
-          onClick={() => { setDetailId(''); setRevision(value => value + 1); }}>刷新补录</button>
+          onClick={() => { setDetailId(''); setRevision(value => value + 1); }}>補記履歴を更新</button>
       </div>
     </div>
     <div className="grid gap-3 border-b border-slate-200 px-4 py-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
-      <label className="text-sm font-medium">发生起始日期
+      <label className="text-sm font-medium">入退室日（開始）
         <input type="date" className={historyFieldClass} value={from} onChange={event => { setFrom(event.target.value); resetPage(); }} />
       </label>
-      <label className="text-sm font-medium">发生结束日期
+      <label className="text-sm font-medium">入退室日（終了）
         <input type="date" className={historyFieldClass} value={to} onChange={event => { setTo(event.target.value); resetPage(); }} />
       </label>
-      <button type="button" className={historyButtonClass} onClick={() => { setFrom(''); setTo(''); resetPage(); }}>清除筛选</button>
+      <button type="button" className={historyButtonClass} onClick={() => { setFrom(''); setTo(''); resetPage(); }}>絞り込みをクリア</button>
     </div>
     {(dateError || visible?.error) && <p role="alert" className="px-4 py-3 text-sm text-red-700">{dateError || visible?.error}</p>}
     {notice && <p role="status" className="px-4 py-3 text-sm">{notice}</p>}
-    {editing && locationId && manager && <section aria-label="新增漏扫补录" className="border-b border-slate-200 bg-slate-50 px-4 py-4">
+    {editing && locationId && manager && <section aria-label="スキャン漏れを補記" className="border-b border-slate-200 bg-slate-50 px-4 py-4">
       <div className="flex items-center justify-between gap-3">
-        <h3 className="font-semibold">新增漏扫补录</h3>
-        <button type="button" className={historyButtonClass} onClick={() => setEditing(false)}>关闭补录表单</button>
+        <h3 className="font-semibold">スキャン漏れを補記</h3>
+        <button type="button" className={historyButtonClass} onClick={() => setEditing(false)}>入力欄を閉じる</button>
       </div>
-      <p className="mt-2 text-sm text-slate-600">按此设备的时区选择过去 7 天内的发生时间。</p>
-      <ScanAdjustmentForm label="保存补录" enabled={canInsert && eligiblePeople.length > 0} attempts={attempts} scope={scope}
+      <p className="mt-2 text-sm text-slate-600">この端末のタイムゾーンで、過去7日以内の入退室日時を指定してください。</p>
+      <ScanAdjustmentForm label="補記を保存" enabled={canInsert && eligiblePeople.length > 0} attempts={attempts} scope={scope}
         prepare={(fields, key, form) => {
           const personCode = form.get('person_code');
-          if (typeof personCode !== 'string' || !eligiblePeople.some(person => person.person_code === personCode)) return '请选择在当前地点启用的人员。';
+          if (typeof personCode !== 'string' || !eligiblePeople.some(person => person.person_code === personCode)) return 'この拠点で有効な利用者を選択してください。';
           const localTime = form.get('occurred_at');
           const occurrences = typeof localTime === 'string' ? localOccurrences(localTime) : [];
-          if (!occurrences.length) return '请填写此时区中有效的发生时间。';
+          if (!occurrences.length) return 'このタイムゾーンで有効な入退室日時を入力してください。';
           const occurredAt = occurrences.length === 1 ? occurrences[0].iso
             : occurrences.find(({ iso }) => iso === form.get('occurred_offset'))?.iso;
-          if (!occurredAt) return '请选择发生时的 UTC 偏移。';
+          if (!occurredAt) return '入退室時のUTCとの時差を選択してください。';
           return () => api.insertMissingScan(token, { ...fields, location_id: locationId, person_code: personCode, occurred_at: occurredAt }, key);
         }}
         onSaved={(receipt) => {
           setEditing(false);
           resetPage();
           setDetailId(receipt.adjustment_id);
-          setNotice('已保存补录。请按发生日期查找。');
+          setNotice('補記を保存しました。入退室日で検索できます。');
           setRevision(value => value + 1);
           onHistoryChanged();
         }}
@@ -195,9 +195,9 @@ export function MissingScanHistory({ api, token, manager, onSessionExpired, loca
           if (failure.status === 401) onSessionExpired();
           else if (isHistoryDenied(failure)) onAccessDenied();
         }}>
-        <label className="text-sm font-medium">补录人员
+        <label className="text-sm font-medium">対象の利用者
           <select name="person_code" required defaultValue="" className={historyFieldClass}>
-            <option value="" disabled>{eligiblePeople.length ? '选择人员' : '当前地点无可补录人员'}</option>
+            <option value="" disabled>{eligiblePeople.length ? '利用者を選択' : 'この拠点には補記できる利用者がいません'}</option>
             {eligiblePeople.map(person => <option key={person.person_code} value={person.person_code}>{person.person_name} / {person.person_code}</option>)}
           </select>
         </label>
@@ -207,30 +207,30 @@ export function MissingScanHistory({ api, token, manager, onSessionExpired, loca
     {detailId && locationId && <MissingDetail key={detailId} api={api} token={token} manager={manager} id={detailId}
       locationId={locationId} onClose={() => setDetailId('')} onSessionExpired={onSessionExpired} onDenied={onAccessDenied} />}
     {visible && !visible.error && visible.rows.length > 0 && <div className="overflow-x-auto">
-      <table aria-label="补录记录" className="w-full text-left text-sm">
+      <table aria-label="補記履歴" className="w-full min-w-[36rem] table-fixed text-left text-sm">
         <thead className="bg-slate-50 text-slate-600"><tr>
-          {manager && <th className="px-4 py-3">人员名称</th>}
-          <th className="px-4 py-3">动作</th><th className="px-4 py-3">发生时间</th><th className="px-4 py-3">详情</th>
+          {manager && <th className="px-4 py-3">利用者名</th>}
+          <th className="px-4 py-3">入退室区分</th><th className="px-4 py-3">入退室日時</th><th className="px-4 py-3">詳細</th>
         </tr></thead>
         <tbody>{visible.rows.map(item => <tr key={item.adjustment_id} className="border-t border-slate-100">
-          {manager && <td className="px-4 py-3">{item.person_name}</td>}
-          <td className="px-4 py-3">{scanActionLabel(item.effective_action)} <span className="text-xs text-slate-600">人工补录</span></td>
+          {manager && <td className="break-words px-4 py-3">{item.person_name}</td>}
+          <td className="px-4 py-3">{scanActionLabel(item.effective_action)} <span className="text-xs text-slate-600">手動で補記</span></td>
           <td className="px-4 py-3"><HistoryTime value={item.occurred_at} /></td>
-          <td className="px-4 py-3"><button type="button" className={historyButtonClass} onClick={() => { setEditing(false); setDetailId(item.adjustment_id); }}>查看补录详情</button></td>
+          <td className="px-4 py-3"><button type="button" className={historyButtonClass} onClick={() => { setEditing(false); setDetailId(item.adjustment_id); }}>補記の詳細を表示</button></td>
         </tr>)}</tbody>
       </table>
     </div>}
-    {loading ? <p role="status" className="px-4 py-6 text-sm">正在加载补录记录…</p>
-      : visible && !visible.error && !visible.rows.length && <p className="px-4 py-6 text-sm text-slate-500">暂无补录记录</p>}
-    <div className="flex items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-sm">
-      <button type="button" className={historyButtonClass} disabled={loading || page === 0 || Boolean(visible?.error)} onClick={() => { setDetailId(''); setPage(value => value - 1); }}>上一页</button>
-      <span>第 {page + 1} 页 · 每页最多 25 条</span>
+    {loading ? <p role="status" className="px-4 py-6 text-sm">補記履歴を読み込んでいます…</p>
+      : visible && !visible.error && !visible.rows.length && <p className="px-4 py-6 text-sm text-slate-500">補記履歴はありません</p>}
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-sm">
+      <button type="button" className={historyButtonClass} disabled={loading || page === 0 || Boolean(visible?.error)} onClick={() => { setDetailId(''); setPage(value => value - 1); }}>前へ</button>
+      <span>{page + 1}ページ目（最大25件）</span>
       <button type="button" className={historyButtonClass} disabled={!visible?.nextCursor} onClick={() => {
         if (!visible?.nextCursor) return;
         setDetailId('');
         setCursors(value => [...value.slice(0, page + 1), visible.nextCursor]);
         setPage(value => value + 1);
-      }}>下一页</button>
+      }}>次へ</button>
     </div>
   </>;
 }

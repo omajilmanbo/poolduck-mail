@@ -8,7 +8,14 @@ import HomePage, {
 import type { ScanHistoryItem } from '../src/api/client';
 
 const locationId = '44444444-4444-4444-8444-444444444444';
-const subscriptionPlan = 'synthetic-tenant-plan';
+const subscriptionPlan = 'manual';
+const expiryDate = new Date('2026-12-31T00:00:00.000Z').toLocaleDateString('ja-JP', {
+  year: 'numeric', month: '2-digit', day: '2-digit',
+});
+const statusLabels = { trial: 'トライアル中', active: '契約中', expired: '期限切れ', suspended: '利用停止中' };
+const authFailure = 'メール送信の認証に失敗しました。自動再試行は行いません。';
+const suppression = 'この宛先への配信は停止されています。自動再試行は行いません。';
+const quotaRetry = 'メールの送信数または送信頻度が上限に達しました。自動再試行を待っています。';
 
 describe('history workspace', () => {
   beforeEach(() => {
@@ -26,7 +33,7 @@ describe('history workspace', () => {
       role, getBulkAvailability: () => jsonResponse({ available: true }),
     }));
     render(<HomePage />);
-    const entry = await screen.findByRole('link', { name: '群发邮件' });
+    const entry = await screen.findByRole('link', { name: '一斉メール' });
     expect(entry.getAttribute('href')).toBe('/bulk-mail');
     expect(entry.previousElementSibling?.getAttribute('href')).toBe('/people');
   });
@@ -36,8 +43,8 @@ describe('history workspace', () => {
       getBulkAvailability: () => jsonResponse({ available }),
     }));
     render(<HomePage />);
-    await waitFor(() => expect(screen.getByTestId('license-status').textContent).toBe('active'));
-    expect(screen.queryByRole('link', { name: '群发邮件' })).toBeNull();
+    await waitFor(() => expect(screen.getByTestId('license-status').textContent).toBe('契約中'));
+    expect(screen.queryByRole('link', { name: '一斉メール' })).toBeNull();
   });
 
   it('keeps the scan workspace ready while availability is delayed or unreachable', async () => {
@@ -49,12 +56,12 @@ describe('history workspace', () => {
     await waitFor(() => expect(capability).toHaveBeenCalled());
     const scan = await screen.findByTestId('scan-code-input');
     await waitFor(() => expect((scan as HTMLInputElement).disabled).toBe(false));
-    expect(screen.queryByRole('link', { name: '群发邮件' })).toBeNull();
+    expect(screen.queryByRole('link', { name: '一斉メール' })).toBeNull();
     await act(async () => { fail(new Error('optional endpoint unavailable')); });
     expect((scan as HTMLInputElement).disabled).toBe(false);
-    expect(screen.getByTestId('license-status').textContent).toBe('active');
-    expect(screen.queryByRole('link', { name: '群发邮件' })).toBeNull();
-    expect(screen.queryByText(/无法连接后端/)).toBeNull();
+    expect(screen.getByTestId('license-status').textContent).toBe('契約中');
+    expect(screen.queryByRole('link', { name: '一斉メール' })).toBeNull();
+    expect(screen.queryByText(/サーバーに接続できません/)).toBeNull();
   });
 
   it('ignores late bulk availability from the previous tenant after signing into the next one', async () => {
@@ -72,22 +79,22 @@ describe('history workspace', () => {
     });
     render(<HomePage />);
     await waitFor(() => expect(capability).toHaveBeenCalledTimes(1));
-    fireEvent.click(screen.getByRole('button', { name: '退出' }));
+    fireEvent.click(screen.getByRole('button', { name: 'ログアウト' }));
     fireEvent.change(await screen.findByTestId('tenant-code-input'), { target: { value: '10CA000002' } });
     fireEvent.change(screen.getByTestId('identifier-input'), { target: { value: 'synthetic-b' } });
     fireEvent.change(screen.getByTestId('password-input'), { target: { value: 'local-fixture' } });
     fireEvent.click(screen.getByTestId('login-submit'));
     await waitFor(() => expect(capability).toHaveBeenCalledTimes(2));
     await act(async () => { finish(jsonResponse({ available: true })); });
-    expect(screen.queryByRole('link', { name: '群发邮件' })).toBeNull();
-    expect(screen.getByTestId('license-status').textContent).toBe('active');
+    expect(screen.queryByRole('link', { name: '一斉メール' })).toBeNull();
+    expect(screen.getByTestId('license-status').textContent).toBe('契約中');
   });
 
   it.each([
-    ['expired', 'operator', '订阅已过期', '租户管理员'],
-    ['expired', 'tenant_manager', '订阅已过期', '平台运营'],
-    ['suspended', 'operator', '订阅已暂停', '租户管理员'],
-    ['suspended', 'tenant_manager', '订阅已暂停', '平台运营'],
+    ['expired', 'operator', '契約の有効期限が切れています。', '管理者'],
+    ['expired', 'tenant_manager', '契約の有効期限が切れています。', '運営窓口'],
+    ['suspended', 'operator', 'ご利用を停止しています。', '管理者'],
+    ['suspended', 'tenant_manager', 'ご利用を停止しています。', '運営窓口'],
   ] as const)('shows %s subscription guidance for %s alongside the safe history reason', async (
     status, role, reason, contact,
   ) => {
@@ -99,15 +106,20 @@ describe('history workspace', () => {
     }));
     render(<HomePage />);
 
-    await waitFor(() => expect(screen.getByTestId('license-status').textContent).toBe(status));
-    expect(Boolean(screen.queryByText(subscriptionPlan))).toBe(role === 'tenant_manager');
-    expect(screen.queryByText(/2026-12-31/)).toBeNull();
-    expect(screen.getByText(`${reason}，扫码与发送入口已禁用。请联系${contact}处理订阅状态。`)).not.toBeNull();
+    await waitFor(() => expect(screen.getByTestId('license-status').textContent).toBe(statusLabels[status]));
+    expect(screen.queryByText(subscriptionPlan)).toBeNull();
+    expect(screen.getByText('契約状況')).toBeTruthy();
+    expect(screen.getByText('メール送信')).toBeTruthy();
+    expect(screen.queryByText('有効期限') !== null).toBe(role === 'tenant_manager');
+    expect(screen.queryByText(expiryDate, { exact: false }) !== null).toBe(role === 'tenant_manager');
+    expect(document.body.textContent).not.toMatch(/can_send|manual|\b(?:plan|active|trial|expired|suspended|true|false)\b/);
+    expect(screen.getByText('送信不可')).toBeTruthy();
+    expect(screen.getByText(`${reason}スキャンとメール送信はできません。${contact}にお問い合わせください。`)).not.toBeNull();
     expect((screen.getByTestId('scan-code-input') as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByTestId('scan-submit') as HTMLButtonElement).disabled).toBe(true);
-    const history = screen.getByRole('table', { name: '扫码记录' });
+    const history = screen.getByRole('table', { name: 'スキャン履歴' });
     expect(await within(history).findByRole('cell', { name: 'History Person' })).not.toBeNull();
-    expect(within(history).getByText(failureReason)).not.toBeNull();
+    expect(within(history).getByText(authFailure)).not.toBeNull();
   });
 
   it.each([
@@ -122,13 +134,19 @@ describe('history workspace', () => {
     }));
     render(<HomePage />);
 
-    await waitFor(() => expect(screen.getByTestId('license-status').textContent).toBe(status));
-    expect(Boolean(screen.queryByText(subscriptionPlan))).toBe(role === 'tenant_manager');
+    await waitFor(() => expect(screen.getByTestId('license-status').textContent).toBe(statusLabels[status]));
+    expect(screen.queryByText(subscriptionPlan)).toBeNull();
+    expect(screen.getByText('契約状況')).toBeTruthy();
+    expect(screen.getByText('メール送信')).toBeTruthy();
+    expect(screen.queryByText('有効期限') !== null).toBe(role === 'tenant_manager');
+    expect(screen.queryByText(expiryDate, { exact: false }) !== null).toBe(role === 'tenant_manager');
+    expect(document.body.textContent).not.toMatch(/can_send|manual|\b(?:plan|active|trial|expired|suspended|true|false)\b/);
+    expect(screen.getByText('送信可能')).toBeTruthy();
     const input = screen.getByTestId('scan-code-input') as HTMLInputElement;
     expect(input.disabled).toBe(false);
     fireEvent.change(input, { target: { value: 'E01K0ABC80001' } });
     expect((screen.getByTestId('scan-submit') as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.queryByText(/扫码与发送入口已禁用|处理订阅状态/)).toBeNull();
+    expect(screen.queryByText(/スキャンとメール送信はできません|にお問い合わせください/)).toBeNull();
   });
 
   it('keeps scan disabled while the subscription status is loading', async () => {
@@ -137,10 +155,10 @@ describe('history workspace', () => {
     }));
     render(<HomePage />);
 
-    expect(await screen.findByText('loading')).toBe(screen.getByTestId('license-status'));
+    expect(await screen.findByText('確認中')).toBe(screen.getByTestId('license-status'));
     expect((screen.getByTestId('scan-code-input') as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByTestId('scan-submit') as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.queryByText(/扫码与发送入口已禁用|处理订阅状态/)).toBeNull();
+    expect(screen.queryByText(/スキャンとメール送信はできません|にお問い合わせください/)).toBeNull();
   });
 
   it('shows the connection error when the subscription status request fails', async () => {
@@ -149,10 +167,10 @@ describe('history workspace', () => {
     }));
     render(<HomePage />);
 
-    expect(await screen.findByText(/无法连接后端 API/)).not.toBeNull();
+    expect(await screen.findByText(/サーバーに接続できません/)).not.toBeNull();
     expect((screen.getByTestId('scan-code-input') as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByTestId('scan-submit') as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.queryByText(/扫码与发送入口已禁用|处理订阅状态/)).toBeNull();
+    expect(screen.queryByText(/スキャンとメール送信はできません|にお問い合わせください/)).toBeNull();
   });
 
   it('discards a previous tenant’s late subscription response after switching tenants', async () => {
@@ -173,22 +191,22 @@ describe('history workspace', () => {
     });
     render(<HomePage />);
 
-    const logout = await screen.findByRole('button', { name: '退出' });
+    const logout = await screen.findByRole('button', { name: 'ログアウト' });
     await waitFor(() => expect(licenseRequests).toBe(1));
     fireEvent.click(logout);
     fireEvent.change(await screen.findByTestId('tenant-code-input'), { target: { value: '10CA000002' } });
     fireEvent.change(screen.getByTestId('identifier-input'), { target: { value: 'manager-b@example.local' } });
     fireEvent.change(screen.getByTestId('password-input'), { target: { value: 'synthetic-password' } });
     fireEvent.click(screen.getByTestId('login-submit'));
-    await screen.findByText(subscriptionPlan);
+    await screen.findByText('利用停止中');
 
     await act(async () => {
       resolvePreviousLicense(jsonResponse({ status: 'active', can_send: true, plan: 'previous-tenant-plan' }));
     });
 
     expect(screen.queryByText('previous-tenant-plan')).toBeNull();
-    expect(screen.getByText(subscriptionPlan)).not.toBeNull();
-    expect(screen.getByTestId('license-status').textContent).toBe('suspended');
+    expect(screen.queryByText(subscriptionPlan)).toBeNull();
+    expect(screen.getByTestId('license-status').textContent).toBe('利用停止中');
     expect((screen.getByTestId('scan-code-input') as HTMLInputElement).disabled).toBe(true);
   });
 
@@ -197,13 +215,13 @@ describe('history workspace', () => {
     render(<HomePage />);
 
     expect(await screen.findByText('01K0ABC80001')).not.toBeNull();
-    const historyTable = screen.getByRole('table', { name: '扫码记录' });
-    expect(within(historyTable).getByRole('columnheader', { name: '人员名称' })).not.toBeNull();
+    const historyTable = screen.getByRole('table', { name: 'スキャン履歴' });
+    expect(within(historyTable).getByRole('columnheader', { name: '利用者名' })).not.toBeNull();
     expect(within(historyTable).queryByRole('columnheader', { name: 'location' })).toBeNull();
     expect(within(historyTable).getByRole('cell', { name: 'History Person' })).not.toBeNull();
-    expect(screen.getByTestId('scan-action').textContent).toContain('进入');
-    expect(screen.queryByText(/2026-12-31/)).toBeNull();
-    expect(screen.getByTestId('mail-status').textContent).toContain('已发送');
+    expect(screen.getByTestId('scan-action').textContent).toContain('入室');
+    expect(screen.queryByText('有効期限')).toBeNull();
+    expect(screen.getByTestId('mail-status').textContent).toContain('送信済み');
   });
 
   it('shows safe rejection reasons and clears the retry message when the job is sent', async () => {
@@ -231,29 +249,80 @@ describe('history workspace', () => {
     const queuedRow = await screen.findByRole('row', { name: /History Person/ });
     const authRejectedRow = screen.getByRole('row', { name: /Authentication Rejected Person/ });
     const suppressedRow = screen.getByRole('row', { name: /Suppressed Person/ });
-    expect(within(queuedRow).getByText(quotaReason)).not.toBeNull();
-    expect(within(queuedRow).getByTestId('mail-status').textContent).toBe('发送中');
-    const terminalRows = [[authRejectedRow, authReason], [suppressedRow, suppressedReason]] as const;
+    expect(within(queuedRow).getByText(quotaRetry)).not.toBeNull();
+    expect(within(queuedRow).getByTestId('mail-status').textContent).toBe('送信処理待ち');
+    const terminalRows = [[authRejectedRow, authFailure], [suppressedRow, suppression]] as const;
     for (const [row, reason] of terminalRows) {
       expect(within(row).getByText(reason)).not.toBeNull();
-      expect(within(row).getByTestId('mail-status').textContent).toBe('发送失败');
-      expect(within(row).queryByText(/等待自动重试/)).toBeNull();
+      expect(within(row).getByTestId('mail-status').textContent).toBe('送信失敗');
+      expect(within(row).queryByText(/自動再試行を待っています/)).toBeNull();
     }
 
     retried = true;
     fireEvent.click(screen.getByTestId('history-refresh'));
-    await within(queuedRow).findByText('已发送');
-    expect(screen.queryByText(quotaReason)).toBeNull();
+    await within(queuedRow).findByText('送信済み');
+    expect(screen.queryByText(quotaRetry)).toBeNull();
     for (const [row, reason] of terminalRows) {
       expect(within(row).getByText(reason)).not.toBeNull();
     }
   });
 
+  it('keeps wire values out of labels, options and tooltips, even for unknown responses', async () => {
+    const item = historyItem('failed', '服务端错误 secret@example.invalid');
+    vi.stubGlobal('fetch', createWorkspaceFetch({ items: [item], next_cursor: null }, {
+      getLicense: () => licenseResponse('internal_status', false),
+    }));
+    render(<HomePage />);
+    await screen.findByText('History Person');
+    expect(screen.getByTestId('license-status').textContent).toBe('状態不明');
+    const options = (id: string) => Array.from((screen.getByTestId(id) as HTMLSelectElement).options,
+      option => [option.value, option.text]);
+    expect(options('history-status-filter')).toEqual([
+      ['', 'すべての状態'], ['waiting', '送信待ち'], ['queued', '送信処理待ち'], ['processing', '送信中'],
+      ['sent', '送信済み'], ['failed', '送信失敗'], ['canceled', 'キャンセル済み'], ['delivery_unknown', '送信結果不明'],
+    ]);
+    expect(options('history-action-filter')).toEqual([['', 'すべての区分'], ['entry', '入室'], ['exit', '退室']]);
+    const labels = Array.from(document.querySelectorAll('[title], [placeholder], [aria-label]'),
+      element => ['title', 'placeholder', 'aria-label'].map(key => element.getAttribute(key)).join(' '));
+    expect([document.body.textContent, ...labels].join(' ')).not.toMatch(
+      /internal_status|person_action_code|person_code|scan_code|can_send|服务端错误|secret@example|delivery_unknown|manual/,
+    );
+  });
+
+  it('keeps login labels and rejected credentials free of server details', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ code: 'LOGIN_FAILED', message: '内部错误 tenant_code' }, 401)));
+    render(<HomePage />);
+    fireEvent.change(screen.getByLabelText('テナントコード'), { target: { value: '10CA000001' } });
+    fireEvent.change(screen.getByLabelText('ユーザー名またはメールアドレス'), { target: { value: 'synthetic' } });
+    fireEvent.change(screen.getByLabelText('パスワード'), { target: { value: 'synthetic' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ログイン' }));
+    await screen.findByText('ログインできませんでした。テナントコードとログイン情報を確認してください。');
+    expect(document.body.textContent).not.toMatch(/内部错误|tenant_code|password|LOGIN_FAILED|localhost|sandbox/);
+  });
+
+  it.each([
+    ['ACTION_CODE_INVALID', '入退室コードが正しくありません。'],
+    ['SCAN_CODE_NOT_MAPPED', 'この拠点では利用できないコードです。'],
+    ['SCAN_ACTION_CONFLICT', '10秒以内に同じ利用者の別の入退室区分が記録されています。'],
+    ['UNEXPECTED_CODE', '入力内容を確認してください。'],
+  ])('shows a safe Japanese scan rejection for %s', async (code, expected) => {
+    const fetch = createWorkspaceFetch({ items: [], next_cursor: null });
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => String(input).endsWith('/api/scan-events')
+      ? jsonResponse({ code, message: '服务端错误 person_code' }, 400) : fetch(input));
+    render(<HomePage />);
+    await screen.findByText('スキャン履歴はありません');
+    fireEvent.change(screen.getByTestId('scan-code-input'), { target: { value: 'E01K0ABC80001' } });
+    fireEvent.click(screen.getByTestId('scan-submit'));
+    await screen.findByText(expected, { exact: false });
+    expect(document.body.textContent).not.toContain(code);
+    expect(document.body.textContent).not.toMatch(/服务端错误|person_code/);
+  });
+
   it('shows an empty history state', async () => {
     vi.stubGlobal('fetch', createWorkspaceFetch({ items: [], next_cursor: null }));
     render(<HomePage />);
-    const table = await screen.findByRole('table', { name: '扫码记录' });
-    const empty = await within(table).findByRole('cell', { name: '暂无扫码记录' });
+    const table = await screen.findByRole('table', { name: 'スキャン履歴' });
+    const empty = await within(table).findByRole('cell', { name: 'スキャン履歴はありません' });
     expect(empty.getAttribute('colspan')).toBe('5');
   });
 
@@ -264,12 +333,12 @@ describe('history workspace', () => {
     vi.stubGlobal('fetch', createWorkspaceFetch({ items: [generic, specific], next_cursor: null }));
     render(<HomePage />);
 
-    const table = within(await screen.findByRole('table', { name: '扫码记录' }));
+    const table = within(await screen.findByRole('table', { name: 'スキャン履歴' }));
     const [genericStatus, specificStatus] = await table.findAllByTestId('mail-status');
-    expect(genericStatus.textContent).toBe('发送失败');
-    expect(specificStatus.parentElement?.textContent).toContain(reason);
+    expect(genericStatus.textContent).toBe('送信失敗');
+    expect(specificStatus.parentElement?.textContent).toContain(suppression);
     expect(table.getAllByRole('columnheader').map(header => header.textContent))
-      .toEqual(['人员名称', 'scan_code', '动作', '时间', '状态']);
+      .toEqual(['利用者名', '利用者コード', '入退室区分', '日時', '送信状況']);
     expect(table.getAllByRole('cell', { name: '01K0ABC80001' })).toHaveLength(2);
     expect(table.queryByText('66666666-6666-4666-8666-666666666666')).toBeNull();
     expect(table.queryByText('邮件发送失败')).toBeNull();
@@ -285,23 +354,23 @@ describe('history workspace', () => {
       return { items: url.searchParams.has('status') ? [exit] : [], next_cursor: null };
     }));
     render(<HomePage />);
-    await screen.findByText('暂无扫码记录');
+    await screen.findByText('スキャン履歴はありません');
     fireEvent.change(screen.getByTestId('history-status-filter'), { target: { value: 'sent' } });
-    expect(await screen.findByText('连续离开，可能漏扫或选错动作码。')).not.toBeNull();
-    const previous = screen.getByText('前一次有效扫码');
+    expect(await screen.findByText('退室が続いています。スキャン漏れやコードの間違いがないか確認してください。')).not.toBeNull();
+    const previous = screen.getByText('前回のスキャン');
     fireEvent.click(previous);
     expect(previous.parentElement?.querySelector('time')?.dateTime).toBe('2026-07-19T23:59:55Z');
     expect(screen.queryByText('previous-exit')).toBeNull();
     revoked = true;
     fireEvent.click(screen.getByTestId('history-refresh'));
-    await screen.findByText('无权限查看此地点的扫码记录');
-    expect(screen.queryByText('前一次有效扫码')).toBeNull();
+    await screen.findByText('この拠点のスキャン履歴を閲覧する権限がありません。');
+    expect(screen.queryByText('前回のスキャン')).toBeNull();
   });
 
   it.each([
-    ['sent', 'exit', 'person_action_code', '离开'],
-    ['sent', 'unknown', 'legacy_unknown', '动作未知'],
-    ['canceled', 'exit', 'person_action_code', '离开'],
+    ['sent', 'exit', 'person_action_code', '退室'],
+    ['sent', 'unknown', 'legacy_unknown', '区分不明'],
+    ['canceled', 'exit', 'person_action_code', '退室'],
   ] as const)('renders %s history with original action %s', async (status, action, source, label) => {
     const item = historyItem(status);
     item.action = action;
@@ -313,13 +382,17 @@ describe('history workspace', () => {
     vi.stubGlobal('fetch', createWorkspaceFetch({ items: [item], next_cursor: null }));
     render(<HomePage />);
 
-    expect((await screen.findByTestId('scan-action')).textContent).toContain(label);
+    const cell = await screen.findByTestId('scan-action');
+    expect(cell.textContent).toContain(label);
+    expect(cell.querySelector('[title]')?.getAttribute('title')).toBe(
+      source === 'legacy_unknown' ? '記録方法不明' : '入退室コードのスキャン',
+    );
   });
 
   it('shows a safe network error when history loading fails', async () => {
     vi.stubGlobal('fetch', createWorkspaceFetch(new TypeError('Failed to fetch')));
     render(<HomePage />);
-    expect(await screen.findByText(/无法连接后端 API/)).not.toBeNull();
+    expect(await screen.findByText(/サーバーに接続できません/)).not.toBeNull();
   });
 
   it('clears an expired session when history returns 401', async () => {
@@ -383,10 +456,10 @@ describe('history workspace', () => {
     fireEvent.click(cancel);
 
     expect(
-      await screen.findByText('取消结果未知，正在刷新权威状态。'),
+      await screen.findByText('キャンセル結果を確認できませんでした。最新の状態を確認しています。'),
     ).not.toBeNull();
-    expect(screen.getByTestId('mail-status').textContent).toContain('可取消等待中');
-    expect(screen.getByTestId('mail-status').textContent).not.toContain('已取消');
+    expect(screen.getByTestId('mail-status').textContent).toContain('送信待ち');
+    expect(screen.getByTestId('mail-status').textContent).not.toContain('キャンセル済み');
   });
 
   it('shows at most 25 records and moves through server cursor pages', async () => {
@@ -397,7 +470,7 @@ describe('history workspace', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<HomePage />);
 
-    const table = await screen.findByRole('table', { name: '扫码记录' });
+    const table = await screen.findByRole('table', { name: 'スキャン履歴' });
     await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(26));
     expect(screen.queryByText('Person 99')).toBeNull();
     const firstUrl = new URL(String(fetchMock.mock.calls.find(([input]) => String(input).includes('/api/scan-events?'))?.[0]));
@@ -432,7 +505,7 @@ describe('history workspace', () => {
     await screen.findByText('Person 3');
     expect(requests.at(-1)?.searchParams.get('status')).toBe('waiting');
     expect(requests.at(-1)?.searchParams.has('cursor')).toBe(false);
-    expect(screen.getByText(/第 1 页/)).not.toBeNull();
+    expect(screen.getByText(/1ページ目/)).not.toBeNull();
 
     fireEvent.change(screen.getByTestId('history-from-filter'), { target: { value: '2026-07-01' } });
     await screen.findByText('Person 4');
@@ -458,13 +531,13 @@ describe('history workspace', () => {
       : { items: [], next_cursor: null });
     vi.stubGlobal('fetch', fetchMock);
     render(<HomePage />);
-    await screen.findByText('暂无扫码记录');
+    await screen.findByText('スキャン履歴はありません');
     fireEvent.change(screen.getByTestId('history-from-filter'), { target: { value: '2026-07-03' } });
     fireEvent.change(screen.getByTestId('history-to-filter'), { target: { value: '2026-07-01' } });
-    expect((await screen.findByRole('alert')).textContent).toContain('起始日期不能晚于结束日期');
+    expect((await screen.findByRole('alert')).textContent).toContain('開始日は終了日以前にしてください。');
     const before = fetchMock.mock.calls.filter(([input]) => String(input).includes('/api/scan-events?')).length;
     fireEvent.change(screen.getByTestId('history-to-filter'), { target: { value: '2026-07-04' } });
-    expect(await screen.findByText('无权限查看此地点的扫码记录')).not.toBeNull();
+    expect(await screen.findByText('この拠点のスキャン履歴を閲覧する権限がありません。')).not.toBeNull();
     expect(fetchMock.mock.calls.filter(([input]) => String(input).includes('/api/scan-events?'))).toHaveLength(before + 1);
   });
 
@@ -487,8 +560,8 @@ describe('history workspace', () => {
     await screen.findByText('Person 2');
     fireEvent.click(screen.getByTestId('history-refresh'));
     await waitFor(() => expect(olderLoads).toBeGreaterThanOrEqual(2));
-    await waitFor(() => expect(screen.getByTestId('mail-status').textContent).toContain('已发送'), { timeout: 5_000 });
-    const table = screen.getByRole('table', { name: '扫码记录' });
+    await waitFor(() => expect(screen.getByTestId('mail-status').textContent).toContain('送信済み'), { timeout: 5_000 });
+    const table = screen.getByRole('table', { name: 'スキャン履歴' });
     expect(within(table).getAllByRole('row')).toHaveLength(2);
     expect(screen.queryByText('Person 1')).toBeNull();
     const olderRequests = fetchMock.mock.calls.filter(([input]) =>
@@ -515,7 +588,7 @@ describe('history workspace', () => {
     const cancel = await screen.findByTestId('scan-cancel');
     expect((cancel as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(cancel);
-    await screen.findByText('暂无扫码记录');
+    await screen.findByText('スキャン履歴はありません');
     const lastHistoryUrl = new URL(String(fetchMock.mock.calls.filter(([input]) => String(input).includes('/api/scan-events?')).at(-1)?.[0]));
     expect(lastHistoryUrl.searchParams.get('status')).toBe('waiting');
     expect(screen.queryByTestId('scan-cancel')).toBeNull();
@@ -531,11 +604,11 @@ describe('history workspace', () => {
       return baseFetch(input);
     });
     render(<HomePage />);
-    await screen.findByText('连续进入，可能漏扫或选错动作码。');
+    await screen.findByText('入室が続いています。スキャン漏れやコードの間違いがないか確認してください。');
     fireEvent.click(screen.getByTestId('scan-cancel'));
-    expect((await screen.findByRole('alert')).textContent).toContain('无法连接后端 API');
-    expect(screen.getByTestId('mail-status').textContent).toBe('已取消');
-    expect(screen.queryByText('前一次有效扫码')).toBeNull();
+    expect((await screen.findByRole('alert')).textContent).toContain('サーバーに接続できません');
+    expect(screen.getByTestId('mail-status').textContent).toBe('キャンセル済み');
+    expect(screen.queryByText('前回のスキャン')).toBeNull();
   });
 
   it('returns to the first unfiltered page after a new scan so the waiting cancellation stays visible', async () => {
@@ -566,13 +639,13 @@ describe('history workspace', () => {
     fireEvent.change(screen.getByTestId('scan-code-input'), { target: { value: 'E01K0ABC80001' } });
     fireEvent.click(screen.getByTestId('scan-submit'));
     expect(await screen.findByText('New Person')).not.toBeNull();
-    expect(screen.getByRole('status').textContent).toContain('本次已记录为进入');
-    expect(screen.getAllByText('连续进入，可能漏扫或选错动作码。')).toHaveLength(1);
+    expect(screen.getByRole('status').textContent).toContain('入室を記録しました');
+    expect(screen.getAllByText('入室が続いています。スキャン漏れやコードの間違いがないか確認してください。')).toHaveLength(1);
     expect((screen.getByTestId('history-action-filter') as HTMLSelectElement).value).toBe('');
     expect((screen.getByTestId('history-status-filter') as HTMLSelectElement).value).toBe('');
-    expect(screen.getByText(/第 1 页/)).not.toBeNull();
+    expect(screen.getByText(/1ページ目/)).not.toBeNull();
     expect((screen.getByTestId('scan-cancel') as HTMLButtonElement).disabled).toBe(false);
-    expect(within(screen.getByRole('table', { name: '扫码记录' })).getAllByRole('row')).toHaveLength(26);
+    expect(within(screen.getByRole('table', { name: 'スキャン履歴' })).getAllByRole('row')).toHaveLength(26);
   });
 });
 
