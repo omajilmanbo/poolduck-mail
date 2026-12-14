@@ -105,9 +105,9 @@ describe('platform login UI', () => {
 
   it('shows an independent email/password login and no MFA or tenant field', () => {
     render(<PlatformLoginPage />);
-    expect(screen.getByRole('heading', { name: '平台管理员登录' })).toBeTruthy();
-    expect(screen.getByLabelText('平台邮箱')).toBeTruthy();
-    expect(screen.getByLabelText('密码')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '運営管理者ログイン' })).toBeTruthy();
+    expect(screen.getByLabelText('運営管理者のメールアドレス')).toBeTruthy();
+    expect(screen.getByLabelText('パスワード')).toBeTruthy();
     expect(screen.queryByText(/tenant_code/i)).toBeNull();
     expect(screen.queryByText(/MFA|TOTP/i)).toBeNull();
   });
@@ -115,14 +115,14 @@ describe('platform login UI', () => {
   it('does not retain the password after a failed login', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')));
     render(<PlatformLoginPage />);
-    fireEvent.change(screen.getByLabelText('平台邮箱'), {
+    fireEvent.change(screen.getByLabelText('運営管理者のメールアドレス'), {
       target: { value: 'root@example.local' },
     });
-    const password = screen.getByLabelText('密码') as HTMLInputElement;
+    const password = screen.getByLabelText('パスワード') as HTMLInputElement;
     fireEvent.change(password, { target: { value: 'Secret123!' } });
     fireEvent.click(screen.getByTestId('platform-login-submit'));
     await waitFor(() => expect(password.value).toBe(''));
-    expect(screen.getByText(/API/)).toBeTruthy();
+    expect(screen.getByText(/接続できませんでした/)).toBeTruthy();
   });
 });
 
@@ -147,14 +147,14 @@ describe('platform console', () => {
       return Response.json({ ...deletionTenant, temporary_password: 'synthetic', idempotency_replayed: keys.length === 2 });
     });
     render(<PlatformPage />);
-    const submit = await screen.findByRole('button', { name: '确认并创建' });
+    const submit = await screen.findByRole('button', { name: 'テナントを作成' });
     const fill = () => {
-      fireEvent.change(screen.getByLabelText('租户名称'), { target: { value: 'Synthetic' } });
-      fireEvent.change(screen.getByLabelText('首个 tenant_manager 邮箱'), { target: { value: 'manager@example.local' } });
+      fireEvent.change(screen.getByLabelText('テナント名'), { target: { value: 'Synthetic' } });
+      fireEvent.change(screen.getByLabelText('最初の管理者のメールアドレス'), { target: { value: 'manager@example.local' } });
     };
     fill();
     fireEvent.click(submit);
-    await screen.findByText('开通结果尚未确认。请保留本页和原表单资料，再次提交以核对结果。');
+    await screen.findByText('作成結果を確認できません。この画面を閉じず、入力内容を変えずに再送信して結果をご確認ください。');
     fireEvent.click(submit);
     await screen.findByTestId('temporary-password');
     await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
@@ -169,9 +169,9 @@ describe('platform console', () => {
   });
 
   it.each([
-    ['mock', '模拟发信（mock）'],
-    ['oci_email_delivery_https', '真实发信（OCI）'],
-    ['invalid', '状态未知'],
+    ['mock', 'シミュレーション送信'],
+    ['oci_email_delivery_https', '実送信'],
+    ['invalid', '確認できません'],
   ])('shows %s only in the platform console', async (mode, label) => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       const payload = url.endsWith('/api/platform/auth/me')
@@ -231,19 +231,29 @@ describe('platform tenant deletion UI', () => {
     vi.unstubAllGlobals();
   });
 
+  it('presents Japanese subscription labels while keeping the original form values', async () => {
+    vi.stubGlobal('fetch', mockPlatformDeletion('staging'));
+    render(<PlatformPage />);
+    await screen.findByRole('button', { name: 'テナントを削除' });
+    expect(screen.getByRole('option', { name: '契約中' }).getAttribute('value')).toBe('active');
+    expect(screen.getByRole('option', { name: 'トライアル' }).getAttribute('value')).toBe('trial');
+    expect(screen.getByText('利用中')).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/manual|active|trial|can_send|location_limit|tenant_code|start_at|end_at|mock/);
+  });
+
   it('shows Production target and password confirmation without persisting it', async () => {
     const fetchMock = mockPlatformDeletion('production');
     vi.stubGlobal('fetch', fetchMock);
     render(<PlatformPage />);
-    await waitFor(() => expect(screen.getByRole('button', { name: '删除租户' })).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: '删除租户' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'テナントを削除' })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'テナントを削除' }));
     expect(screen.getByRole('dialog').textContent).toContain('Synthetic Tenant');
     expect(screen.getByRole('dialog').textContent).toContain('10PDTEST01');
-    expect(screen.getByRole('dialog').textContent).toContain('Production');
-    expect(screen.getByRole('dialog').textContent).toContain('恢复后超期记录立即重新进入清理队列');
-    const password = screen.getByLabelText('删除确认密码') as HTMLInputElement;
+    expect(screen.getByRole('dialog').textContent).toContain('本番環境');
+    expect(screen.getByRole('dialog').textContent).toContain('保存期限を過ぎた記録は直ちに削除対象に戻ります');
+    const password = screen.getByLabelText('削除確認用パスワード') as HTMLInputElement;
     fireEvent.change(password, { target: { value: 'synthetic-secret' } });
-    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
+    fireEvent.click(screen.getByRole('button', { name: '削除を確定' }));
     await waitFor(() => expect(password.value).toBe(''));
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/delete'))).toBe(true));
     const call = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/delete'));
@@ -257,18 +267,18 @@ describe('platform tenant deletion UI', () => {
       new Response(JSON.stringify({ code: 'PLATFORM_DELETE_PASSWORD_INVALID', message: 'Wrong password' }),
         { status: 403, headers: { 'content-type': 'application/json' } })));
     render(<PlatformPage />);
-    await waitFor(() => expect(screen.getByRole('button', { name: '删除租户' })).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: '删除租户' }));
-    const password = screen.getByLabelText('删除确认密码') as HTMLInputElement;
+    await waitFor(() => expect(screen.getByRole('button', { name: 'テナントを削除' })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'テナントを削除' }));
+    const password = screen.getByLabelText('削除確認用パスワード') as HTMLInputElement;
     fireEvent.change(password, { target: { value: 'wrong' } });
-    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
+    fireEvent.click(screen.getByRole('button', { name: '削除を確定' }));
     await waitFor(() => expect(password.value).toBe(''));
-    await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('管理员密码错误，未执行删除。'));
-    expect(screen.getByRole('button', { name: '取消' }).hasAttribute('disabled')).toBe(false);
-    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('管理者パスワードが正しくないため、削除しませんでした。'));
+    expect(screen.getByRole('button', { name: 'キャンセル' }).hasAttribute('disabled')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'キャンセル' }));
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.queryByText('管理员密码错误，未执行删除。')).toBeNull();
-    expect(screen.queryByText(/已进入删除期/)).toBeNull();
+    expect(screen.queryByText('管理者パスワードが正しくないため、削除しませんでした。')).toBeNull();
+    expect(screen.queryByText(/を削除しました。画面に表示される復元期限/)).toBeNull();
   });
 
   it('shows Staging as irreversible and never offers restore', async () => {
@@ -276,19 +286,19 @@ describe('platform tenant deletion UI', () => {
       ...deletionTenant, status: 'staging_deleting', subscription: { ...deletionSubscription, status: 'suspended' },
     }));
     render(<PlatformPage />);
-    await waitFor(() => expect(screen.getByRole('button', { name: '重试清理' })).toBeTruthy());
-    expect(screen.queryByRole('button', { name: '恢复租户' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '重试清理' }));
-    expect(screen.getByRole('dialog').textContent).toContain('无法恢复');
+    await waitFor(() => expect(screen.getByRole('button', { name: '削除を再試行' })).toBeTruthy());
+    expect(screen.queryByRole('button', { name: 'テナントを復元' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '削除を再試行' }));
+    expect(screen.getByRole('dialog').textContent).toContain('復元できません');
   });
 
   it.each([
     { action: 'platform.tenant.staging_delete_started', result: 'success',
-      created_at: new Date().toISOString(), label: '删除中', retry: false },
+      created_at: new Date().toISOString(), label: '削除中', retry: false },
     { action: 'platform.tenant.staging_delete', result: 'failure',
-      created_at: new Date().toISOString(), label: '删除失败', retry: true },
+      created_at: new Date().toISOString(), label: '削除に失敗しました', retry: true },
     { action: 'platform.tenant.staging_delete_started', result: 'success',
-      created_at: '2020-01-01T00:00:00.000Z', label: '删除结果未确认', retry: true },
+      created_at: '2020-01-01T00:00:00.000Z', label: '削除結果を確認できません', retry: true },
   ])('distinguishes staging cleanup: $label', async (operation) => {
     vi.stubGlobal('fetch', mockPlatformDeletion('staging', {
       ...deletionTenant, status: 'staging_deleting',
@@ -297,8 +307,8 @@ describe('platform tenant deletion UI', () => {
     }));
     render(<PlatformPage />);
     await waitFor(() => expect(screen.getByText(new RegExp(operation.label))).toBeTruthy());
-    expect(Boolean(screen.queryByRole('button', { name: '重试清理' }))).toBe(operation.retry);
-    expect(screen.getByRole('button', { name: '刷新删除状态' })).toBeTruthy();
+    expect(Boolean(screen.queryByRole('button', { name: '削除を再試行' }))).toBe(operation.retry);
+    expect(screen.getByRole('button', { name: '削除状況を更新' })).toBeTruthy();
   });
 
   it('sends one deletion request when confirm is clicked twice', async () => {
@@ -307,11 +317,11 @@ describe('platform tenant deletion UI', () => {
     const fetchMock = mockPlatformDeletion('production', deletionTenant, () => pendingResponse);
     vi.stubGlobal('fetch', fetchMock);
     render(<PlatformPage />);
-    await waitFor(() => expect(screen.getByRole('button', { name: '删除租户' })).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: '删除租户' }));
-    fireEvent.change(screen.getByLabelText('删除确认密码'), { target: { value: 'synthetic-secret' } });
-    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
-    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'テナントを削除' })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'テナントを削除' }));
+    fireEvent.change(screen.getByLabelText('削除確認用パスワード'), { target: { value: 'synthetic-secret' } });
+    fireEvent.click(screen.getByRole('button', { name: '削除を確定' }));
+    fireEvent.click(screen.getByRole('button', { name: '削除を確定' }));
     expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/delete'))).toHaveLength(1);
     finish?.(new Response(JSON.stringify({ tenant_code: deletionTenant.tenant_code,
       status: 'pending_delete', purge_after: '2027-10-20T00:00:00.000Z' }),
@@ -333,10 +343,10 @@ describe('platform tenant deletion UI', () => {
     vi.stubGlobal('fetch', fetchMock);
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     render(<PlatformPage />);
-    await waitFor(() => expect(screen.getByRole('button', { name: '恢复租户' })).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: '恢复租户' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'テナントを復元' })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'テナントを復元' }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/restore'))).toBe(true));
-    await waitFor(() => expect(screen.getByText(/已恢复；订阅仍按原有效期判断/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/復元しました。契約期間は以前のままです/)).toBeTruthy());
   });
 
   it('hides expired Production restore and handles network uncertainty', async () => {
@@ -345,19 +355,19 @@ describe('platform tenant deletion UI', () => {
       subscription: { ...deletionSubscription, status: 'suspended' } };
     vi.stubGlobal('fetch', mockPlatformDeletion('production', expiredTenant));
     render(<PlatformPage />);
-    await waitFor(() => expect(screen.getByText(/期限已到，不可恢复/)).toBeTruthy());
-    expect(screen.queryByRole('button', { name: '恢复租户' })).toBeNull();
+    await waitFor(() => expect(screen.getByText(/復元期限を過ぎたため、復元できません/)).toBeTruthy());
+    expect(screen.queryByRole('button', { name: 'テナントを復元' })).toBeNull();
     cleanup();
     const fetchMock = mockPlatformDeletion('staging', deletionTenant, async () => { throw new TypeError('offline'); });
     vi.stubGlobal('fetch', fetchMock);
     render(<PlatformPage />);
-    await waitFor(() => expect(screen.getByRole('button', { name: '删除租户' })).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: '删除租户' }));
-    const password = screen.getByLabelText('删除确认密码') as HTMLInputElement;
+    await waitFor(() => expect(screen.getByRole('button', { name: 'テナントを削除' })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'テナントを削除' }));
+    const password = screen.getByLabelText('削除確認用パスワード') as HTMLInputElement;
     fireEvent.change(password, { target: { value: 'synthetic-secret' } });
-    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
-    await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('请求结果未知'));
+    fireEvent.click(screen.getByRole('button', { name: '削除を確定' }));
+    await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('処理結果を確認できません'));
     expect(password.value).toBe('');
-    expect(screen.queryByText(/在线数据已删除/)).toBeNull();
+    expect(screen.queryByText(/データを削除しました/)).toBeNull();
   });
 });

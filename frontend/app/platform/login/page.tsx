@@ -20,9 +20,10 @@ export default function PlatformLoginPage() {
       window.location.assign('/platform');
     } catch (caught) {
       setPassword('');
-      setError(
-        caught instanceof ApiError ? caught.message : '平台登录失败，请稍后重试',
-      );
+      const status = caught instanceof ApiError ? caught.status : undefined;
+      setError(status === 429 ? 'ログインの試行回数が上限に達しました。しばらくしてからお試しください。'
+        : status === 401 ? 'メールアドレスまたはパスワードが正しくありません。'
+        : '接続できませんでした。しばらくしてから再度お試しください。');
     } finally {
       setLoading(false);
     }
@@ -35,14 +36,14 @@ export default function PlatformLoginPage() {
         className="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-6 shadow-2xl"
       >
         <p className="text-xs font-semibold uppercase tracking-[0.22em] text-cyan-400">
-          Poolduck Control Plane
+          Poolduck Mail
         </p>
-        <h1 className="mt-3 text-2xl font-semibold">平台管理员登录</h1>
+        <h1 className="mt-3 text-2xl font-semibold">運営管理者ログイン</h1>
         <p className="mt-2 text-sm text-slate-400">
-          该入口与租户工作台完全独立。
+          運営管理者専用です。テナントのログイン画面とは別です。
         </p>
         <label className="mt-6 block text-sm font-medium">
-          平台邮箱
+          運営管理者のメールアドレス
           <input
             data-testid="platform-email"
             type="email"
@@ -54,7 +55,7 @@ export default function PlatformLoginPage() {
           />
         </label>
         <label className="mt-4 block text-sm font-medium">
-          密码
+          パスワード
           <input
             data-testid="platform-password"
             type="password"
@@ -75,7 +76,7 @@ export default function PlatformLoginPage() {
           disabled={loading}
           className="mt-6 w-full rounded-md bg-cyan-500 px-4 py-2 font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
         >
-          {loading ? '登录中…' : '进入平台控制台'}
+          {loading ? 'ログイン中…' : '管理画面にログイン'}
         </button>
       </form>
     </main>

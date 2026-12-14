@@ -52,25 +52,25 @@ test('platform UI is independent, responsive, and clears one-time credentials', 
   await page.setViewportSize({ width: 390, height: 720 });
   await page.goto('/platform');
   await expect(
-    page.getByRole('heading', { name: '平台运营控制台' }),
+    page.getByRole('heading', { name: '運営管理画面' }),
   ).toBeVisible();
   await expect(
     page.locator('a[href="/people"], a[href="/locations"], a[href="/users"]'),
   ).toHaveCount(0);
-  await page.getByLabel('租户名称').fill('E2E Tenant');
+  await page.getByLabel('テナント名').fill('E2E Tenant');
   await page
-    .getByLabel('首个 tenant_manager 邮箱')
+    .getByLabel('最初の管理者のメールアドレス')
     .fill('manager@example.local');
-  await page.getByRole('button', { name: '确认并创建' }).click();
+  await page.getByRole('button', { name: 'テナントを作成' }).click();
   await expect(page.getByTestId('temporary-password')).toBeVisible();
   const downloadPromise = page.waitForEvent('download');
-  await page.getByRole('button', { name: '下载创建信息 CSV' }).click();
+  await page.getByRole('button', { name: '初回ログイン情報をCSVで保存' }).click();
   expect((await downloadPromise).suggestedFilename()).toMatch(
     /^poolduck-tenant-[0-9A-Z]{10}-credentials\.csv$/,
   );
-  await page.getByRole('button', { name: '我已安全保存，清除显示' }).click();
+  await page.getByRole('button', { name: '保存したので表示を閉じる' }).click();
   await expect(page.getByTestId('temporary-password')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '下载创建信息 CSV' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '初回ログイン情報をCSVで保存' })).toHaveCount(0);
 });
 
 test('platform deletion confirmation is usable by keyboard on a narrow screen', async ({ page }) => {
@@ -103,14 +103,14 @@ test('platform deletion confirmation is usable by keyboard on a narrow screen', 
   });
   await page.setViewportSize({ width: 390, height: 720 });
   await page.goto('/platform');
-  const open = page.getByRole('button', { name: '删除租户' });
+  const open = page.getByRole('button', { name: 'テナントを削除' });
   await expect(open).toBeVisible();
   await open.focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('dialog')).toBeVisible();
-  await page.getByLabel('删除确认密码').fill('SyntheticPassword123!');
-  await page.getByLabel('删除确认密码').press('Enter');
+  await page.getByLabel('削除確認用パスワード').fill('SyntheticPassword123!');
+  await page.getByLabel('削除確認用パスワード').press('Enter');
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(page.getByRole('status')).toContainText('已进入删除期');
-  await expect(page.getByLabel('删除确认密码')).toHaveCount(0);
+  await expect(page.getByRole('status')).toContainText('を削除しました。画面に表示される復元期限');
+  await expect(page.getByLabel('削除確認用パスワード')).toHaveCount(0);
 });
