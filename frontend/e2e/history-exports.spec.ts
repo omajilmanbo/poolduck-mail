@@ -374,6 +374,7 @@ for (const role of ['operator', 'tenant_manager']) {
         const cells = element.rows[1].cells;
         const warning = cells[2].querySelector('p')!;
         return {
+          nameWidth: cells[0].offsetWidth,
           actionWidth: cells[2].offsetWidth,
           timeWidth: cells[3].offsetWidth,
           warningLines: warning.offsetHeight / parseFloat(getComputedStyle(warning).lineHeight),
@@ -381,9 +382,10 @@ for (const role of ['operator', 'tenant_manager']) {
           scrolls: element.scrollWidth > element.parentElement!.clientWidth,
         };
       });
-      expect(layout.actionWidth).toBeLessThanOrEqual(160);
+      expect(layout.actionWidth).toBeGreaterThan(layout.nameWidth);
       expect(layout.timeWidth).toBeGreaterThanOrEqual(120);
-      expect(layout.warningLines).toBeGreaterThan(1);
+      expect(layout.warningLines).toBeGreaterThan(0);
+      expect(layout.warningLines).toBeLessThanOrEqual(width === 1280 ? 2 : 4);
       expect(layout.overflow).toBe(false);
       expect(layout.scrolls).toBe(width === 390);
     }

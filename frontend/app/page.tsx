@@ -1110,9 +1110,9 @@ export default function HomePage() {
             <div className="overflow-x-auto">
               <table aria-label="スキャン履歴" className="w-full min-w-[736px] table-fixed text-left text-sm">
                 <colgroup>
-                  <col />
+                  <col className="w-1/6" />
                   <col className="w-32" />
-                  <col className="w-36" />
+                  <col />
                   <col className="w-32" />
                   <col className="w-52" />
                 </colgroup>
