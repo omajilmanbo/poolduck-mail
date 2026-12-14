@@ -15,7 +15,7 @@ async function login(page: Page, input: {
   await page.getByTestId('identifier-input').fill(input.identifier);
   await page.getByTestId('password-input').fill(input.password ?? password);
   await page.getByTestId('login-submit').click();
-  await expect(page.getByRole('heading', { name: 'スキャン' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'スキャン', exact: true })).toBeVisible();
 }
 
 test('MVP GUI: login, rejected/mapped scan, history refresh, and sandbox result', async ({ page }) => {

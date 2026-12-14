@@ -136,7 +136,7 @@ try {
       await pageB.reload();
       await pageB.getByTestId('tenant-code-input').waitFor();
       await login(pageB, next);
-      await pageB.getByRole('heading', { name: 'スキャン' }).waitFor();
+      await pageB.getByRole('heading', { name: 'スキャン', exact: true }).waitFor();
       console.log('PASS: two isolated Chrome contexts logged in; first password changed in A; B reloaded to login; B logged in with new password');
       await a.close();
       await b.close();
