@@ -17,11 +17,11 @@ function personRow(page: Page, personId: string) {
 }
 
 function editButton(page: Page, personId: string) {
-  return personRow(page, personId).getByRole('button', { name: '编辑', exact: true });
+  return personRow(page, personId).getByRole('button', { name: '編集', exact: true });
 }
 
 function networkError(page: Page) {
-  return page.getByRole('alert').filter({ hasText: '无法连接后端 API' });
+  return page.getByRole('alert').filter({ hasText: 'サーバーに接続できませんでした。' });
 }
 
 let operator: APIRequestContext;
@@ -92,12 +92,12 @@ test('held person detail blocks keyboard input and submission, then saves and re
     }
   });
   await page.goto('/people');
-  const name = page.getByLabel('姓名');
-  const email = page.getByLabel('邮箱');
+  const name = page.getByLabel('氏名');
+  const email = page.getByLabel('メールアドレス');
   const save = page.getByRole('button', { name: '保存', exact: true });
   const finishDetail = await holdDetail(page, office, personId);
 
-  await expect(page.getByRole('status')).toContainText(`正在读取人员资料（${person.person_name}）`);
+  await expect(page.getByRole('status')).toContainText(`${person.person_name}さんの情報を読み込んでいます`);
   await expect(name).toBeDisabled();
   await expect(email).toBeDisabled();
   await expect(save).toBeDisabled();
@@ -126,7 +126,7 @@ test('held person detail blocks keyboard input and submission, then saves and re
   const saved = page.waitForResponse((response) => response.url() === detailUrl && response.request().method() === 'PATCH');
   await save.click();
   expect((await saved).status()).toBe(200);
-  await expect(page.getByRole('status')).toHaveText('人员资料已更新');
+  await expect(page.getByRole('status')).toHaveText('利用者情報を更新しました。');
   expect(writes).toEqual(['PATCH', 'PATCH']);
   await expect(personRow(page, personId)).toContainText(updated.person_name);
 
@@ -145,13 +145,13 @@ test('failed detail can be retried and an older person response cannot replace t
   await editButton(page, personId).click();
 
   const save = page.getByRole('button', { name: '保存', exact: true });
-  const name = page.getByLabel('姓名');
-  const email = page.getByLabel('邮箱');
+  const name = page.getByLabel('氏名');
+  const email = page.getByLabel('メールアドレス');
   await expect(networkError(page)).toBeVisible();
   await expect(name).toBeDisabled();
   await expect(email).toBeDisabled();
   await expect(save).toBeDisabled();
-  await page.getByRole('button', { name: '重试', exact: true }).click();
+  await page.getByRole('button', { name: '再試行', exact: true }).click();
   await expect(networkError(page)).toHaveCount(0);
   await expect(name).toHaveValue(person.person_name);
   await expect(email).toHaveValue(person.email);
@@ -173,7 +173,7 @@ test('changing location isolates the edit and preserves operator location bounda
   const { person, personId, detailUrl } = await createPerson(manager, school);
   await useSession(page, operator);
   await page.goto(`/people?location_id=${school}`);
-  const location = page.getByRole('combobox', { name: '地点' });
+  const location = page.getByRole('combobox', { name: '拠点' });
   await expect(location).toHaveValue(office);
   await expect(location.locator('option')).toHaveCount(1);
 
@@ -192,8 +192,8 @@ test('changing location isolates the edit and preserves operator location bounda
   await location.selectOption(school);
   await expect(editButton(page, seededPerson)).toHaveCount(0);
   await editButton(page, personId).click();
-  const name = page.getByLabel('姓名');
-  const email = page.getByLabel('邮箱');
+  const name = page.getByLabel('氏名');
+  const email = page.getByLabel('メールアドレス');
   await expect(name).toHaveValue(person.person_name);
   await expect(email).toHaveValue(person.email);
 

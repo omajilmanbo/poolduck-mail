@@ -3,6 +3,8 @@
 import { FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiError,
+  apiErrorLabel,
+  scanActionSourceLabel,
   LicenseCheck,
   LocationItem,
   MailJobStatus,
@@ -37,9 +39,9 @@ function dateBoundary(value: string, endOfDay: boolean) {
 
 function getExportDateError({ createdFrom, createdTo }: HistoryFilters) {
   if (!createdFrom && !createdTo) return '';
-  if (!createdFrom || !createdTo) return '导出 CSV 需要同时填写起始日期和结束日期。';
+  if (!createdFrom || !createdTo) return 'CSVを出力するには開始日と終了日の両方を指定してください。';
   if (Date.parse(createdTo) - Date.parse(createdFrom) > MAX_EXPORT_DAYS * DAY_MS) {
-    return '导出时间范围必须为 31 天以内。';
+    return 'CSVの出力期間は31日以内にしてください。';
   }
   return '';
 }
@@ -95,7 +97,7 @@ export function historyItemToRecord(item: ScanHistoryItem): ScanRecord {
     sameActionWarning: item.same_action_warning,
     personName: item.person_name ?? '-',
     receivedAt: item.received_at,
-    failureMessage: item.mail_job?.error_message ?? undefined,
+    failureMessage: mailFailureLabel(item.mail_job?.error_message),
     canCancel: item.can_cancel,
     cancelUntil: item.cancel_until,
     canceledAt: item.canceled_at,
@@ -143,7 +145,7 @@ function formatDateTime(value?: string | null) {
 
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) {
-    return value;
+    return '-';
   }
 
   return date.toLocaleString('ja-JP', {
@@ -156,17 +158,36 @@ function formatDateTime(value?: string | null) {
 }
 
 function getFriendlyError(error: unknown) {
-  if (error instanceof ApiError) {
-    return error.message;
+  return error instanceof ApiError ? apiErrorLabel(error.status, error.code) : apiErrorLabel(500);
+}
+
+function licenseStatusLabel(status?: string) {
+  switch (status) {
+    case undefined: return '確認中';
+    case 'trial': return 'トライアル中';
+    case 'active': return '契約中';
+    case 'expired': return '期限切れ';
+    case 'suspended': return '利用停止中';
+    default: return '状態不明';
   }
-  if (error instanceof Error) {
-    return error.message;
+}
+
+// The history API supplies these reasons as text, without a separate error code.
+function mailFailureLabel(message?: string | null) {
+  const quota = 'メールの送信数または送信頻度が上限に達しました。';
+  switch (message) {
+    case '邮件服务因配额或频率限制拒绝了本次发送': return quota;
+    case '邮件服务因配额或频率限制拒绝了本次发送，等待自动重试': return quota + '自動再試行を待っています。';
+    case '邮件服务因配额或频率限制拒绝了本次发送，本次任务已停止重试': return quota + '再試行を終了しました。';
+    case '系统未通过邮件服务的发信认证，本次任务不会自动重试': return 'メール送信の認証に失敗しました。自動再試行は行いません。';
+    case '邮件服务已停止向该收件地址投递，本次任务不会自动重试': return 'この宛先への配信は停止されています。自動再試行は行いません。';
+    case 'Sandbox provider simulated failure': return 'テスト送信に失敗しました。';
+    default: return undefined;
   }
-  return '请求失败';
 }
 
 function HistoryExportButton({ label, locationId, filters, disabled, download }: {
-  label: '扫描' | '邮件';
+  label: 'スキャン' | 'メール';
   locationId: string;
   filters: HistoryFilters;
   disabled: boolean;
@@ -175,10 +196,10 @@ function HistoryExportButton({ label, locationId, filters, disabled, download }:
   const [status, setStatus] = useState<'idle' | 'exporting' | 'empty' | 'downloaded' | 'failed'>('idle');
   const messages = {
     idle: '',
-    exporting: `正在导出${label}记录…`,
-    empty: `没有可导出的${label}记录，CSV 仅含表头。`,
-    downloaded: `${label} CSV 已发起下载。`,
-    failed: `${label}导出失败，请再次点击“导出${label}”重试。`,
+    exporting: `${label}履歴のCSVを出力しています…`,
+    empty: `該当する${label}履歴がないため、CSVには見出しのみが含まれます。`,
+    downloaded: `${label}履歴のCSVのダウンロードを開始しました。`,
+    failed: `${label}履歴のCSVを出力できませんでした。もう一度お試しください。`,
   };
 
   async function handleExport() {
@@ -203,11 +224,11 @@ function HistoryExportButton({ label, locationId, filters, disabled, download }:
     <div>
       <button
         type="button"
-        className="rounded-md border border-slate-300 px-3 py-2 text-xs disabled:cursor-not-allowed disabled:text-slate-400"
+        className="rounded-md border border-slate-300 px-2 py-2 text-xs disabled:cursor-not-allowed disabled:text-slate-400 sm:px-3"
         disabled={disabled || status === 'exporting'}
         onClick={() => void handleExport()}
       >
-        导出{label}
+        {label}履歴をCSV出力
       </button>
       <p role="status" className={`mt-1 text-xs empty:mt-0 ${status === 'failed' ? 'text-red-700' : 'text-slate-600'}`}>
         {messages[status]}
@@ -279,7 +300,7 @@ export default function HomePage() {
   const manager = user?.role === 'tenant_manager';
   const people = !locationBlocked && peopleResult?.locationId === selectedLocationId ? peopleResult.items : [];
   const historyDateError = historyFrom && historyTo && historyFrom > historyTo
-    ? '起始日期不能晚于结束日期'
+    ? '開始日は終了日以前にしてください。'
     : '';
   const historyQuery = useMemo<ScanHistoryQuery>(() => ({
     cursor: historyCursors[historyPage],
@@ -339,7 +360,7 @@ export default function HomePage() {
     },
     [adjustmentAttempts, resetHistoryPage],
   );
-  const expireSession = useCallback(() => clearSession('登录已失效，请重新登录'), [clearSession]);
+  const expireSession = useCallback(() => clearSession(apiErrorLabel(401)), [clearSession]);
   const refreshDeviceHistory = useCallback(() => setHistoryRefreshKey(value => value + 1), []);
 
   const blockLocation = useCallback((locationId: string, status: 'checking' | 'denied') => {
@@ -407,7 +428,7 @@ export default function HomePage() {
       } catch (error) {
         if (requestId !== workspaceRequestId.current) return;
         if (error instanceof ApiError && error.status === 401) {
-          clearSession('登录已失效，请重新登录');
+          clearSession(apiErrorLabel(401));
           return;
         }
         setWorkspaceError(getFriendlyError(error));
@@ -453,7 +474,7 @@ export default function HomePage() {
         }
         if (requestId !== historyRequestId.current) return;
         if (error instanceof ApiError && error.status === 401) {
-          clearSession('登录已失效，请重新登录');
+          clearSession(apiErrorLabel(401));
           return;
         }
         setHistoryError(getFriendlyError(error));
@@ -511,7 +532,7 @@ export default function HomePage() {
           return;
         }
         if (error instanceof ApiError && error.status === 401) {
-          clearSession('登录已失效，请重新登录');
+          clearSession(apiErrorLabel(401));
           return;
         }
         setPeopleResult(null);
@@ -658,7 +679,7 @@ export default function HomePage() {
     } catch (error) {
       if (scanScope.current !== scope) return;
       if (error instanceof ApiError && error.status === 401) {
-        clearSession('登录已失效，请重新登录');
+        clearSession(apiErrorLabel(401));
         return;
       }
       setWorkspaceError(getFriendlyError(error));
@@ -700,13 +721,13 @@ export default function HomePage() {
       if (scanScope.current !== scope) return;
       setDetailId(current => current === record.scanEventId ? '' : current);
       if (error instanceof ApiError && error.status === 401) {
-        clearSession('登录已失效，请重新登录');
+        clearSession(apiErrorLabel(401));
         return;
       }
       setWorkspaceError(
         error instanceof ApiError && error.status === 409
-          ? '取消窗口已结束或发送已开始，正在刷新权威状态。'
-          : '取消结果未知，正在刷新权威状态。',
+          ? 'キャンセル期限が過ぎたか、送信が始まりました。最新の状態を確認しています。'
+          : 'キャンセル結果を確認できませんでした。最新の状態を確認しています。',
       );
       if (selectedLocationId) await loadHistory(token, selectedLocationId, activeHistoryQuery.current, true);
     } finally {
@@ -721,32 +742,33 @@ export default function HomePage() {
           <div className="grid w-full gap-8 lg:grid-cols-[1fr_420px]">
             <div className="self-center">
               <p className="text-sm font-semibold uppercase tracking-wide text-emerald-700">Poolduck Mail</p>
-              <h1 className="mt-3 max-w-2xl text-4xl font-semibold leading-tight">扫码邮件工作台</h1>
+              <h1 className="mt-3 max-w-2xl text-4xl font-semibold leading-tight">入退室メール通知</h1>
               <p className="mt-4 max-w-xl text-base leading-7 text-slate-600">
-                本地 MVP 黑盒验证入口，连接后端 sandbox provider，完成登录、location 选择、扫码记录和邮件发送触发。
+                ログインして拠点を選び、利用者の入室・退室コードをスキャンすると、入退室を記録してメールで通知します。
               </p>
               <a href="/help" target="_blank" rel="noopener noreferrer" className="mt-5 inline-flex rounded-md border border-emerald-700 px-4 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700">
-                使用手册（新标签页）
+                利用ガイド（新しいタブで開きます）
               </a>
             </div>
 
             <form onSubmit={handleLogin} className="rounded-md border border-slate-200 bg-white p-6 shadow-sm">
               <div className="mb-5">
-                <h2 className="text-xl font-semibold">登录</h2>
-                <p className="mt-1 text-sm text-slate-500">API: {api.baseUrl}</p>
+                <h2 className="text-xl font-semibold">ログイン</h2>
+                <p className="mt-1 text-sm text-slate-500">管理者はメールアドレス、オペレーターはユーザー名または登録済みのメールアドレスでログインしてください。</p>
               </div>
 
               <label className="mb-4 block text-sm font-medium">
-                tenant_code
+                テナントコード
                 <input
                   data-testid="tenant-code-input"
+                  title="テナントコードを半角英数字10文字で入力してください。"
                   disabled={!loginFormReady}
                   name="organization"
                   autoCapitalize="characters"
                   autoComplete="organization"
                   maxLength={10}
                   pattern="[0-9A-HJKMNP-TV-Z]{10}"
-                  placeholder="例如：10CA000001"
+                  placeholder="例：10CA000001"
                   value={tenantCode}
                   onChange={(event) =>
                     setTenantCode(event.target.value.toUpperCase())
@@ -757,7 +779,7 @@ export default function HomePage() {
               </label>
 
               <label className="mb-4 block text-sm font-medium">
-                用户名/邮箱
+                ユーザー名またはメールアドレス
                 <input
                   data-testid="identifier-input"
                   disabled={!loginFormReady}
@@ -772,7 +794,7 @@ export default function HomePage() {
               </label>
 
               <label className="mb-5 block text-sm font-medium">
-                password
+                パスワード
                 <input
                   data-testid="password-input"
                   disabled={!loginFormReady}
@@ -797,7 +819,7 @@ export default function HomePage() {
                 disabled={!loginFormReady || loginLoading}
                 className="w-full rounded-md bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-300"
               >
-                {loginLoading ? '登录中' : '进入工作台'}
+                {loginLoading ? 'ログイン中' : 'ログイン'}
               </button>
             </form>
           </div>
@@ -807,10 +829,10 @@ export default function HomePage() {
   }
 
   const reviewPanel = locationBlocked && <div className="flex flex-wrap items-center justify-between gap-2 p-4">
-    {locationReview?.status === 'checking' ? <p role="status" className="text-sm">正在重新核实地点权限…</p> : <>
+    {locationReview?.status === 'checking' ? <p role="status" className="text-sm">拠点の権限を再確認しています…</p> : <>
       <p role="alert" className="text-sm text-red-700">{locationReview?.status === 'denied'
-        ? `无权限查看此地点的${historyTab === 'manual' ? '补录记录' : '扫码记录'}` : '暂时无法核实地点权限。'}</p>
-      <button type="button" className={historyButtonClass} onClick={() => void verifyLocation(token, selectedLocationId)}>重新核实地点权限</button>
+        ? `この拠点の${historyTab === 'manual' ? '補記履歴' : 'スキャン履歴'}を閲覧する権限がありません。` : '現在、拠点の権限を確認できません。'}</p>
+      <button type="button" className={historyButtonClass} onClick={() => void verifyLocation(token, selectedLocationId)}>拠点の権限を再確認</button>
     </>}
   </div>;
 
@@ -821,27 +843,27 @@ export default function HomePage() {
           <div>
             <p className="text-sm font-semibold uppercase tracking-wide text-emerald-700">Poolduck Mail</p>
             <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-2">
-              <h1 className="text-2xl font-semibold">扫码工作台</h1>
+              <h1 className="text-2xl font-semibold">スキャン</h1>
               <a href="/help" target="_blank" rel="noopener noreferrer" className="rounded-md border border-emerald-700 px-3 py-2 text-sm font-medium text-emerald-800 hover:bg-emerald-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700">
-                使用手册
+                利用ガイド
               </a>
             </div>
           </div>
           <div className="ml-auto flex flex-wrap items-center justify-end gap-3 text-sm">
-            <span className="hidden text-slate-500 sm:inline">
-              {user?.username ?? user?.email ?? '已登录'}
+            <span className="hidden min-w-0 break-all text-slate-500 sm:inline">
+              {user?.username ?? user?.email ?? 'ログイン中'}
             </span>
             <a href="/people" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">
-              人员管理
+              利用者管理
             </a>
             {user && bulkMailSession === user && (
-              <a href="/bulk-mail" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">群发邮件</a>
+              <a href="/bulk-mail" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">一斉メール</a>
             )}
             {user?.role === 'tenant_manager' ? (
               <>
-                <a href="/users" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">用户管理</a>
-                <a href="/locations" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">地点管理</a>
-                <a href="/audit" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">操作记录</a>
+                <a href="/users" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">ユーザー管理</a>
+                <a href="/locations" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">拠点管理</a>
+                <a href="/audit" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">操作履歴</a>
               </>
             ) : null}
             <button
@@ -849,42 +871,41 @@ export default function HomePage() {
               onClick={() => void api.logout().finally(() => clearSession())}
               className="rounded-md border border-slate-300 bg-white px-3 py-2 font-medium hover:bg-slate-50"
             >
-              退出
+              ログアウト
             </button>
           </div>
         </div>
       </header>
 
       <section className="mx-auto grid max-w-7xl grid-cols-1 gap-5 px-6 py-6 lg:grid-cols-[340px_minmax(0,1fr)]">
-        <aside className="space-y-5">
+        <aside className="min-w-0 space-y-5">
           <section className="rounded-md border border-slate-200 bg-white p-4">
             <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2 className="text-base font-semibold">订阅状态</h2>
-                {user?.role === 'tenant_manager' && license?.plan ? (
-                  <p className="mt-1 text-sm text-slate-500">{license.plan}</p>
-                ) : null}
-              </div>
+              <h2 className="text-base font-semibold">契約状況</h2>
               <span
                 data-testid="license-status"
                 className={`rounded-md px-2 py-1 text-xs font-semibold ${
                   canSend ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'
                 }`}
               >
-                {license?.status ?? 'loading'}
+                {licenseStatusLabel(license?.status)}
               </span>
             </div>
             <dl className="mt-4 grid grid-cols-1 gap-3 text-sm">
               <div>
-                <dt className="text-slate-500">can_send</dt>
-                <dd className="font-semibold">{canSend ? 'true' : 'false'}</dd>
+                <dt className="text-slate-500">メール送信</dt>
+                <dd className="font-semibold">{canSend ? '送信可能' : '送信不可'}</dd>
               </div>
+              {manager && (license?.end_at || license?.expired_at) && <div>
+                <dt className="text-slate-500">有効期限</dt>
+                <dd className="font-semibold">{formatDateTime(license.end_at ?? license.expired_at)}</dd>
+              </div>}
             </dl>
           </section>
 
           <section className="rounded-md border border-slate-200 bg-white p-4">
             <label className="block text-sm font-semibold">
-              location
+              拠点
               <select
                 data-testid="location-select"
                 value={selectedLocationId}
@@ -903,7 +924,7 @@ export default function HomePage() {
               >
                 {locations.map((location) => (
                   <option key={location.location_id} value={location.location_id}>
-                    {location.location_name} / {location.location_code}{location.is_active ? '' : '（已停用）'}
+                    {location.location_name} / {location.location_code}{location.is_active ? '' : '（無効）'}
                   </option>
                 ))}
               </select>
@@ -911,32 +932,32 @@ export default function HomePage() {
           </section>
 
           <section className="rounded-md border border-slate-200 bg-white p-4">
-            <h2 className="text-base font-semibold">人员映射</h2>
+            <h2 className="text-base font-semibold">利用者一覧</h2>
             <div className="mt-3 max-h-80 overflow-auto">
-              <table className="w-full text-left text-sm">
+              <table className="w-full min-w-[18rem] text-left text-sm">
                 <thead className="sticky top-0 bg-white text-xs uppercase text-slate-500">
                   <tr>
-                    <th className="border-b border-slate-200 py-2 pr-2">姓名</th>
-                    <th className="border-b border-slate-200 py-2 pr-2">扫码</th>
-                    <th className="border-b border-slate-200 py-2">邮箱</th>
+                    <th className="border-b border-slate-200 py-2 pr-2">氏名</th>
+                    <th className="border-b border-slate-200 py-2 pr-2">利用者コード</th>
+                    <th className="border-b border-slate-200 py-2">メールアドレス</th>
                   </tr>
                 </thead>
                 <tbody>
                   {people.map((person) => (
                     <tr key={person.person_id}>
-                      <td className="border-b border-slate-100 py-2 pr-2">{person.person_name}</td>
+                      <td className="border-b border-slate-100 max-w-32 break-words py-2 pr-2">{person.person_name}</td>
                       <td className="border-b border-slate-100 py-2 pr-2 font-mono text-xs">{person.scan_code}</td>
-                      <td className="border-b border-slate-100 py-2 text-xs">{person.email_masked}</td>
+                      <td className="border-b border-slate-100 max-w-32 break-all py-2 text-xs">{person.email_masked}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
-              {!people.length ? <p className="py-4 text-sm text-slate-500">暂无映射</p> : null}
+              {!people.length ? <p className="py-4 text-sm text-slate-500">登録済みの利用者はいません</p> : null}
             </div>
           </section>
         </aside>
 
-        <section className="space-y-5">
+        <section className="min-w-0 space-y-5">
           {workspaceError ? (
             <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
               {workspaceError}
@@ -946,7 +967,7 @@ export default function HomePage() {
           <form onSubmit={handleScan} className="rounded-md border border-slate-200 bg-white p-4">
             <div className="flex flex-col gap-3 md:flex-row md:items-end">
               <label className="flex-1 text-sm font-semibold">
-                人员动作码
+                入退室コード
                 <input
                   data-testid="scan-code-input"
                   value={scanCode}
@@ -954,7 +975,7 @@ export default function HomePage() {
                   className="mt-2 w-full rounded-md border border-slate-300 px-3 py-3 font-mono text-base outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100"
                   disabled={!canScanHere || workspaceLoading}
                   autoFocus
-                  placeholder="E<person_code> 或 X<person_code>"
+                  placeholder="入退室コードをスキャン"
                 />
               </label>
               <button
@@ -963,26 +984,26 @@ export default function HomePage() {
                 disabled={!canScanHere || !scanCode.trim() || scanLoading || workspaceLoading}
                 className="rounded-md bg-emerald-700 px-5 py-3 text-sm font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-300"
               >
-                {scanLoading ? '提交中' : '提交扫码'}
+                {scanLoading ? '登録中' : 'スキャンを登録'}
               </button>
             </div>
             {!canSend && (license?.status === 'expired' || license?.status === 'suspended') ? (
               <p className="mt-3 text-sm text-red-700">
-                {license.status === 'expired' ? '订阅已过期' : '订阅已暂停'}
-                {'，扫码与发送入口已禁用。'}
-                {`请联系${user?.role === 'tenant_manager' ? '平台运营' : '租户管理员'}处理订阅状态。`}
+                {license.status === 'expired' ? '契約の有効期限が切れています。' : 'ご利用を停止しています。'}
+                {'スキャンとメール送信はできません。'}
+                {`${user?.role === 'tenant_manager' ? '運営窓口' : '管理者'}にお問い合わせください。`}
               </p>
             ) : null}
-            {selectedLocation && !selectedLocation.is_active && <p className="mt-3 text-sm text-slate-600">此地点已停用，可查看历史。</p>}
+            {selectedLocation && !selectedLocation.is_active && <p className="mt-3 text-sm text-slate-600">この拠点は無効です。履歴は閲覧できます。</p>}
             {scanWarning && (
               <p role="status" className="mt-3 text-sm text-amber-800">
-                本次已记录为{scanActionLabel(scanWarning.action)}，与前一次有效扫码相同，请核对动作码。
+                {scanActionLabel(scanWarning.action)}を記録しました。前回と同じ区分です。入退室コードを確認してください。
               </p>
             )}
           </form>
 
           <section className="rounded-md border border-slate-200 bg-white">
-            <div role="tablist" aria-label="扫码历史" className="flex gap-1 border-b border-slate-200 px-3 pt-2">
+            <div role="tablist" aria-label="スキャン履歴" className="flex gap-1 border-b border-slate-200 px-3 pt-2">
               {(['device', 'manual'] as const).map(tab => <button type="button" role="tab" key={tab} id={`history-tab-${tab}`}
                 aria-controls={`history-panel-${tab}`} aria-selected={historyTab === tab} tabIndex={historyTab === tab ? 0 : -1}
                 className={`rounded-t-md px-3 py-2 text-sm font-semibold ${historyTab === tab ? 'border-b-2 border-emerald-700 text-emerald-800' : 'text-slate-600 hover:bg-slate-50'}`}
@@ -994,7 +1015,7 @@ export default function HomePage() {
                   setDetailId('');
                   setHistoryTab(next);
                   document.getElementById(`history-tab-${next}`)?.focus();
-                }}>{tab === 'device' ? '设备扫码' : '漏扫补录'}</button>)}
+                }}>{tab === 'device' ? '端末スキャン' : 'スキャン漏れの補記'}</button>)}
             </div>
             <div id="history-panel-manual" role="tabpanel" aria-labelledby="history-tab-manual" hidden={historyTab !== 'manual'}>
               {historyTab === 'manual' && (locationBlocked ? reviewPanel : <MissingScanHistory key={`${selectedLocationId}:${user?.role}`} api={api} token={token}
@@ -1004,18 +1025,18 @@ export default function HomePage() {
             <div id="history-panel-device" role="tabpanel" aria-labelledby="history-tab-device" hidden={historyTab !== 'device'}>
             {locationBlocked ? historyTab === 'device' && reviewPanel : <>
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 px-4 py-3">
-              <h2 className="text-base font-semibold">扫码记录</h2>
+              <h2 className="text-base font-semibold">スキャン履歴</h2>
               {user?.role === 'tenant_manager' && selectedLocationId ? (
-                <div key={`${selectedLocationId}:${historyStatus}:${historyAction}:${historyFrom}:${historyTo}`} className="flex flex-wrap gap-2">
+                <div key={`${selectedLocationId}:${historyStatus}:${historyAction}:${historyFrom}:${historyTo}`} className="order-last flex flex-wrap gap-2 sm:order-none">
                   <HistoryExportButton
-                    label="扫描"
+                    label="スキャン"
                     locationId={selectedLocationId}
                     filters={historyQuery}
                     disabled={exportDisabled}
                     download={api.exportScanEvents}
                   />
                   <HistoryExportButton
-                    label="邮件"
+                    label="メール"
                     locationId={selectedLocationId}
                     filters={historyQuery}
                     disabled={exportDisabled}
@@ -1034,42 +1055,42 @@ export default function HomePage() {
                 }}
                 className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium hover:bg-slate-50 disabled:cursor-not-allowed disabled:text-slate-400"
               >
-                {historyLoading ? '加载中' : '刷新'}
+                {historyLoading ? '読み込み中' : '更新'}
               </button>
             </div>
-            <div className="grid gap-3 border-b border-slate-200 px-4 py-3 sm:grid-cols-2 lg:grid-cols-[repeat(4,minmax(0,1fr))_auto] lg:items-end">
-              <label className="text-sm font-medium">邮件状态
+            <div className="grid gap-3 border-b border-slate-200 px-4 py-3 sm:grid-cols-2 xl:grid-cols-[repeat(4,minmax(0,1fr))_auto] xl:items-end">
+              <label className="text-sm font-medium">メール送信状況
                 <select data-testid="history-status-filter" value={historyStatus} onChange={(event) => {
                   setHistoryStatus(event.target.value as MailJobStatus | '');
                   resetHistoryPage();
-                }} className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2">
-                  <option value="">全部状态</option>
+                }} className="mt-1 block w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 py-2">
+                  <option value="">すべての状態</option>
                   {(['waiting', 'queued', 'processing', 'sent', 'failed', 'canceled', 'delivery_unknown'] as const).map((status) => (
-                    <option key={status} value={status}>{mailStatusLabel(status)}（{status}）</option>
+                    <option key={status} value={status}>{mailStatusLabel(status)}</option>
                   ))}
                 </select>
               </label>
-              <label className="text-sm font-medium">动作
+              <label className="text-sm font-medium">入退室区分
                 <select data-testid="history-action-filter" value={historyAction} onChange={(event) => {
                   setHistoryAction(event.target.value as typeof historyAction);
                   resetHistoryPage();
-                }} className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2">
-                  <option value="">全部动作</option>
-                  <option value="entry">进入</option>
-                  <option value="exit">退出</option>
+                }} className="mt-1 block w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 py-2">
+                  <option value="">すべての区分</option>
+                  <option value="entry">入室</option>
+                  <option value="exit">退室</option>
                 </select>
               </label>
-              <label className="text-sm font-medium">起始日期
+              <label className="text-sm font-medium">開始日
                 <input data-testid="history-from-filter" type="date" value={historyFrom} onChange={(event) => {
                   setHistoryFrom(event.target.value);
                   resetHistoryPage();
-                }} className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2" />
+                }} className="mt-1 block w-full min-w-0 rounded-md border border-slate-300 px-2 py-2" />
               </label>
-              <label className="text-sm font-medium">结束日期
+              <label className="text-sm font-medium">終了日
                 <input data-testid="history-to-filter" type="date" value={historyTo} onChange={(event) => {
                   setHistoryTo(event.target.value);
                   resetHistoryPage();
-                }} className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2" />
+                }} className="mt-1 block w-full min-w-0 rounded-md border border-slate-300 px-2 py-2" />
               </label>
               <button type="button" data-testid="history-clear-filters" onClick={() => {
                 setHistoryStatus('');
@@ -1077,7 +1098,7 @@ export default function HomePage() {
                 setHistoryFrom('');
                 setHistoryTo('');
                 resetHistoryPage();
-              }} className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50">清除筛选</button>
+              }} className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50">絞り込みをクリア</button>
             </div>
             {historyError ? <p role="alert" className="px-4 py-3 text-sm text-red-700">{historyError}</p> : null}
             {historyTab === 'device' && detailId && !historyError && <DeviceScanDetail key={`${selectedLocationId}:${user?.role}:${detailId}`}
@@ -1087,25 +1108,32 @@ export default function HomePage() {
               <p role="status" className="px-4 py-2 text-sm text-red-700 empty:py-0">{exportDateError}</p>
             ) : null}
             <div className="overflow-x-auto">
-              <table aria-label="扫码记录" className="w-full min-w-[760px] text-left text-sm">
+              <table aria-label="スキャン履歴" className="w-full min-w-[736px] table-fixed text-left text-sm">
+                <colgroup>
+                  <col />
+                  <col className="w-32" />
+                  <col className="w-36" />
+                  <col className="w-32" />
+                  <col className="w-52" />
+                </colgroup>
                 <thead className="bg-slate-50 text-xs uppercase text-slate-500">
                   <tr>
-                    <th scope="col" className="px-4 py-3">人员名称</th>
-                    <th scope="col" className="px-4 py-3">scan_code</th>
-                    <th scope="col" className="px-4 py-3">动作</th>
-                    <th scope="col" className="px-4 py-3">时间</th>
-                    <th scope="col" className="px-4 py-3">状态</th>
+                    <th scope="col" className="px-4 py-3">利用者名</th>
+                    <th scope="col" className="px-4 py-3">利用者コード</th>
+                    <th scope="col" className="px-2 py-3">入退室区分</th>
+                    <th scope="col" className="px-2 py-3">日時</th>
+                    <th scope="col" className="px-4 py-3">送信状況</th>
                   </tr>
                 </thead>
                 <tbody>
                   {visibleRecords.map((record) => (
                     <tr key={record.scanEventId}>
-                      <td className="border-t border-slate-100 px-4 py-3">{record.personName}</td>
-                      <td className="border-t border-slate-100 px-4 py-3 font-mono text-xs">{record.scanCode}</td>
-                      <td className="border-t border-slate-100 px-4 py-3">
+                      <td className="break-words border-t border-slate-100 px-4 py-3">{record.personName}</td>
+                      <td className="border-t border-slate-100 break-all px-4 py-3 font-mono text-xs">{record.scanCode}</td>
+                      <td className="whitespace-normal break-words border-t border-slate-100 px-2 py-3">
                         <div data-testid="scan-action">
                         <span
-                          title={record.actionSource}
+                          title={scanActionSourceLabel(record.actionSource)}
                           className={`rounded-md px-2 py-1 text-xs font-semibold ${
                             record.effectiveAction === 'entry'
                               ? 'bg-sky-100 text-sky-800'
@@ -1114,16 +1142,16 @@ export default function HomePage() {
                                 : 'bg-slate-200 text-slate-700'
                           }`}
                         >
-                          {record.effectiveAction === null ? '无有效动作' : scanActionLabel(record.effectiveAction)}
+                          {record.effectiveAction === null ? '有効な記録なし' : scanActionLabel(record.effectiveAction)}
                         </span>
-                        {record.adjusted && <span className="ml-2 text-xs text-emerald-800">已更正</span>}
-                        {(record.adjusted || record.effectiveAction === null) && <p className="mt-1 text-xs text-slate-600">设备原始动作：{scanActionLabel(record.action)}</p>}
+                        {record.adjusted && <span className="ml-2 text-xs text-emerald-800">訂正済み</span>}
+                        {(record.adjusted || record.effectiveAction === null) && <p className="mt-1 text-xs text-slate-600">スキャン時の区分：{scanActionLabel(record.action)}</p>}
                         </div>
                         {record.sameActionWarning && (
                           <div className="mt-2 text-xs text-amber-800">
-                            <p>连续{scanActionLabel(record.effectiveAction ?? record.action)}，可能漏扫或选错动作码。</p>
+                            <p>{scanActionLabel(record.effectiveAction ?? record.action)}が続いています。スキャン漏れやコードの間違いがないか確認してください。</p>
                             <details>
-                              <summary className="cursor-pointer">{record.sameActionWarning.previous_adjustment_id ? '前一次有效动作（人工补录）' : '前一次有效扫码'}</summary>
+                              <summary className="cursor-pointer">{record.sameActionWarning.previous_adjustment_id ? '前回の記録（補記）' : '前回のスキャン'}</summary>
                               <time dateTime={record.sameActionWarning.previous_received_at}>
                                 {formatDateTime(record.sameActionWarning.previous_received_at)}
                               </time>
@@ -1131,7 +1159,7 @@ export default function HomePage() {
                           </div>
                         )}
                       </td>
-                      <td className="border-t border-slate-100 px-4 py-3 text-xs">{formatDateTime(record.receivedAt)}</td>
+                      <td className="border-t border-slate-100 px-2 py-3 text-xs">{formatDateTime(record.receivedAt)}</td>
                       <td className="border-t border-slate-100 px-4 py-3">
                         <span
                           data-testid="mail-status"
@@ -1145,11 +1173,11 @@ export default function HomePage() {
                         >
                           {mailStatusLabel(record.status)}
                         </span>
-                        {record.failureMessage && record.failureMessage !== '邮件发送失败' ? (
+                        {record.failureMessage ? (
                           <p className="mt-1 max-w-md break-words text-xs text-slate-500">{record.failureMessage}</p>
                         ) : null}
-                        <div className="mt-2">
-                          <button type="button" className={historyButtonClass} onClick={() => setDetailId(record.scanEventId)}>查看扫码详情</button>
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          <button type="button" className={historyButtonClass} onClick={() => setDetailId(record.scanEventId)}>スキャンの詳細を表示</button>
                           {record.status === 'waiting' ? (() => {
                             const remaining = cancellationSecondsRemaining(
                               record.cancelUntil,
@@ -1165,10 +1193,10 @@ export default function HomePage() {
                                 className="rounded-md border border-red-300 bg-white px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-400"
                               >
                                 {cancelingScanEventId === record.scanEventId
-                                  ? '取消中…'
+                                  ? 'キャンセル中…'
                                   : remaining > 0
-                                    ? `取消发送 (${remaining}s)`
-                                    : '窗口已结束'}
+                                    ? `送信をキャンセル（残り${remaining}秒）`
+                                    : 'キャンセル期限終了'}
                               </button>
                             );
                           })() : null}
@@ -1179,22 +1207,22 @@ export default function HomePage() {
                   {!visibleRecords.length && !historyError ? (
                     <tr>
                       <td colSpan={5} className="px-4 py-8 text-sm text-slate-500">
-                        {historyLoading ? '正在加载扫码记录…' : '暂无扫码记录'}
+                        {historyLoading ? 'スキャン履歴を読み込んでいます…' : 'スキャン履歴はありません'}
                       </td>
                     </tr>
                   ) : null}
                 </tbody>
               </table>
             </div>
-            <div className="flex items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-sm">
-              <button type="button" data-testid="history-previous" disabled={historyLoading || historyPage === 0} onClick={() => { setDetailId(''); setHistoryPage((page) => page - 1); }} className="rounded-md border border-slate-300 px-3 py-2 disabled:cursor-not-allowed disabled:text-slate-400">上一页</button>
-              <span>第 {historyPage + 1} 页 · 每页最多 {HISTORY_PAGE_SIZE} 条</span>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-sm">
+              <button type="button" data-testid="history-previous" disabled={historyLoading || historyPage === 0} onClick={() => { setDetailId(''); setHistoryPage((page) => page - 1); }} className="rounded-md border border-slate-300 px-3 py-2 disabled:cursor-not-allowed disabled:text-slate-400">前へ</button>
+              <span>{historyPage + 1}ページ目（最大{HISTORY_PAGE_SIZE}件）</span>
               <button type="button" data-testid="history-next" disabled={historyLoading || !!historyError || !historyNextCursor} onClick={() => {
                 if (!historyNextCursor) return;
                 setDetailId('');
                 setHistoryCursors((current) => [...current.slice(0, historyPage + 1), historyNextCursor]);
                 setHistoryPage((page) => page + 1);
-              }} className="rounded-md border border-slate-300 px-3 py-2 disabled:cursor-not-allowed disabled:text-slate-400">下一页</button>
+              }} className="rounded-md border border-slate-300 px-3 py-2 disabled:cursor-not-allowed disabled:text-slate-400">次へ</button>
             </div>
             </>}
             </div>

@@ -21,12 +21,12 @@ export default function RecipientTree({ locations, selected, onSelect }: Props) 
 
   return (
     <section aria-labelledby="bulk-recipients" className="min-w-0 rounded-lg border border-slate-200 bg-white p-5">
-      <h2 id="bulk-recipients" className="text-lg font-semibold">收件人</h2>
-      <p className="mt-1 text-sm text-slate-600">勾选地点可选中该地点全部可选人员。展开地点可逐人核对。</p>
+      <h2 id="bulk-recipients" className="text-lg font-semibold">宛先</h2>
+      <p className="mt-1 text-sm text-slate-600">拠点にチェックを入れると、その拠点の送信対象者を全員選択できます。拠点名を押すと利用者ごとに確認できます。</p>
       {locations.length > 0 && !hasRecipients && (
-        <p className="mt-4 text-sm text-slate-700">当前没有可选收件人。</p>
+        <p className="mt-4 text-sm text-slate-700">選択できる宛先はありません。</p>
       )}
-      {locations.length === 0 ? <p className="mt-5 text-sm text-slate-600">当前没有可选择的地点。</p> : (
+      {locations.length === 0 ? <p className="mt-5 text-sm text-slate-600">選択できる拠点はありません。</p> : (
         <ul className="mt-4 divide-y border-y border-slate-200">
           {locations.map(({ id, name, people }) => {
             const eligible = people.filter(p => p.eligibility === 'eligible');
@@ -35,7 +35,7 @@ export default function RecipientTree({ locations, selected, onSelect }: Props) 
             return (
               <li key={id}>
                 <div className="flex items-center gap-3">
-                  <input type="checkbox" aria-label={`选择${name}全部人员`} disabled={!eligible.length}
+                  <input type="checkbox" aria-label={`${name}の送信対象者を全員選択`} disabled={!eligible.length}
                     checked={eligible.length > 0 && count === eligible.length}
                     ref={(box) => { if (box) box.indeterminate = count > 0 && count < eligible.length; }}
                     onChange={(e) => onSelect(eligible, e.target.checked)}
@@ -44,7 +44,7 @@ export default function RecipientTree({ locations, selected, onSelect }: Props) 
                     className="flex flex-1 items-center gap-2 py-3 text-left font-medium">
                     <span aria-hidden className="w-3 text-xs text-slate-500">{open ? '▾' : '▸'}</span>{name}
                   </button>
-                  <span className="shrink-0 text-sm tabular-nums text-slate-500">已选 {count} / {eligible.length} 人</span>
+                  <span className="shrink-0 text-sm tabular-nums text-slate-500">{eligible.length}人中{count}人を選択</span>
                 </div>
                 {open && (
                   <ul className="mb-2 ml-7 border-l border-slate-200 pl-4 text-sm">
@@ -55,13 +55,13 @@ export default function RecipientTree({ locations, selected, onSelect }: Props) 
                             onChange={(e) => onSelect([person], e.target.checked)} className="size-4 accent-emerald-700" />
                           {person.name}
                           {person.eligibility !== 'eligible' && <span className="text-slate-600">
-                            {person.eligibility === 'opted_out' ? '已退订群发邮件'
-                              : person.eligibility === 'invalid_address' ? '邮箱地址无效' : '暂时无法核实收件资格'}
+                            {person.eligibility === 'opted_out' ? '一斉メールの配信停止済み'
+                              : person.eligibility === 'invalid_address' ? 'メールアドレスが無効です' : '送信対象かどうかを確認できません'}
                           </span>}
                         </label>
                       </li>
                     ))}
-                    {people.length === 0 && <li className="py-2 text-slate-500">暂无可选人员</li>}
+                    {people.length === 0 && <li className="py-2 text-slate-500">選択できる利用者はいません</li>}
                   </ul>
                 )}
               </li>

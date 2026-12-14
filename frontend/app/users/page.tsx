@@ -1,11 +1,11 @@
 'use client';
-
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   LocationItem,
   ManagedOperator,
   createApiClient,
 } from '../../src/api/client';
+import { managementError } from '../../src/codes/management-errors';
 
 const PASSWORD_PATTERN = /^(?=.*[A-Za-z])(?=.*\d).{8,}$/;
 const USERNAME_PATTERN = /^[a-z0-9](?:[a-z0-9._-]{1,30}[a-z0-9])?$/;
@@ -38,7 +38,7 @@ export function isValidOperatorUsername(username: string) {
 }
 
 function formatTime(value: string | null) {
-  return value ? new Date(value).toLocaleString() : '尚未登录';
+  return value ? new Date(value).toLocaleString('ja-JP') : 'ログイン履歴なし';
 }
 
 export default function UsersPage() {
@@ -85,7 +85,7 @@ export default function UsersPage() {
 
   const showError = useCallback((cause: unknown) => {
     setNotice('');
-    setError(cause instanceof Error ? cause.message : '请求失败');
+    setError(managementError(cause));
   }, []);
 
   useEffect(() => {
@@ -108,11 +108,11 @@ export default function UsersPage() {
     setError('');
     setNotice('');
     if (!isValidOperatorPassword(password)) {
-      setError('密码至少 8 位，并且必须同时包含英文字母和数字');
+      setError('パスワードは英字と数字を両方含む8文字以上で入力してください。');
       return;
     }
     if (!isValidOperatorUsername(username)) {
-      setError('用户名必须为 3–32 位小写字母、数字、点、下划线或连字符，且不能使用保留字');
+      setError('ユーザー名は半角英小文字・数字・ピリオド・アンダースコア・ハイフンで3～32文字にしてください。先頭と末尾は英数字にし、予約語は避けてください。');
       return;
     }
 
@@ -127,7 +127,7 @@ export default function UsersPage() {
       setUsername('');
       setEmail('');
       setPassword('');
-      setNotice('operator 已创建');
+      setNotice('オペレーターを追加しました。');
       await reload();
     } catch (cause) {
       showError(cause);
@@ -140,7 +140,7 @@ export default function UsersPage() {
     setError('');
     setNotice('');
     if (!isValidOperatorUsername(editingUsername)) {
-      setError('用户名必须为 3–32 位小写字母、数字、点、下划线或连字符，且不能使用保留字');
+      setError('ユーザー名は半角英小文字・数字・ピリオド・アンダースコア・ハイフンで3～32文字にしてください。先頭と末尾は英数字にし、予約語は避けてください。');
       return;
     }
     setBusy(true);
@@ -153,7 +153,7 @@ export default function UsersPage() {
       setEditingId('');
       setEditingUsername('');
       setEditingEmail('');
-      setNotice('登录身份已更新，旧会话已撤销');
+      setNotice('ログイン情報を更新しました。このユーザーはすべての端末からログアウトしました。');
       await reload();
     } catch (cause) {
       showError(cause);
@@ -166,7 +166,7 @@ export default function UsersPage() {
     const nextStatus = row.status === 'active' ? 'inactive' : 'active';
     if (
       nextStatus === 'inactive' &&
-      !window.confirm('停用后该 operator 的现有会话会立即失效。确认停用？')
+      !window.confirm('このオペレーターを停止しますか？すべての端末から直ちにログアウトします。')
     ) {
       return;
     }
@@ -176,7 +176,7 @@ export default function UsersPage() {
     setBusy(true);
     try {
       await api.updateUser(row.user_id, { status: nextStatus, role: 'operator' });
-      setNotice(nextStatus === 'inactive' ? 'operator 已停用' : 'operator 已启用');
+      setNotice(nextStatus === 'inactive' ? 'オペレーターを停止しました。' : 'オペレーターを有効にしました。');
       await reload();
     } catch (cause) {
       showError(cause);
@@ -190,10 +190,10 @@ export default function UsersPage() {
     setError('');
     setNotice('');
     if (!isValidOperatorPassword(resetPassword)) {
-      setError('密码至少 8 位，并且必须同时包含英文字母和数字');
+      setError('パスワードは英字と数字を両方含む8文字以上で入力してください。');
       return;
     }
-    if (!window.confirm('重置密码后该 operator 的现有会话会立即失效。确认重置？')) {
+    if (!window.confirm('パスワードをリセットしますか？このオペレーターはすべての端末から直ちにログアウトします。')) {
       return;
     }
 
@@ -202,7 +202,7 @@ export default function UsersPage() {
       await api.resetUserPassword(userId, resetPassword);
       setResetPassword('');
       setResettingId('');
-      setNotice('密码已重置，请通过安全渠道交付新密码');
+      setNotice('パスワードをリセットしました。新しいパスワードは安全な方法で本人にお知らせください。');
       await reload();
     } catch (cause) {
       showError(cause);
@@ -240,8 +240,8 @@ export default function UsersPage() {
     if (
       removedAssignments.length > 0 &&
       !window.confirm(
-        `撤销 ${removedAssignments.map((location) => location.location_name).join('、')} 后，` +
-          `${row.username} 对这些地点的新扫码、人员写入和历史请求会立即被拒绝。确认保存？`,
+        `${removedAssignments.map((location) => location.location_name).join('、')}へのアクセス権を取り消しますか？` +
+          `保存すると、${row.username} は対象の拠点でスキャン、利用者情報の登録・変更、履歴の閲覧が直ちにできなくなります。`,
       )
     ) {
       return;
@@ -263,8 +263,8 @@ export default function UsersPage() {
       setSelectedLocationIds([]);
       setNotice(
         removedAssignments.length > 0
-          ? '地点权限已更新；被撤销地点的后续请求会立即被拒绝'
-          : '地点权限已更新',
+          ? '拠点のアクセス権を更新しました。権限を取り消した拠点には直ちにアクセスできなくなります。'
+          : '拠点のアクセス権を更新しました。',
       );
     } catch (cause) {
       showError(cause);
@@ -274,7 +274,7 @@ export default function UsersPage() {
   }
 
   if (!authorized) {
-    return <main className="min-h-screen bg-stone-100 p-6">正在验证权限…</main>;
+    return <main className="min-h-screen bg-stone-100 p-6">権限を確認しています…</main>;
   }
 
   return (
@@ -282,13 +282,13 @@ export default function UsersPage() {
       <div className="mx-auto max-w-6xl space-y-5">
         <header className="flex items-center justify-between">
           <div>
-            <h1 className="text-2xl font-semibold">用户管理</h1>
-            <p className="mt-1 text-sm text-slate-500">仅管理当前租户的 operator 账号</p>
+            <h1 className="text-2xl font-semibold">ユーザー管理</h1>
+            <p className="mt-1 text-sm text-slate-500">このテナントのオペレーターアカウントのみ管理できます。</p>
           </div>
-          <a href="/" className="text-sm text-emerald-700">返回工作台</a>
+          <a href="/" className="text-sm text-emerald-700">ホームに戻る</a>
         </header>
 
-        {error ? (
+        {error && !assignmentEditingId ? (
           <p role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">
             {error}
           </p>
@@ -301,7 +301,7 @@ export default function UsersPage() {
 
         <form onSubmit={createOperator} className="grid gap-3 rounded-md border bg-white p-4 md:grid-cols-[1fr_1fr_1fr_auto_auto]">
           <label className="text-sm font-medium">
-            用户名
+            ユーザー名
             <input
               data-testid="create-user-username"
               type="text"
@@ -315,7 +315,7 @@ export default function UsersPage() {
             />
           </label>
           <label className="text-sm font-medium">
-            邮箱（可选）
+            メールアドレス（任意）
             <input
               data-testid="create-user-email"
               type="email"
@@ -327,7 +327,7 @@ export default function UsersPage() {
             />
           </label>
           <label className="text-sm font-medium">
-            初始密码
+            初期パスワード
             <input
               data-testid="create-user-password"
               type="password"
@@ -340,11 +340,11 @@ export default function UsersPage() {
             />
           </label>
           <label className="text-sm font-medium">
-            角色
+            役割
             <input
-              value="operator"
+              value="オペレーター"
               readOnly
-              aria-label="新用户角色"
+              aria-label="新規ユーザーの役割"
               className="mt-1 block w-full rounded border bg-slate-50 px-3 py-2 font-normal"
             />
           </label>
@@ -353,10 +353,10 @@ export default function UsersPage() {
             disabled={busy}
             className="self-end rounded bg-emerald-700 px-4 py-2 text-white disabled:bg-slate-300"
           >
-            创建 operator
+            オペレーターを追加
           </button>
           <p className="text-xs text-slate-500 md:col-span-5">
-            用户名在当前租户内唯一；密码至少 8 位且同时包含英文字母和数字。密码提交后不会保存或再次显示。
+            同じテナント内でユーザー名は重複できません。パスワードは英字と数字を両方含む8文字以上で設定してください。登録後、この画面でパスワードを再表示することはできません。
           </p>
         </form>
 
@@ -364,12 +364,12 @@ export default function UsersPage() {
           <table className="min-w-full text-left text-sm">
             <thead className="bg-slate-50">
               <tr>
-                <th className="p-3">用户名</th>
-                <th className="p-3">邮箱</th>
-                <th className="p-3">角色</th>
-                <th className="p-3">状态</th>
-                <th className="p-3">最后登录</th>
-                <th className="p-3">地点权限</th>
+                <th className="p-3">ユーザー名</th>
+                <th className="p-3">メールアドレス</th>
+                <th className="p-3">役割</th>
+                <th className="p-3">状態</th>
+                <th className="p-3">最終ログイン</th>
+                <th className="p-3">拠点のアクセス権</th>
                 <th className="p-3">操作</th>
               </tr>
             </thead>
@@ -379,7 +379,7 @@ export default function UsersPage() {
                   <td className="p-3">
                     {editingId === row.user_id ? (
                       <input
-                        aria-label="编辑用户名"
+                        aria-label="ユーザー名を編集"
                         type="text"
                         required
                         minLength={3}
@@ -393,17 +393,17 @@ export default function UsersPage() {
                   <td className="p-3">
                     {editingId === row.user_id ? (
                       <input
-                        aria-label="编辑邮箱"
+                        aria-label="メールアドレスを編集"
                         type="email"
                         maxLength={254}
                         value={editingEmail}
                         onChange={(event) => setEditingEmail(event.target.value)}
                         className="rounded border px-2 py-1"
                       />
-                    ) : row.email ?? '未绑定'}
+                    ) : row.email ?? '未登録'}
                   </td>
-                  <td className="p-3">{row.role}</td>
-                  <td className="p-3">{row.status === 'active' ? '启用' : '停用'}</td>
+                  <td className="p-3">オペレーター</td>
+                  <td className="p-3">{row.status === 'active' ? '有効' : '停止中'}</td>
                   <td className="p-3">{formatTime(row.last_login_at)}</td>
                   <td className="min-w-52 p-3">
                     {(assignments[row.user_id] ?? []).length > 0 ? (
@@ -418,12 +418,12 @@ export default function UsersPage() {
                             }`}
                           >
                             {location.location_name}
-                            {location.is_active ? '' : '（已停用）'}
+                            {location.is_active ? '' : '（停止中）'}
                           </span>
                         ))}
                       </div>
                     ) : (
-                      <span className="text-slate-500">未分配地点</span>
+                      <span className="text-slate-500">拠点の割り当てなし</span>
                     )}
                     <button
                       type="button"
@@ -431,7 +431,7 @@ export default function UsersPage() {
                       onClick={() => openAssignmentEditor(row)}
                       className="mt-2 text-emerald-700 disabled:text-slate-400"
                     >
-                      配置地点
+                      拠点を設定
                     </button>
                   </td>
                   <td className="min-w-80 p-3">
@@ -443,7 +443,7 @@ export default function UsersPage() {
                           onClick={() => void saveIdentity(row.user_id)}
                           className="mr-3 text-emerald-700"
                         >
-                          保存身份
+                          ログイン情報を保存
                         </button>
                         <button
                           type="button"
@@ -454,7 +454,7 @@ export default function UsersPage() {
                           }}
                           className="mr-3 text-slate-600"
                         >
-                          取消
+                          キャンセル
                         </button>
                       </>
                     ) : (
@@ -467,7 +467,7 @@ export default function UsersPage() {
                         }}
                         className="mr-3 text-emerald-700"
                       >
-                        修改身份
+                        ログイン情報を編集
                       </button>
                     )}
                     <button
@@ -476,7 +476,7 @@ export default function UsersPage() {
                       onClick={() => void changeStatus(row)}
                       className={`mr-3 ${row.status === 'active' ? 'text-red-700' : 'text-emerald-700'}`}
                     >
-                      {row.status === 'active' ? '停用' : '启用'}
+                      {row.status === 'active' ? '停止' : '有効にする'}
                     </button>
                     <button
                       type="button"
@@ -486,7 +486,7 @@ export default function UsersPage() {
                       }}
                       className="text-amber-700"
                     >
-                      重置密码
+                      パスワードをリセット
                     </button>
                     {resettingId === row.user_id ? (
                       <form
@@ -494,7 +494,7 @@ export default function UsersPage() {
                         className="mt-3 flex flex-wrap gap-2"
                       >
                         <input
-                          aria-label="新密码"
+                          aria-label="新しいパスワード"
                           type="password"
                           required
                           maxLength={128}
@@ -504,14 +504,14 @@ export default function UsersPage() {
                           className="rounded border px-2 py-1"
                         />
                         <button disabled={busy} className="rounded bg-amber-700 px-3 py-1 text-white">
-                          确认重置
+                          リセットを確定
                         </button>
                         <button
                           type="button"
                           onClick={() => { setResettingId(''); setResetPassword(''); }}
                           className="rounded border px-3 py-1"
                         >
-                          取消
+                          キャンセル
                         </button>
                       </form>
                     ) : null}
@@ -519,7 +519,7 @@ export default function UsersPage() {
                 </tr>
               ))}
               {rows.length === 0 ? (
-                <tr><td colSpan={7} className="p-6 text-center text-slate-500">暂无 operator</td></tr>
+                <tr><td colSpan={7} className="p-6 text-center text-slate-500">オペレーターは登録されていません。</td></tr>
               ) : null}
             </tbody>
           </table>
@@ -539,15 +539,16 @@ export default function UsersPage() {
               <section className="flex max-h-[calc(100dvh-1rem)] w-full max-w-lg flex-col overflow-hidden rounded-lg bg-white shadow-xl sm:max-h-[calc(100dvh-2rem)]">
                 <header className="shrink-0 px-4 pt-4 sm:px-5 sm:pt-5">
                   <h2 id="location-assignment-title" className="text-lg font-semibold">
-                    配置 {row.username} 的地点权限
+                    {row.username} の拠点別アクセス権
                   </h2>
                   <p className="mt-1 text-sm text-slate-600">
-                    仅可分配当前租户的启用地点。保存后，operator 的后续请求立即使用新权限。
+                    このテナントで有効な拠点のみ割り当てられます。保存するとオペレーターのアクセス権に直ちに反映されます。
                   </p>
+                  {error ? <p role="alert" className="mt-2 text-sm text-red-700">{error}</p> : null}
                 </header>
                 <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5">
                 <fieldset>
-                  <legend className="mb-2 text-sm font-medium">可分配地点</legend>
+                  <legend className="mb-2 text-sm font-medium">割り当て可能な拠点</legend>
                   <div
                     className="max-h-[min(40dvh,20rem)] space-y-2 overflow-y-auto overscroll-contain pr-1"
                     data-testid="assignable-location-list"
@@ -564,13 +565,13 @@ export default function UsersPage() {
                       </label>
                     ))}
                     {locations.every((location) => !location.is_active) ? (
-                      <p className="text-sm text-slate-500">当前没有可分配的启用地点。</p>
+                      <p className="text-sm text-slate-500">割り当てられる拠点がありません。</p>
                     ) : null}
                   </div>
                 </fieldset>
                 {inactiveLocations.length > 0 ? (
                   <div className="mt-4 rounded border border-slate-200 bg-slate-50 p-3 text-sm">
-                    <p className="font-medium">已停用地点（不可新增分配）</p>
+                    <p className="font-medium">停止中の拠点（割り当て不可）</p>
                     <ul className="mt-2 space-y-1 text-slate-600">
                       {inactiveLocations.map((location) => {
                         const isAssigned = currentAssignments.some(
@@ -579,7 +580,7 @@ export default function UsersPage() {
                         return (
                           <li key={location.location_id}>
                             {location.location_name}
-                            {isAssigned ? '：当前仍有旧分配，保存时将撤销' : ''}
+                            {isAssigned ? '（保存すると現在の割り当てが解除されます）' : ''}
                           </li>
                         );
                       })}
@@ -597,7 +598,7 @@ export default function UsersPage() {
                     }}
                     className="rounded border px-4 py-2"
                   >
-                    取消
+                    キャンセル
                   </button>
                   <button
                     type="button"
@@ -605,7 +606,7 @@ export default function UsersPage() {
                     onClick={() => void saveLocationAssignments(row)}
                     className="rounded bg-emerald-700 px-4 py-2 text-white disabled:bg-slate-300"
                   >
-                    保存地点权限
+                    アクセス権を保存
                   </button>
                 </footer>
               </section>

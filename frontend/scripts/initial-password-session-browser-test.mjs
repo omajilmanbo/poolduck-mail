@@ -122,21 +122,21 @@ try {
       const pageA = await a.newPage();
       const pageB = await b.newPage();
       await login(pageA, temp);
-      await pageA.getByRole('heading', { name: '首次登录修改密码' }).waitFor();
+      await pageA.getByRole('heading', { name: '初回ログイン時のパスワード変更' }).waitFor();
       await login(pageB, temp);
-      await pageB.getByRole('heading', { name: '首次登录修改密码' }).waitFor();
+      await pageB.getByRole('heading', { name: '初回ログイン時のパスワード変更' }).waitFor();
       const beforeA = await a.cookies(apiBase);
       const beforeB = await b.cookies(apiBase);
       assert.notEqual(beforeA.find(c => c.name === 'poolduck_access')?.value,
         beforeB.find(c => c.name === 'poolduck_access')?.value);
-      await pageA.getByLabel('新密码').fill(next);
-      await pageA.getByLabel('再次输入').fill(next);
-      await pageA.getByRole('button', { name: '修改并重新登录' }).click();
+      await pageA.getByLabel('新しいパスワード').fill(next);
+      await pageA.getByLabel('確認用パスワード').fill(next);
+      await pageA.getByRole('button', { name: '変更して再ログイン' }).click();
       await pageA.getByTestId('tenant-code-input').waitFor();
       await pageB.reload();
       await pageB.getByTestId('tenant-code-input').waitFor();
       await login(pageB, next);
-      await pageB.getByRole('heading', { name: '扫码工作台' }).waitFor();
+      await pageB.getByRole('heading', { name: 'スキャン', exact: true }).waitFor();
       console.log('PASS: two isolated Chrome contexts logged in; first password changed in A; B reloaded to login; B logged in with new password');
       await a.close();
       await b.close();

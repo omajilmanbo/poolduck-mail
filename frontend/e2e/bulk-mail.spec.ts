@@ -18,30 +18,30 @@ test('operator confirms three people as one group and reads both history panels'
   await page.getByTestId('identifier-input').fill('bulk-operator');
   await page.getByTestId('password-input').fill(password);
   await page.getByTestId('login-submit').click();
-  await page.getByRole('link', { name: '群发邮件' }).click();
+  await page.getByRole('link', { name: '一斉メール' }).click();
 
-  const pine = page.getByRole('checkbox', { name: '选择松馆全部人员' });
+  const pine = page.getByRole('checkbox', { name: '松馆の送信対象者を全員選択' });
   await expect(pine).not.toBeChecked();
   await expect(page.getByText('梅馆')).toHaveCount(0);
   await expect(page.getByText('旧馆')).toHaveCount(0);
   await page.getByRole('button', { name: '松馆' }).click();
   await expect(page.getByRole('checkbox', { name: /已退订人员/ })).toBeDisabled();
-  await expect(page.getByText('已选 0 / 2 人')).toBeVisible();
+  await expect(page.getByText('2人中0人を選択')).toBeVisible();
   await pine.check();
-  await expect(page.getByText('已选 2 / 2 人')).toBeVisible();
-  await page.getByRole('checkbox', { name: '选择竹馆全部人员' }).check();
-  await page.getByLabel('标题', { exact: true }).fill('周五接待时间');
-  await page.getByLabel('正文', { exact: true }).fill('周五下午两点开始。\n请从东门进入。');
-  await page.getByRole('button', { name: '确认并发送' }).click();
+  await expect(page.getByText('2人中2人を選択')).toBeVisible();
+  await page.getByRole('checkbox', { name: '竹馆の送信対象者を全員選択' }).check();
+  await page.getByLabel('件名', { exact: true }).fill('周五接待时间');
+  await page.getByLabel('本文', { exact: true }).fill('周五下午两点开始。\n请从东门进入。');
+  await page.getByRole('button', { name: '送信内容を確認' }).click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog).toContainText('2 个地点 · 3 人 · 2 个收件地址');
+  await expect(dialog).toContainText('2拠点・3人・2件のメールアドレス');
   await expect(dialog).toContainText('周五接待时间');
   await expect(dialog).toContainText('请从东门进入。');
-  await dialog.getByRole('button', { name: '返回修改' }).click();
+  await dialog.getByRole('button', { name: '編集に戻る' }).click();
   expect(fixture('inspect', tenantCode)).toEqual({ batches: 0, scanEvents: 0, scanJobs: 0 });
-  await page.getByRole('button', { name: '确认并发送' }).click();
+  await page.getByRole('button', { name: '送信内容を確認' }).click();
   const confirmation = page.waitForResponse(r => r.url().endsWith('/bulk-mail/confirm') && r.request().method() === 'POST');
-  await dialog.getByRole('button', { name: '提交群发' }).click();
+  await dialog.getByRole('button', { name: '一斉送信する' }).click();
   const response = await confirmation;
   expect(response.ok()).toBeTruthy();
   const { id } = await response.json() as { id: string };
@@ -56,14 +56,14 @@ test('operator confirms three people as one group and reads both history panels'
     attempts: [{ targets: 2, accepted: failed ? 0 : 2, status: failed ? 'temporary_rejection' : 'accepted' }],
   });
   await page.reload();
-  const history = page.getByRole('table', { name: '发送记录' });
-  await expect(history.getByRole('columnheader')).toHaveText(['日期', '收件人', '邮件内容']);
+  const history = page.getByRole('table', { name: '送信履歴' });
+  await expect(history.getByRole('columnheader')).toHaveText(['日付', '宛先', 'メール内容']);
   await expect(history.getByText('周五接待时间')).toHaveCount(0);
-  await history.getByRole('button', { name: '收件人' }).click();
-  await history.getByRole('button', { name: '邮件内容' }).click();
+  await history.getByRole('button', { name: '宛先' }).click();
+  await history.getByRole('button', { name: 'メール内容' }).click();
   await expect(history).toContainText('甲三');
-  await expect(history).toContainText('共享地址');
-  await history.getByRole('button', { name: '收件人' }).click();
+  await expect(history).toContainText('共有アドレス');
+  await history.getByRole('button', { name: '宛先' }).click();
   await expect(history.getByText('甲三')).toHaveCount(0);
   await expect(history).toContainText('周五接待时间');
   await expect(history).toContainText('请从东门进入。');
@@ -73,10 +73,10 @@ test('operator confirms three people as one group and reads both history panels'
     // must still leave the old waiting batch accessible from its own record.
     await expect(stop).toBeVisible();
     await pine.check();
-    await page.getByLabel('标题', { exact: true }).fill('另一个草稿');
-    await page.getByLabel('正文', { exact: true }).fill('新草稿仍待确认。');
-    await page.getByRole('button', { name: '确认并发送' }).click();
-    await dialog.getByRole('button', { name: '返回修改' }).click();
+    await page.getByLabel('件名', { exact: true }).fill('另一个草稿');
+    await page.getByLabel('本文', { exact: true }).fill('新草稿仍待确认。');
+    await page.getByRole('button', { name: '送信内容を確認' }).click();
+    await dialog.getByRole('button', { name: '編集に戻る' }).click();
     await stop.click();
     await expect(stop).toHaveCount(0);
     expect(fixture('inspect', tenantCode, id)).toMatchObject({
@@ -123,7 +123,7 @@ test('operator confirms three people as one group and reads both history panels'
   }
   fixture('revoke', tenantCode);
   await page.reload();
-  await expect(page.getByText('暂无发送记录。')).toBeVisible();
+  await expect(page.getByText('送信履歴はありません。')).toBeVisible();
   for (const detail of ['recipients', 'content']) {
     expect((await page.request.get(api + '/api/bulk-mail/records/' + id + '/' + detail)).status()).toBe(404);
   }

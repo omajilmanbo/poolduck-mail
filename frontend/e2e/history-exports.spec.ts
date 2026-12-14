@@ -45,13 +45,13 @@ async function mockWorkspace(page: Page, role = 'tenant_manager') {
 
 const exports = [
   {
-    label: '扫描',
+    label: 'スキャン',
     resource: 'scan-events',
     header: '"received_at","location","person_code","person_name","action","action_source","status","effective_status","canceled_at","mail_job_id","effective_action"',
     row: '"2026-11-19T00:00:00Z","Synthetic Office","01K0ABC80001","Synthetic Person","entry","person_action_code","sent","active","","mail-1","entry"',
   },
   {
-    label: '邮件',
+    label: 'メール',
     resource: 'mail-jobs',
     header: '"created_at","mail_job_id","tenant","location","person_name","person_code","action","email_masked","status","sent_at"',
     row: '"2026-11-19T00:00:00Z","mail-1","Synthetic Tenant","Synthetic Office","Synthetic Person","01K0ABC80001","entry","s***c@example.local","sent","2026-11-19T00:01:00Z"',
@@ -89,11 +89,11 @@ for (const { label, resource, header, row } of exports) {
     await page.goto('/');
     await page.getByTestId('location-select').selectOption(exportLocation);
     await page.getByTestId('history-status-filter').selectOption('sent');
-    await expect(page.getByText('暂无扫码记录')).toBeVisible();
-    const button = page.getByRole('button', { name: '导出' + label, exact: true });
-    const empty = page.getByRole('status').filter({ hasText: '没有可导出的' + label + '记录，CSV 仅含表头。' });
-    const failed = page.getByRole('status').filter({ hasText: label + '导出失败，请再次点击“导出' + label + '”重试。' });
-    const success = page.getByRole('status').filter({ hasText: label + ' CSV 已发起下载。' });
+    await expect(page.getByText('スキャン履歴はありません')).toBeVisible();
+    const button = page.getByRole('button', { name: label + '履歴をCSV出力', exact: true });
+    const empty = page.getByRole('status').filter({ hasText: '該当する' + label + '履歴がないため、CSVには見出しのみが含まれます。' });
+    const failed = page.getByRole('status').filter({ hasText: label + '履歴のCSVを出力できませんでした。もう一度お試しください。' });
+    const success = page.getByRole('status').filter({ hasText: label + '履歴のCSVのダウンロードを開始しました。' });
     await expect(empty).toHaveCount(0);
 
     const emptyDownload = page.waitForEvent('download');
@@ -116,7 +116,7 @@ for (const { label, resource, header, row } of exports) {
     await button.click();
     await expect(success).toBeVisible();
     await expect(failed).toHaveCount(0);
-    await expect(page.getByText('暂无扫码记录')).toBeVisible();
+    await expect(page.getByText('スキャン履歴はありません')).toBeVisible();
     const dataFile = await retryDownload;
     expect(dataFile.suggestedFilename()).toBe(resource + '.csv');
     expect(await readFile(await dataFile.path())).toEqual(Buffer.from(nonEmptyCsv));
@@ -205,8 +205,8 @@ test('filters device rows and both CSVs across pages by location, status, action
   await page.getByTestId('history-from-filter').fill('2026-11-18');
   await page.getByTestId('history-to-filter').fill('2026-11-18');
 
-  const table = page.getByRole('table', { name: '扫码记录' });
-  const action = page.getByRole('combobox', { name: '动作', exact: true });
+  const table = page.getByRole('table', { name: 'スキャン履歴' });
+  const action = page.getByRole('combobox', { name: '入退室区分', exact: true });
   await expect(action).toHaveValue('');
   for (const control of [action, page.getByTestId('history-status-filter'), page.getByTestId('history-clear-filters')]) {
     const bounds = await control.boundingBox();
@@ -216,9 +216,9 @@ test('filters device rows and both CSVs across pages by location, status, action
   }
   await page.getByTestId('history-next').click();
   await expect(table.getByText('entry-only')).toBeVisible();
-  await action.selectOption({ label: '退出' });
-  await expect(page.getByText(/第 1 页/)).toBeVisible();
-  await expect(table.getByText('离开', { exact: true })).toHaveCount(25);
+  await action.selectOption({ label: '退室' });
+  await expect(page.getByText(/1ページ目/)).toBeVisible();
+  await expect(table.getByText('退室', { exact: true })).toHaveCount(25);
   await page.getByTestId('history-refresh').click();
   await expect(table.getByText('matching-0')).toBeVisible();
   const files: string[][] = [];
@@ -226,7 +226,7 @@ test('filters device rows and both CSVs across pages by location, status, action
     await expect(table.getByRole('row')).toHaveCount(rowCount);
     for (const { label, resource } of exports) {
       const download = page.waitForEvent('download');
-      await page.getByRole('button', { name: '导出' + label, exact: true }).click();
+      await page.getByRole('button', { name: label + '履歴をCSV出力', exact: true }).click();
       const file = await download;
       expect(file.suggestedFilename()).toBe(resource + '.csv');
       const contents = await readFile(await file.path(), 'utf8');
@@ -240,7 +240,7 @@ test('filters device rows and both CSVs across pages by location, status, action
   expect(files).toEqual(Array.from({ length: 4 }, () => expectedRows));
   const expectedQuery = { location_id: exportLocation, action: 'exit', status: 'sent', created_from: createdFrom, created_to: createdTo };
   expect(requests).toEqual(Array.from({ length: 4 }, () => expectedQuery));
-  await action.selectOption({ label: '进入' });
+  await action.selectOption({ label: '入室' });
   await expect(table.getByRole('row')).toHaveCount(2);
   await expect(table.getByText('entry-only')).toBeVisible();
   await page.getByTestId('history-clear-filters').click();
@@ -256,28 +256,28 @@ test('explains incomplete, inverted and over-limit export dates', async ({ page 
     return route.fulfill({ contentType: 'text/csv; charset=utf-8', body: '\uFEFF"id"' });
   });
   await page.goto('/');
-  const buttons = page.getByRole('button', { name: /^导出(?:扫描|邮件)$/ });
+  const buttons = page.getByRole('button', { name: /^(?:スキャン|メール)履歴をCSV出力$/ });
   const from = page.getByTestId('history-from-filter');
   const to = page.getByTestId('history-to-filter');
   await expect(buttons).toHaveCount(2);
 
   await to.fill('2026-11-01');
-  await expect(page.getByRole('status').filter({ hasText: '导出 CSV 需要同时填写起始日期和结束日期。' })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: 'CSVを出力するには開始日と終了日の両方を指定してください。' })).toBeVisible();
   await expect(buttons.first()).toBeDisabled();
   await expect(buttons.last()).toBeDisabled();
 
   await from.fill('2026-10-01');
-  await expect(page.getByRole('status').filter({ hasText: '导出时间范围必须为 31 天以内。' })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: 'CSVの出力期間は31日以内にしてください。' })).toBeVisible();
   await expect(buttons.first()).toBeDisabled();
   await expect(buttons.last()).toBeDisabled();
 
   await from.fill('2026-11-02');
-  await expect(page.getByRole('alert').filter({ hasText: '起始日期不能晚于结束日期' })).toBeVisible();
+  await expect(page.getByRole('alert').filter({ hasText: '開始日は終了日以前にしてください。' })).toBeVisible();
   await expect(buttons.first()).toBeDisabled();
   await expect(buttons.last()).toBeDisabled();
 
   await to.clear();
-  await expect(page.getByRole('status').filter({ hasText: '导出 CSV 需要同时填写起始日期和结束日期。' })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: 'CSVを出力するには開始日と終了日の両方を指定してください。' })).toBeVisible();
   await expect(buttons.first()).toBeDisabled();
   await expect(buttons.last()).toBeDisabled();
   expect(requests).toHaveLength(0);
@@ -295,9 +295,9 @@ test('explains incomplete, inverted and over-limit export dates', async ({ page 
 test('operator can view history but has neither CSV export button', async ({ page }) => {
   await mockWorkspace(page, 'operator');
   await page.goto('/');
-  await expect(page.getByText('暂无扫码记录')).toBeVisible();
-  await expect(page.getByRole('button', { name: '导出扫描' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '导出邮件' })).toHaveCount(0);
+  await expect(page.getByText('スキャン履歴はありません')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'スキャン履歴をCSV出力' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'メール履歴をCSV出力' })).toHaveCount(0);
 });
 
 for (const role of ['operator', 'tenant_manager']) {
@@ -324,13 +324,14 @@ for (const role of ['operator', 'tenant_manager']) {
     };
     const generic = row('Synthetic generic', 'failed', '邮件发送失败');
     const waiting = row('Synthetic waiting', 'waiting', null);
-    const items = [sent, failed, generic, waiting];
+    const longName = '長い利用者名' + 'Synthetic'.repeat(12);
+    const items = [sent, failed, generic, waiting, row(longName, 'sent', null)];
 
     await page.clock.setFixedTime(new Date(now));
     await mockWorkspace(page, role);
     await page.goto('/');
-    const table = page.getByRole('table', { name: '扫码记录' });
-    await expect(table.getByRole('cell', { name: '暂无扫码记录' })).toHaveAttribute('colspan', '5');
+    const table = page.getByRole('table', { name: 'スキャン履歴' });
+    await expect(table.getByRole('cell', { name: 'スキャン履歴はありません' })).toHaveAttribute('colspan', '5');
     await page.route(url => url.pathname === '/api/scan-events', route =>
       route.fulfill({ json: { items, next_cursor: null } }));
     await page.route(url => url.pathname === '/api/scan-events/' + encodeURIComponent(sent.scan_event_id), route =>
@@ -345,31 +346,54 @@ for (const role of ['operator', 'tenant_manager']) {
     });
 
     await page.getByTestId('history-refresh').click();
-    await expect(table.getByRole('columnheader')).toHaveText(['人员名称', 'scan_code', '动作', '时间', '状态']);
-    await expect(table.getByRole('cell', { name: '01K0ABC80001', exact: true })).toHaveCount(4);
+    await expect(table.getByRole('columnheader')).toHaveText(['利用者名', '利用者コード', '入退室区分', '日時', '送信状況']);
+    await expect(table.getByRole('cell', { name: '01K0ABC80001', exact: true })).toHaveCount(5);
     const sentRow = table.getByRole('row', { name: /Synthetic sent/ });
     const failedRow = table.getByRole('row', { name: /Synthetic failed/ });
     const waitingRow = table.getByRole('row', { name: /Synthetic waiting/ });
-    await expect(sentRow.getByTestId('mail-status')).toHaveText('已发送');
-    await expect(failedRow.getByTestId('mail-status')).toHaveText('发送失败');
-    await expect(failedRow.getByRole('cell', { name: /发送失败/ })).toContainText(reason);
-    await expect(table.getByRole('row', { name: /Synthetic generic/ }).getByTestId('mail-status')).toHaveText('发送失败');
-    await sentRow.getByText('前一次有效扫码', { exact: true }).click();
-    await failedRow.getByText('前一次有效动作（人工补录）', { exact: true }).click();
-    await expect(sentRow).toContainText('连续进入，可能漏扫或选错动作码。');
-    await expect(failedRow).toContainText('连续进入，可能漏扫或选错动作码。');
+    await expect(sentRow.getByTestId('mail-status')).toHaveText('送信済み');
+    await expect(failedRow.getByTestId('mail-status')).toHaveText('送信失敗');
+    await expect(failedRow.getByRole('cell', { name: /送信失敗/ })).toContainText('メール送信の認証に失敗しました。自動再試行は行いません。');
+    await expect(table).not.toContainText(reason);
+    await expect(table.getByRole('row', { name: /Synthetic generic/ }).getByTestId('mail-status')).toHaveText('送信失敗');
+    await sentRow.getByText('前回のスキャン', { exact: true }).click();
+    await failedRow.getByText('前回の記録（補記）', { exact: true }).click();
+    await expect(sentRow).toContainText('入室が続いています。スキャン漏れやコードの間違いがないか確認してください。');
+    await expect(failedRow).toContainText('入室が続いています。スキャン漏れやコードの間違いがないか確認してください。');
     await expect(sentRow.locator('time')).toHaveAttribute('datetime', deviceTime);
     await expect(failedRow.locator('time')).toHaveAttribute('datetime', manualTime);
     await expect(sentRow.locator('time')).toBeVisible();
     await expect(failedRow.locator('time')).toBeVisible();
     await expect(table).not.toContainText(/synthetic-(mail|previous)-|邮件发送失败/);
-    await sentRow.getByRole('button', { name: '查看扫码详情' }).click();
-    const detail = page.getByRole('region', { name: '扫码详情' });
-    await expect(detail.getByText('邮件动作快照')).toBeVisible();
-    await detail.getByRole('button', { name: '关闭详情' }).click();
+    await expect(table.getByText(longName)).toBeVisible();
+    await expect(sentRow.getByTestId('scan-action').locator('[title]')).toHaveAttribute('title', '入退室コードのスキャン');
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      const layout = await table.evaluate((element: HTMLTableElement) => {
+        const cells = element.rows[1].cells;
+        const warning = cells[2].querySelector('p')!;
+        return {
+          actionWidth: cells[2].offsetWidth,
+          timeWidth: cells[3].offsetWidth,
+          warningLines: warning.offsetHeight / parseFloat(getComputedStyle(warning).lineHeight),
+          overflow: Array.from(element.querySelectorAll('td, p')).some(cell => cell.scrollWidth > cell.clientWidth),
+          scrolls: element.scrollWidth > element.parentElement!.clientWidth,
+        };
+      });
+      expect(layout.actionWidth).toBeLessThanOrEqual(160);
+      expect(layout.timeWidth).toBeGreaterThanOrEqual(120);
+      expect(layout.warningLines).toBeGreaterThan(1);
+      expect(layout.overflow).toBe(false);
+      expect(layout.scrolls).toBe(width === 390);
+    }
+    await sentRow.getByRole('button', { name: 'スキャンの詳細を表示' }).click();
+    const detail = page.getByRole('region', { name: 'スキャンの詳細' });
+    await expect(detail.getByText('メールに記載された入退室区分')).toBeVisible();
+    await detail.getByRole('button', { name: '詳細を閉じる' }).click();
     await expect(detail).toHaveCount(0);
-    await waitingRow.getByRole('button', { name: /取消发送/ }).click();
-    await expect(waitingRow.getByTestId('mail-status')).toHaveText('已取消');
+    await waitingRow.getByRole('button', { name: /送信をキャンセル/ }).click();
+    await expect(waitingRow.getByTestId('mail-status')).toHaveText('キャンセル済み');
   });
 }
 
@@ -399,19 +423,19 @@ test('manual occurrence uses its own JST dates and the device CSV keeps all 11 c
   await page.goto('/');
   await page.getByTestId('history-from-filter').fill('2026-11-18');
   await page.getByTestId('history-to-filter').fill('2026-11-18');
-  await page.getByRole('tab', { name: '漏扫补录' }).click();
-  await page.getByLabel('发生起始日期').fill('2026-11-18');
-  await page.getByLabel('发生结束日期').fill('2026-11-18');
+  await page.getByRole('tab', { name: 'スキャン漏れの補記' }).click();
+  await page.getByLabel('入退室日（開始）').fill('2026-11-18');
+  await page.getByLabel('入退室日（終了）').fill('2026-11-18');
   await expect(page.getByText('Synthetic Manual Only')).toBeVisible();
   await expect.poll(() => occurrences.at(-1)).toEqual({
     location_id: firstLocation, limit: '25', occurred_from: '2026-11-17T15:00:00.000Z', occurred_before: '2026-11-18T15:00:00.000Z',
   });
-  await expect(page.getByRole('button', { name: /导出/ })).toHaveCount(0);
-  await expect(page.getByLabel('邮件状态')).toBeHidden();
+  await expect(page.getByRole('button', { name: /CSV出力/ })).toHaveCount(0);
+  await expect(page.getByLabel('メール送信状況')).toBeHidden();
 
-  await page.getByRole('tab', { name: '设备扫码' }).click();
+  await page.getByRole('tab', { name: '端末スキャン' }).click();
   const download = page.waitForEvent('download');
-  await page.getByRole('button', { name: '导出扫描' }).click();
+  await page.getByRole('button', { name: 'スキャン履歴をCSV出力' }).click();
   expect(await readFile(await (await download).path())).toEqual(Buffer.from(deviceCsv));
   expect(exportsRequested).toEqual([{
     location_id: firstLocation, created_from: '2026-11-17T15:00:00.000Z', created_to: '2026-11-18T14:59:59.999Z',
@@ -425,10 +449,10 @@ test.describe('manual history on a midnight daylight-saving transition', () => {
     await mockWorkspace(page, 'operator');
     await page.route('**/api/scan-adjustments/missing?*', route => route.fulfill({ json: emptyHistory }));
     await page.goto('/');
-    await page.getByRole('tab', { name: '漏扫补录' }).click();
-    await page.getByLabel('发生起始日期').fill('2024-09-08');
+    await page.getByRole('tab', { name: 'スキャン漏れの補記' }).click();
+    await page.getByLabel('入退室日（開始）').fill('2024-09-08');
     const query = page.waitForRequest(request => new URL(request.url()).searchParams.has('occurred_before'));
-    await page.getByLabel('发生结束日期').fill('2024-09-08');
+    await page.getByLabel('入退室日（終了）').fill('2024-09-08');
     expect(Object.fromEntries(new URL((await query).url()).searchParams)).toEqual({
       location_id: firstLocation, limit: '25', occurred_from: '2024-09-08T04:00:00.000Z', occurred_before: '2024-09-09T03:00:00.000Z',
     });
@@ -455,24 +479,24 @@ test.describe('manual scan at a repeated local time', () => {
       adjustment_id: route.request().url().split('/').at(-1), location_id: firstLocation, occurred_at: instants.at(-1), effective_action: 'entry',
     } }));
     await page.goto('/');
-    await page.getByRole('tab', { name: '漏扫补录' }).click();
+    await page.getByRole('tab', { name: 'スキャン漏れの補記' }).click();
     for (const offset of ['UTC-04:00', 'UTC-05:00']) {
-      await page.getByRole('button', { name: '新增补录' }).click();
-      await page.getByLabel('补录人员').selectOption(personCode);
-      await page.getByLabel('发生时间').fill('2026-11-01T01:30');
-      const selection = page.getByLabel('UTC 偏移');
+      await page.getByRole('button', { name: '補記を追加' }).click();
+      await page.getByLabel('対象の利用者').selectOption(personCode);
+      await page.getByLabel('入退室日時').fill('2026-11-01T01:30');
+      const selection = page.getByLabel('UTCとの時差');
       await expect(selection).toHaveValue('');
       await expect(selection.getByRole('option', { name: /UTC-04:00/ })).toBeAttached();
       await expect(selection.getByRole('option', { name: /UTC-05:00/ })).toBeAttached();
-      await page.getByLabel('调整动作').selectOption('entry');
-      await page.getByLabel('调整原因').fill('Synthetic DST backfill');
-      await page.getByRole('button', { name: '保存补录' }).click();
+      await page.getByLabel('記録する入退室区分').selectOption('entry');
+      await page.getByLabel('変更理由').fill('Synthetic DST backfill');
+      await page.getByRole('button', { name: '補記を保存' }).click();
       expect(instants).toHaveLength(offset === 'UTC-04:00' ? 0 : 1);
       await selection.selectOption({ label: offset });
       const saved = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/api/scan-adjustments/missing'));
-      await page.getByRole('button', { name: '保存补录' }).click();
+      await page.getByRole('button', { name: '補記を保存' }).click();
       expect((await saved).status()).toBe(201);
-      await expect(page.getByRole('region', { name: '补录详情' })).toBeVisible();
+      await expect(page.getByRole('region', { name: '補記の詳細' })).toBeVisible();
     }
     expect(instants).toEqual(['2026-11-01T05:30:00.000Z', '2026-11-01T06:30:00.000Z']);
   });
@@ -487,7 +511,7 @@ test('tenant audit CSV still downloads the original bytes', async ({ page }) => 
   const auditPage = await page.goto('/audit');
   expect(auditPage?.status()).toBe(200);
   const download = page.waitForEvent('download');
-  await page.getByRole('button', { name: '导出 CSV' }).click();
+  await page.getByRole('button', { name: /CSV/ }).click();
   const file = await download;
   expect(file.suggestedFilename()).toBe('audit-logs.csv');
   expect(await readFile(await file.path())).toEqual(Buffer.from(csv));

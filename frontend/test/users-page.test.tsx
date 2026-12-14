@@ -18,6 +18,7 @@ describe('users page', () => {
   it('exposes the page only to tenant_manager', () => {
     expect(canManageUsers('tenant_manager')).toBe(true);
     expect(canManageUsers('operator')).toBe(false);
+    expect(canManageUsers('platform_admin')).toBe(false);
     expect(isValidOperatorPassword('abc12345')).toBe(true);
     expect(isValidOperatorPassword('abcdefgh')).toBe(false);
     expect(isValidOperatorPassword('12345678')).toBe(false);
@@ -38,10 +39,13 @@ describe('users page', () => {
     render(<UsersPage />);
 
     expect(await screen.findByText('local-operator')).not.toBeNull();
-    expect(screen.getByText('未绑定')).not.toBeNull();
-    expect(screen.getAllByText('operator').length).toBeGreaterThan(0);
+    expect(screen.getByText('未登録')).not.toBeNull();
+    expect(screen.getByRole('cell', { name: 'オペレーター' })).not.toBeNull();
+    expect(screen.getByDisplayValue('オペレーター')).not.toBeNull();
+    expect(screen.queryByText('operator')).toBeNull();
+    expect(screen.getByText('ログイン履歴なし')).not.toBeNull();
     expect(screen.queryByText('secret-hash')).toBeNull();
-    expect(screen.getByLabelText('新用户角色')).toHaveProperty('readOnly', true);
+    expect(screen.getByLabelText('新規ユーザーの役割')).toHaveProperty('readOnly', true);
     expect(screen.getByText('Local Office')).not.toBeNull();
   });
 
@@ -68,7 +72,7 @@ describe('users page', () => {
     });
     fireEvent.click(screen.getByTestId('create-user-submit'));
 
-    expect((await screen.findByRole('alert')).textContent).toContain('至少 8 位');
+    expect((await screen.findByRole('alert')).textContent).toContain('8文字以上');
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
   });
 
@@ -84,9 +88,9 @@ describe('users page', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<UsersPage />);
 
-    fireEvent.click(await screen.findByRole('button', { name: '停用' }));
+    fireEvent.click(await screen.findByRole('button', { name: '停止' }));
 
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('现有会话会立即失效'));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('直ちにログアウトします'));
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false);
   });
 
@@ -117,7 +121,7 @@ describe('users page', () => {
     });
     fireEvent.click(screen.getByTestId('create-user-submit'));
 
-    await screen.findByRole('status');
+    expect((await screen.findByRole('status')).textContent).toBe('オペレーターを追加しました。');
     const createCall = fetchMock.mock.calls.find(
       ([, init]) => init?.method === 'POST',
     );
@@ -142,7 +146,7 @@ describe('users page', () => {
 
     render(<UsersPage />);
 
-    expect((await screen.findByRole('alert')).textContent).toContain('无权管理用户');
+    expect((await screen.findByRole('alert')).textContent).toBe('この操作を行う権限がありません。');
   });
 
   it('atomically adds multiple active location assignments', async () => {
@@ -161,8 +165,8 @@ describe('users page', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<UsersPage />);
 
-    fireEvent.click(await screen.findByRole('button', { name: '配置地点' }));
-    const dialog = screen.getByRole('dialog');
+    fireEvent.click(await screen.findByRole('button', { name: '拠点を設定' }));
+    const dialog = screen.getByRole('dialog', { name: 'local-operator の拠点別アクセス権' });
     const locationList = screen.getByTestId('assignable-location-list');
     expect(locationList.className).toContain('overflow-y-auto');
     expect(locationList.className).toContain('max-h-');
@@ -170,9 +174,9 @@ describe('users page', () => {
     const school = screen.getByRole('checkbox', { name: /Local School/ });
     expect((screen.getByRole('checkbox', { name: /Local Office/ }) as HTMLInputElement).checked).toBe(true);
     fireEvent.click(school);
-    fireEvent.click(screen.getByRole('button', { name: '保存地点权限' }));
+    fireEvent.click(screen.getByRole('button', { name: 'アクセス権を保存' }));
 
-    expect((await screen.findByRole('status')).textContent).toContain('地点权限已更新');
+    expect((await screen.findByRole('status')).textContent).toContain('拠点のアクセス権を更新しました。');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByText('Local School')).not.toBeNull();
     const saveCall = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT');
@@ -193,11 +197,11 @@ describe('users page', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<UsersPage />);
 
-    fireEvent.click(await screen.findByRole('button', { name: '配置地点' }));
+    fireEvent.click(await screen.findByRole('button', { name: '拠点を設定' }));
     fireEvent.click(screen.getByRole('checkbox', { name: /Local Office/ }));
-    fireEvent.click(screen.getByRole('button', { name: '保存地点权限' }));
+    fireEvent.click(screen.getByRole('button', { name: 'アクセス権を保存' }));
 
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('请求会立即被拒绝'));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('履歴の閲覧が直ちにできなくなります'));
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
     expect(screen.getByRole('dialog')).not.toBeNull();
   });
@@ -211,11 +215,11 @@ describe('users page', () => {
     }));
     render(<UsersPage />);
 
-    fireEvent.click(await screen.findByRole('button', { name: '配置地点' }));
+    fireEvent.click(await screen.findByRole('button', { name: '拠点を設定' }));
 
     expect(screen.getByText('Closed Office')).not.toBeNull();
     expect(screen.queryByRole('checkbox', { name: /Closed Office/ })).toBeNull();
-    expect(screen.getByText('已停用地点（不可新增分配）')).not.toBeNull();
+    expect(screen.getByText('停止中の拠点（割り当て不可）')).not.toBeNull();
   });
 
   it('keeps the current assignments when saving fails', async () => {
@@ -231,12 +235,12 @@ describe('users page', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<UsersPage />);
 
-    fireEvent.click(await screen.findByRole('button', { name: '配置地点' }));
+    fireEvent.click(await screen.findByRole('button', { name: '拠点を設定' }));
     fireEvent.click(screen.getByRole('checkbox', { name: /Local School/ }));
-    fireEvent.click(screen.getByRole('button', { name: '保存地点权限' }));
+    fireEvent.click(screen.getByRole('button', { name: 'アクセス権を保存' }));
 
-    expect((await screen.findByRole('alert')).textContent).toContain('无法连接后端 API');
-    expect(screen.getByRole('dialog')).not.toBeNull();
+    expect((await screen.findByRole('alert')).textContent).toContain('サーバーに接続できませんでした。');
+    expect(screen.getByRole('dialog').contains(screen.getByRole('alert'))).toBe(true);
     expect(screen.getAllByText('Local Office').length).toBeGreaterThan(0);
   });
 });

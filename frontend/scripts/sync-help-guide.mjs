@@ -11,7 +11,7 @@ const start = '<!-- web-help:start -->';
 const end = '<!-- web-help:end -->';
 const section = [
   start,
-  '## 网页手册共用内容',
+  '## 基本操作',
   '',
   manual.intro,
   '',

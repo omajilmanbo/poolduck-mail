@@ -350,13 +350,11 @@ export class ApiError extends Error {
   }
 }
 
+const networkError = 'サーバーに接続できません。通信環境を確認して、もう一度お試しください。';
+
 export class ApiNetworkError extends ApiError {
-  constructor(baseUrl: string) {
-    super(
-      `无法连接后端 API（${baseUrl}）。请确认后端服务已启动，并且 CORS_ORIGIN 允许当前前端地址。`,
-      0,
-      'NETWORK_ERROR',
-    );
+  constructor() {
+    super(networkError, 0, 'NETWORK_ERROR');
     this.name = 'ApiNetworkError';
   }
 }
@@ -365,24 +363,34 @@ function normalizeBaseUrl(baseUrl: string) {
   return baseUrl.replace(/\/$/, '');
 }
 
-function toErrorMessage(payload: unknown, fallback: string) {
-  if (!payload || typeof payload !== 'object') {
-    return fallback;
+// Only display messages selected by code. Server text may include private data.
+export function apiErrorLabel(status: number, code?: string) {
+  switch (code) {
+    case 'LOGIN_FAILED': return 'ログインできませんでした。テナントコードとログイン情報を確認してください。';
+    case 'LOGIN_RATE_LIMITED': return 'ログインの試行回数が上限に達しました。しばらくしてからお試しください。';
+    case 'PASSWORD_CHANGE_REQUIRED': return '初期パスワードを変更してください。';
+    case 'ROLE_FORBIDDEN': return 'この操作を行う権限がありません。';
+    case 'SUBSCRIPTION_NOT_FOUND': return '契約情報を確認できませんでした。';
+    case 'SUBSCRIPTION_NOT_SENDABLE': return '現在の契約状況ではスキャンとメール送信はできません。';
+    case 'LOCATION_INACTIVE': return 'この拠点は無効です。';
+    case 'LOCATION_NOT_FOUND': return 'この拠点にはアクセスできません。';
+    case 'ACTION_CODE_INVALID': return '入退室コードが正しくありません。最新の入室コードまたは退室コードを使用してください。';
+    case 'SCAN_CODE_NOT_MAPPED': return 'この拠点では利用できないコードです。拠点と入退室コードを確認してください。';
+    case 'SCAN_ACTION_CONFLICT': return '10秒以内に同じ利用者の別の入退室区分が記録されています。履歴を確認してください。';
+    case 'SCAN_EVENT_NOT_FOUND': return 'このスキャン記録は閲覧できません。';
+    case 'IDEMPOTENCY_KEY_CONFLICT': return '前回の登録内容と異なります。履歴を確認してください。';
+    case 'INVALID_CURSOR': return '履歴を更新してから、もう一度お試しください。';
+    case 'INVALID_HISTORY_RANGE': return '履歴の検索期間を確認してください。';
   }
-
-  const record = payload as Record<string, unknown>;
-  const message = record.message;
-  if (typeof message === 'string') {
-    return message;
+  switch (status) {
+    case 0: return networkError;
+    case 400: return '入力内容を確認してください。';
+    case 401: return 'ログインの有効期限が切れました。もう一度ログインしてください。';
+    case 403: return 'この操作を行う権限がありません。';
+    case 404: return '指定されたデータを参照できません。';
+    case 429: return '操作が集中しています。しばらくしてからお試しください。';
+    default: return '処理に失敗しました。しばらくしてからもう一度お試しください。';
   }
-  if (Array.isArray(message) && message.every((item) => typeof item === 'string')) {
-    return message.join(', ');
-  }
-  if (typeof record.error === 'string') {
-    return record.error;
-  }
-
-  return fallback;
 }
 
 export function isSendAllowed(license: LicenseCheck | null) {
@@ -391,24 +399,28 @@ export function isSendAllowed(license: LicenseCheck | null) {
 
 export function mailStatusLabel(status: MailJobStatus) {
   const labels: Record<MailJobStatus, string> = {
-    waiting: '可取消等待中',
-    queued: '发送中',
-    processing: '发送中',
-    sent: '已发送',
-    failed: '发送失败',
-    canceled: '已取消',
-    delivery_unknown: '投递结果未知',
+    waiting: '送信待ち',
+    queued: '送信処理待ち',
+    processing: '送信中',
+    sent: '送信済み',
+    failed: '送信失敗',
+    canceled: 'キャンセル済み',
+    delivery_unknown: '送信結果不明',
   };
 
-  return labels[status];
+  return Object.hasOwn(labels, status) ? labels[status] : '状態不明';
 }
 
 export function scanActionLabel(action: ScanAction) {
-  return {
-    entry: '进入',
-    exit: '离开',
-    unknown: '动作未知',
-  }[action];
+  return action === 'entry' ? '入室' : action === 'exit' ? '退室' : '区分不明';
+}
+
+export function scanActionSourceLabel(source: ScanActionSource) {
+  switch (source) {
+    case 'person_action_code': return '入退室コードのスキャン';
+    case 'manual_adjustment': return '手動で訂正・補記';
+    default: return '記録方法不明';
+  }
 }
 
 export function createScanEventBody(locationId: string, scanCode: string) {
@@ -442,7 +454,7 @@ export function createApiClient(config: ApiClientConfig = {}) {
         cache: options.cache,
       });
     } catch {
-      throw new ApiNetworkError(baseUrl);
+      throw new ApiNetworkError();
     }
 
     if (
@@ -464,10 +476,9 @@ export function createApiClient(config: ApiClientConfig = {}) {
     const payload = contentType.includes('application/json') ? await response.json() : null;
 
     if (!response.ok) {
-      const fallback = response.status === 401 ? '登录已失效，请重新登录' : '请求失败';
       const record = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
       const code = typeof record?.code === 'string' ? record.code : undefined;
-      throw new ApiError(toErrorMessage(payload, fallback), response.status, code);
+      throw new ApiError(apiErrorLabel(response.status, code), response.status, code);
     }
 
     return payload as T;
@@ -483,7 +494,7 @@ export function createApiClient(config: ApiClientConfig = {}) {
       const refreshed = await fetch(`${baseUrl}/api/auth/refresh`, { method: 'POST', credentials: 'include' });
       if (refreshed.ok) response = await fetch(`${baseUrl}${path}`, { credentials: 'include' });
     }
-    if (!response.ok) throw new ApiError('导出失败', response.status);
+    if (!response.ok) throw new ApiError('CSVを出力できませんでした。', response.status);
     const blob = await response.blob();
     // The workspace CSVs have a fixed, single-line header followed by data rows.
     const empty = checkForEmpty && !(await blob.text()).trimEnd().includes('\n');
@@ -664,7 +675,7 @@ export function createPlatformApiClient(config: ApiClientConfig = {}) {
         credentials: 'include',
       });
     } catch {
-      throw new ApiNetworkError(baseUrl);
+      throw new ApiNetworkError();
     }
     if (
       response.status === 401 &&
@@ -689,11 +700,8 @@ export function createPlatformApiClient(config: ApiClientConfig = {}) {
         payload && typeof payload === 'object'
           ? (payload as Record<string, unknown>)
           : null;
-      throw new ApiError(
-        toErrorMessage(payload, response.status === 401 ? '平台登录已失效' : '请求失败'),
-        response.status,
-        typeof record?.code === 'string' ? record.code : undefined,
-      );
+      const code = typeof record?.code === 'string' ? record.code : undefined;
+      throw new ApiError(apiErrorLabel(response.status, code), response.status, code);
     }
     return payload as T;
   }

@@ -8,7 +8,7 @@ type Api = ReturnType<typeof createApiClient>;
 type Detail = { locations: BulkLocation<BulkRecordPerson>[] } | BulkMailContent;
 type RecordAccess = { api: Api; onDenied: () => void };
 type DetailProps = RecordAccess & { id: string; kind: 'recipients' | 'content' };
-const japanDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long', timeZone: 'Asia/Tokyo' });
+const japanDate = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'long', timeZone: 'Asia/Tokyo' });
 
 function scopeDenied(error: unknown) {
   return error instanceof ApiError && [401, 403, 404, 410].includes(error.status);
@@ -27,8 +27,8 @@ function RecordDetail({ api, id, kind, onDenied }: DetailProps) {
     });
     return () => { active = false; };
   }, [api, id, kind, onDenied]);
-  if (failed) return <p role="alert">加载失败，请收起后重试。</p>;
-  if (!detail) return <p role="status">正在加载…</p>;
+  if (failed) return <p role="alert">読み込めませんでした。一度閉じて開き直してください。</p>;
+  if (!detail) return <p role="status">読み込んでいます…</p>;
   if ('locations' in detail) return (
     <div className="mt-2 space-y-3">
       {detail.locations.map((place) => (
@@ -37,7 +37,7 @@ function RecordDetail({ api, id, kind, onDenied }: DetailProps) {
           <ul>{place.people.map((person) => (
             <li key={person.id} className="mt-1">
               <span>{person.name}</span>{' '}<span className="break-all text-slate-600">{person.email_masked}</span>
-              {person.shared && <span className="ml-1 text-slate-600">（共享地址，合并投递）</span>}
+              {person.shared && <span className="ml-1 text-slate-600">（共有アドレスには1通のみ送信）</span>}
             </li>
           ))}</ul>
         </div>
@@ -56,7 +56,7 @@ function DetailCell(props: DetailProps) {
   return (
     <td className="p-3 align-top">
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="font-medium text-emerald-800 hover:underline">
-        {props.kind === 'recipients' ? '收件人' : '邮件内容'} <span aria-hidden>{open ? '▴' : '▾'}</span>
+        {props.kind === 'recipients' ? '宛先' : 'メール内容'} <span aria-hidden>{open ? '▴' : '▾'}</span>
       </button>
       {open && <RecordDetail {...props} />}
     </td>
@@ -86,7 +86,7 @@ export default function SendingRecords({ api, initial, recentId, onDenied }: Rec
     } catch (error) {
       if (!active.current) return;
       if (scopeDenied(error)) onDenied();
-      else setError('记录加载失败，请重试。');
+      else setError('送信履歴を読み込めませんでした。もう一度お試しください。');
     } finally {
       if (active.current) setLoading(false);
     }
@@ -106,31 +106,31 @@ export default function SendingRecords({ api, initial, recentId, onDenied }: Rec
     } catch (cause) {
       if (!active.current) return;
       if (scopeDenied(cause)) onDenied();
-      else setError('未取得停止结果，请重试。');
+      else setError('停止したかどうかを確認できませんでした。もう一度お試しください。');
     } finally {
       if (active.current) setStopping(false);
     }
   }
   const stopButton = (id: string) => (
     <button type="button" disabled={loading || stopping} onClick={() => void stopBatch(id)}
-      className="rounded border border-slate-300 px-2.5 py-1 text-sm disabled:opacity-50">停止本批待发组</button>
+      className="rounded border border-slate-300 px-2.5 py-1 text-sm disabled:opacity-50">未送信分を停止</button>
   );
   const recent = page.records.find(record => record.id === recentId);
-  const stoppedMessage = '已请求停止其余待发组。已受理的邮件无法撤回。';
+  const stoppedMessage = '未送信分の停止を依頼しました。すでに受け付けられたメールは取り消せません。';
   return (
     <>
     {recentId && (
       <div className="flex flex-wrap items-center gap-3 rounded border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
-        <p role="status">{lastStopped === recentId ? stoppedMessage : '群发已提交。'}</p>
+        <p role="status">{lastStopped === recentId ? stoppedMessage : '一斉メールの送信を受け付けました。'}</p>
         {recent?.can_stop === true && stopButton(recent.id)}
       </div>
     )}
     <section className="rounded-lg border border-slate-200 bg-white p-5" aria-labelledby="bulk-history">
-      <h2 className="text-lg font-semibold" id="bulk-history">发送记录</h2>
+      <h2 className="text-lg font-semibold" id="bulk-history">送信履歴</h2>
       {page.records.length > 0 ? (
         <table aria-labelledby="bulk-history" className="mt-4 w-full table-fixed border-collapse text-left text-sm">
           <thead className="bg-stone-50 text-slate-600"><tr>
-            <th scope="col" className="p-3">日期</th><th scope="col" className="p-3">收件人</th><th scope="col" className="p-3">邮件内容</th>
+            <th scope="col" className="p-3">日付</th><th scope="col" className="p-3">宛先</th><th scope="col" className="p-3">メール内容</th>
           </tr></thead>
           <tbody>{!loading && page.records.map((record) => (
             <tr key={record.id} className="border-t">
@@ -144,13 +144,13 @@ export default function SendingRecords({ api, initial, recentId, onDenied }: Rec
             </tr>
           ))}</tbody>
         </table>
-      ) : <p className="mt-3 text-sm text-slate-600">暂无发送记录。</p>}
-      {loading && <p role="status" className="mt-2 text-sm">正在加载记录…</p>}
+      ) : <p className="mt-3 text-sm text-slate-600">送信履歴はありません。</p>}
+      {loading && <p role="status" className="mt-2 text-sm">送信履歴を読み込んでいます…</p>}
       {error && <p role="alert" className="mt-2 text-sm text-red-700">{error}</p>}
       {(cursors.length > 1 || page.next_cursor) && (
-        <nav aria-label="发送记录分页" className="mt-4 flex justify-end gap-3 text-sm">
-          <button disabled={loading || stopping || cursors.length === 1} onClick={() => void changePage(cursors.slice(0, -1))} className="rounded border px-3 py-2 disabled:opacity-50">上一页</button>
-          <button disabled={loading || stopping || !page.next_cursor} onClick={() => { if (page.next_cursor) void changePage([...cursors, page.next_cursor]); }} className="rounded border px-3 py-2 disabled:opacity-50">下一页</button>
+        <nav aria-label="送信履歴のページ切り替え" className="mt-4 flex justify-end gap-3 text-sm">
+          <button disabled={loading || stopping || cursors.length === 1} onClick={() => void changePage(cursors.slice(0, -1))} className="rounded border px-3 py-2 disabled:opacity-50">前のページ</button>
+          <button disabled={loading || stopping || !page.next_cursor} onClick={() => { if (page.next_cursor) void changePage([...cursors, page.next_cursor]); }} className="rounded border px-3 py-2 disabled:opacity-50">次のページ</button>
         </nav>
       )}
     </section>
