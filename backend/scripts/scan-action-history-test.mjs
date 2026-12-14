@@ -6,6 +6,7 @@ import argon2 from 'argon2';
 import { Client } from 'pg';
 import request from 'supertest';
 import { NestFactory } from '@nestjs/core';
+import { verifyDeviceActionFilter } from './verify-device-action-filter.mjs';
 import { syntheticSeedDatabaseUrls } from './synthetic-subscriptions-test-db.mjs';
 
 // Exercise the actual HTTP guards and SQL against a newly created, disposable database.
@@ -30,7 +31,13 @@ try {
       await app.init();
       const send = mock.method(app.get(MAIL_PROVIDER_TOKEN), 'send');
       try {
-        await verifyHistory(app.getHttpServer(), app.get(PrismaService), () => send.mock.callCount());
+        const db = app.get(PrismaService);
+        const fixture = await verifyHistory(app.getHttpServer(), db, () => send.mock.callCount());
+        // Reopen this disposable database's pool with a non-UTC session for timestamp boundaries.
+        await db.$disconnect();
+        await admin.query('ALTER DATABASE "' + databaseName + '" SET timezone TO \'Asia/Tokyo\'');
+        await verifyDeviceActionFilter(db, fixture);
+        assert.equal(send.mock.callCount(), 0);
       } finally {
         send.mock.restore();
       }
@@ -215,6 +222,7 @@ async function verifyHistory(server, db, mailCalls) {
     tenantId: tenant.id, operatorId: operatorUser.id, manager, operator, scan, mailCalls,
     keptSite: office, removedSite: school, removedPerson: schoolPerson, removedJob: hidden.mail_job_id,
   });
+  return { manager, operator, otherManager, office, school, first };
 }
 
 async function verifyLocationAssignmentChanges(db, {

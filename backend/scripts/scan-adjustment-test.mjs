@@ -195,6 +195,8 @@ async function verifyAdjustments(server, db, retention, scheduler, databaseUrl) 
   assert.deepEqual((await manager.post(revise).set('Idempotency-Key', key).send(correction).expect(200)).body, changed);
   await insert(manager).expect(403);
   await insert(manager, { ...manual, action: 'exit' }, manualKey).expect(409);
+  const readOnly = (await operator.get(scans).query({ location_id: location.locationCode, action: 'exit' }).expect(200)).body;
+  assert.deepEqual(readOnly.items.map(row => row.scan_event_id), [device.scan_event_id]);
   const csv = (await manager.get(`${scans}/export`).query({
     location_id: location.locationCode, created_from: new Date(now - 60_000).toISOString(),
     created_to: new Date(now + 60_000).toISOString(),
@@ -332,6 +334,16 @@ async function verifyAdjustments(server, db, retention, scheduler, databaseUrl) 
   assert.equal(canceled.effective_action, null);
   assert.equal(canceled.effective_status, 'canceled');
   assert.equal(canceled.adjustment.adjustment_id, beforeCancel.adjustment_id);
+  for (const action of ['entry', 'exit']) {
+    const query = { location_id: otherLocation.locationCode, action };
+    assert.deepEqual((await manager.get(scans).query(query).expect(200)).body.items, []);
+    for (const path of [scans + '/export', '/api/mail-jobs/export']) {
+      const result = await manager.get(path).query({ ...query,
+        created_from: new Date(now - 60_000).toISOString(), created_to: new Date(now + 60_000).toISOString(),
+      }).expect(200);
+      assert.equal(result.text.split('\r\n').length, 1);
+    }
+  }
   const rejected = await manager.post(`${canceledPath}/adjustments`).set('Idempotency-Key', randomUUID())
     .send({ ...cancelCorrection, expected_version: 1, action: 'entry' }).expect(409);
   assert.equal(rejected.body.code, 'SCAN_ADJUSTMENT_TARGET_CANCELED');

@@ -15,6 +15,7 @@ import { mailHistoryFailureMessage, safeMailFailureMessage } from '../mail-jobs/
 import { MAIL_PROVIDER_CONFIG_TOKEN, MailProviderConfig } from '../mail-jobs/mail-provider.config';
 import { PrismaService } from '../prisma.service';
 import { CreateScanEventDto, ExportScanEventsDto, ListScanEventsDto } from './dto';
+import { actionFilteredIds, HistoryCursor } from './action-filter';
 import { findSameActionWarnings } from './same-action-warning';
 import {
   CreateScanEventResponse,
@@ -94,38 +95,8 @@ export class ScanEventsService {
       : null;
 
     const cursor = this.decodeCursor(query.cursor);
-    const where: Prisma.ScanEventWhereInput = {
-      tenantId: user.tenant_id,
-      ...(selectedLocation ? { locationId: selectedLocation.id } : {}),
-      ...this.locationAccess.resourceLocationWhere(user, true),
-      ...(query.created_from || query.created_to
-        ? {
-            createdAt: {
-              ...(query.created_from ? { gte: new Date(query.created_from) } : {}),
-              ...(query.created_to ? { lte: new Date(query.created_to) } : {}),
-            },
-          }
-        : {}),
-      ...(query.status
-        ? { mailJobs: { some: { status: query.status } } }
-        : {}),
-      ...(cursor
-        ? {
-            OR: [
-              { createdAt: { lt: cursor.createdAt } },
-              { createdAt: cursor.createdAt, id: { lt: cursor.id } },
-            ],
-          }
-        : {}),
-    };
-
     return this.prisma.$transaction(async (tx) => {
-      const rows = await tx.scanEvent.findMany({
-        where,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        take: query.limit + 1,
-        select: this.historySelect(),
-      });
+      const rows = await this.deviceHistoryRows(tx, user, selectedLocation?.id, query, query.limit + 1, cursor);
       if (!rows.length) return { items: [], next_cursor: null };
       const page = rows.slice(0, query.limit);
       const warnings = await findSameActionWarnings(tx, user.tenant_id, page.map(row => row.id));
@@ -184,23 +155,11 @@ export class ScanEventsService {
     const selectedLocation = query.location_id
       ? await this.locationAccess.assertLocation(user, query.location_id, true)
       : null;
-    const range = this.assertExportRange(query.created_from, query.created_to);
-    const rows = await this.prisma.scanEvent.findMany({
-      where: {
-        tenantId: user.tenant_id,
-        createdAt: { gte: range.from, lte: range.to },
-        ...(selectedLocation ? { locationId: selectedLocation.id } : {}),
-        ...(!query.location_id
-          ? this.locationAccess.resourceLocationWhere(user, true)
-          : {}),
-        ...(query.status
-          ? { mailJobs: { some: { status: query.status } } }
-          : {}),
-      },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: 5000,
-      select: this.historySelect(),
-    });
+    this.assertExportRange(query.created_from, query.created_to);
+    const read = (tx: Prisma.TransactionClient) => this.deviceHistoryRows(tx, user, selectedLocation?.id, query, 5000);
+    const rows = query.action
+      ? await this.prisma.$transaction(read, { isolationLevel: 'RepeatableRead' })
+      : await read(this.prisma);
     await this.audit.record({
       tenantId: user.tenant_id,
       actorUserId: user.user_id,
@@ -1004,6 +963,46 @@ export class ScanEventsService {
     return `${part('year')}年${part('month')}月${part('day')}日 ${part('hour')}:${part('minute')}:${part('second')}`;
   }
 
+  private async deviceHistoryRows(
+    tx: Prisma.TransactionClient,
+    user: AuthenticatedUserResponse,
+    locationId: string | undefined,
+    query: ListScanEventsDto | ExportScanEventsDto,
+    take: number,
+    cursor?: HistoryCursor | null,
+  ) {
+    const where: Prisma.ScanEventWhereInput = query.action ? {
+      tenantId: user.tenant_id,
+      id: { in: await actionFilteredIds(tx, 'scan', user, locationId, { ...query, action: query.action }, take, cursor) },
+    } : {
+      tenantId: user.tenant_id,
+      ...(locationId ? { locationId } : {}),
+      ...this.locationAccess.resourceLocationWhere(user, true),
+      ...(query.created_from || query.created_to
+        ? {
+            createdAt: {
+              ...(query.created_from ? { gte: new Date(query.created_from) } : {}),
+              ...(query.created_to ? { lte: new Date(query.created_to) } : {}),
+            },
+          }
+        : {}),
+      ...(query.status
+        ? { mailJobs: { some: { status: query.status } } }
+        : {}),
+      ...(cursor
+        ? {
+            OR: [
+              { createdAt: { lt: cursor.createdAt } },
+              { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+            ],
+          }
+        : {}),
+    };
+    return tx.scanEvent.findMany({
+      where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take, select: this.historySelect(),
+    });
+  }
+
   private historySelect(includeAdjustmentDetails = false) {
     return {
       id: true,
@@ -1141,7 +1140,7 @@ export class ScanEventsService {
       if (
         Number.isNaN(createdAt.getTime()) ||
         typeof parsed.id !== 'string' ||
-        !parsed.id
+        !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(parsed.id)
       ) {
         throw new Error('invalid cursor');
       }
@@ -1160,7 +1159,6 @@ export class ScanEventsService {
     if (from > to || to.getTime() - from.getTime() > 31 * 24 * 60 * 60 * 1000) {
       throw new BadRequestException({ code: 'INVALID_EXPORT_RANGE', message: '导出时间范围必须为 31 天以内' });
     }
-    return { from, to };
   }
 
   private csvCell(value: string) {

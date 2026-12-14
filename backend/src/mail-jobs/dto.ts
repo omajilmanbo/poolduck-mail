@@ -9,6 +9,7 @@ import {
   Max,
   Min,
 } from 'class-validator';
+import { DeviceActionFilterDto } from '../scan-events/dto';
 
 export class ListMailJobsDto {
   @IsOptional()
@@ -40,7 +41,7 @@ export class ListMailJobsDto {
   limit = 25;
 }
 
-export class ExportMailJobsDto {
+export class ExportMailJobsDto extends DeviceActionFilterDto {
   @IsDateString()
   created_from!: string;
 
