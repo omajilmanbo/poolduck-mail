@@ -168,7 +168,7 @@ export class DeletionPurgeService implements OnModuleInit, OnModuleDestroy {
 
   private async databaseNow(): Promise<Date> {
     const rows = await this.prisma.$queryRaw<Array<{ now: Date }>>(
-      Prisma.sql`SELECT CURRENT_TIMESTAMP AS now`,
+      Prisma.sql`SELECT CURRENT_TIMESTAMP AT TIME ZONE 'UTC' AS now`,
     );
     const now = rows[0]?.now;
     if (!now) throw new Error('Database time is unavailable');
