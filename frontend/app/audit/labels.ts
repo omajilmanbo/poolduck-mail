@@ -1,59 +1,63 @@
 export const auditActionLabels = new Map([
-  ['auth.login', '登录'],
-  ['auth.logout', '退出登录'],
-  ['auth.refresh', '刷新登录会话'],
-  ['auth.initial_password_changed', '修改初始密码'],
-  ['auth.sessions.revoke', '撤销登录会话'],
-  ['scan.created', '提交扫码'],
-  ['scan.deduplicated', '识别重复扫码'],
-  ['scan.cancel', '取消扫码发送'],
-  ['scan.action.conflict', '扫码动作冲突'],
-  ['scan.action_code.denied', '拒绝扫码动作码'],
-  ['scan.idempotency_key.denied', '拒绝扫码请求标识'],
-  ['scan.unmapped', '扫码未匹配人员'],
-  ['scan.export', '导出扫码记录'],
-  ['mail.send', '发送邮件'],
-  ['mail.delivery.unknown', '邮件投递结果未知'],
-  ['mail.recipient.denied', '拒绝向收件人发信'],
-  ['mail.rate.deferred', '因频率限制延迟发信'],
-  ['mail.retry.scheduled', '安排邮件重试'],
-  ['mail.retry.exhausted', '邮件重试次数用尽'],
-  ['mail.export', '导出邮件记录'],
-  ['user.operator.created', '创建操作员'],
-  ['user.operator.updated', '更新操作员'],
-  ['user.operator.enabled', '启用操作员'],
-  ['user.operator.disabled', '停用操作员'],
-  ['user.operator.password_reset', '重置操作员密码'],
-  ['operator_location_assignment.set', '设置操作员地点权限'],
-  ['operator_location_assignment.revoked', '撤销操作员地点权限'],
-  ['location.create', '创建地点'],
-  ['location.updated', '更新地点'],
-  ['location.reactivated', '启用地点'],
-  ['location.deactivated', '停用地点'],
-  ['location.code_generation_failed', '生成地点编号失败'],
-  ['location.deletion_scheduled', '安排删除地点'],
-  ['location.restored', '恢复地点'],
-  ['location.restore_expired', '地点恢复期限已过'],
-  ['location.purged', '清理地点'],
-  ['person_mapping.created', '添加人员'],
-  ['person_mapping.updated', '更新人员'],
-  ['person_mapping.reactivated', '启用人员'],
-  ['person_mapping.deactivated', '停用人员'],
-  ['person_mapping.code_generation_failed', '生成人员编号失败'],
-  ['person_mapping.deletion_scheduled', '安排删除人员'],
-  ['person_mapping.restored', '恢复人员'],
-  ['person_mapping.restore_expired', '人员恢复期限已过'],
-  ['person_mapping.purged', '清理人员'],
-  ['authorization.denied', '权限检查拒绝'],
-  ['authorization.location.denied', '拒绝访问地点'],
-  ['authorization.mail_job.denied', '拒绝访问邮件任务'],
-  ['authorization.user_management.denied', '拒绝管理用户'],
-  ['authorization.operator_location_assignment.denied', '拒绝管理操作员地点权限'],
-  ['subscription.scan.denied', '订阅限制扫码'],
-  ['subscription.mail_send.denied', '订阅限制发信'],
-  ['resource.mail_send.denied', '资源状态限制发信'],
-  ['audit.query', '查看操作记录'],
-  ['audit.export', '导出操作记录'],
+  ['auth.login', 'ログイン'],
+  ['auth.logout', 'ログアウト'],
+  ['auth.refresh', 'ログイン状態の更新'],
+  ['auth.initial_password_changed', '初期パスワードの変更'],
+  ['auth.sessions.revoke', 'ログイン状態の解除'],
+  ['scan.created', 'スキャンの登録'],
+  ['scan.deduplicated', '重複スキャンの検出'],
+  ['scan.cancel', 'スキャン通知の送信取り消し'],
+  ['scan.action.conflict', '入退室区分の不一致'],
+  ['scan.action_code.denied', '入退室コードの拒否'],
+  ['scan.idempotency_key.denied', 'スキャン申請の識別エラー'],
+  ['scan.unmapped', '利用者に一致しないスキャン'],
+  ['scan.adjustment.created', '入退室記録の修正・追加'],
+  ['scan.export', 'スキャン履歴の出力'],
+  ['mail.send', 'メール送信'],
+  ['mail.delivery.unknown', 'メールの配信結果が不明'],
+  ['mail.recipient.denied', '宛先への送信拒否'],
+  ['mail.rate.deferred', '送信数の制限による延期'],
+  ['mail.retry.scheduled', 'メール再送の予約'],
+  ['mail.retry.exhausted', 'メール再送回数の上限到達'],
+  ['mail.mode.denied', '送信設定の変更による送信制限'],
+  ['bulk_mail.confirm', '一斉メールの送信依頼'],
+  ['bulk_mail.stop', '一斉メールの送信停止'],
+  ['mail.export', 'メール履歴の出力'],
+  ['user.operator.created', 'オペレーターの登録'],
+  ['user.operator.updated', 'オペレーターの更新'],
+  ['user.operator.enabled', 'オペレーターの有効化'],
+  ['user.operator.disabled', 'オペレーターの無効化'],
+  ['user.operator.password_reset', 'オペレーターのパスワード再設定'],
+  ['operator_location_assignment.set', 'オペレーターの拠点権限の設定'],
+  ['operator_location_assignment.revoked', 'オペレーターの拠点権限の解除'],
+  ['location.create', '拠点の登録'],
+  ['location.updated', '拠点の更新'],
+  ['location.reactivated', '拠点の有効化'],
+  ['location.deactivated', '拠点の無効化'],
+  ['location.code_generation_failed', '拠点コードの発行失敗'],
+  ['location.deletion_scheduled', '拠点の削除予約'],
+  ['location.restored', '拠点の復元'],
+  ['location.restore_expired', '拠点の復元期限切れ'],
+  ['location.purged', '拠点の完全削除'],
+  ['person_mapping.created', '利用者の登録'],
+  ['person_mapping.updated', '利用者の更新'],
+  ['person_mapping.reactivated', '利用者の有効化'],
+  ['person_mapping.deactivated', '利用者の無効化'],
+  ['person_mapping.code_generation_failed', '利用者コードの発行失敗'],
+  ['person_mapping.deletion_scheduled', '利用者の削除予約'],
+  ['person_mapping.restored', '利用者の復元'],
+  ['person_mapping.restore_expired', '利用者の復元期限切れ'],
+  ['person_mapping.purged', '利用者の完全削除'],
+  ['authorization.denied', '権限不足による操作の拒否'],
+  ['authorization.location.denied', '拠点へのアクセス拒否'],
+  ['authorization.mail_job.denied', 'メール送信処理へのアクセス拒否'],
+  ['authorization.user_management.denied', 'ユーザー管理操作の拒否'],
+  ['authorization.operator_location_assignment.denied', 'オペレーターの拠点権限変更の拒否'],
+  ['subscription.scan.denied', '契約によるスキャン制限'],
+  ['subscription.mail_send.denied', '契約によるメール送信制限'],
+  ['resource.mail_send.denied', '対象の状態によるメール送信制限'],
+  ['audit.query', '操作履歴の閲覧'],
+  ['audit.export', '操作履歴の出力'],
 ]);
 
 // The audit API matches codes by substring, so these codes share a filter and label.
@@ -64,11 +68,78 @@ const auditActionAliases = new Map([
 
 export function auditActionLabel(action: string) {
   const code = action.toLowerCase();
-  return auditActionLabels.get(auditActionAliases.get(code) ?? code) ?? `未知操作（${action}）`;
+  return auditActionLabels.get(auditActionAliases.get(code) ?? code) ?? '不明な操作';
 }
 
 export const auditResultLabels = new Map([
   ['success', '成功'],
-  ['failure', '失败'],
-  ['denied', '已拒绝'],
+  ['failure', '失敗'],
+  ['denied', '拒否'],
 ]);
+
+const resourceLabels = new Map([
+  ['user', 'ユーザー'], ['session', 'ログイン状態'], ['route', 'アクセス権限'],
+  ['location', '拠点'], ['person_mapping', '利用者'], ['operator_location_assignment', '拠点権限'],
+  ['scan_event', 'スキャン履歴'], ['scan_adjustment', '入退室記録の修正・追加'],
+  ['mail_job', 'メール送信'], ['bulk_mail_batch', '一斉メール'],
+  ['subscription', '契約'], ['audit_log', '操作履歴'],
+]);
+
+const locationCode = /^[0-9A-HJKMNP-TV-Z]{8}$/;
+const personCode = /^[0-9A-HJKMNP-TV-Z]{12}$/;
+
+export function auditResourceLabel(type: string, id: string) {
+  const label = resourceLabels.get(type) ?? '不明な対象';
+  if ((type === 'location' && locationCode.test(id)) || (type === 'person_mapping' && personCode.test(id))) {
+    return `${label} ${id}`;
+  }
+  return label;
+}
+
+const reasonLabels = new Map([
+  ['INVALID_REFRESH_TOKEN', 'ログインの有効期限切れまたは認証エラー'],
+  ['REVOKED_OR_REPLAYED', 'ログイン情報が無効または使用済み'],
+  ['USER_DISABLED', 'ユーザーが無効'], ['PASSWORD_RESET', 'パスワードの再設定'],
+  ['IDENTITY_CHANGED', 'ログイン情報の変更'], ['RESOURCE_NOT_SENDABLE', '送信対象が無効'],
+  ['RECIPIENT_SUPPRESSED', '宛先への配信停止'],
+  ['LOCATION_LIMIT_REACHED', '拠点数の上限に到達'], ['OPERATOR_MISTAKE', '操作ミス'],
+  ['SCAN_EVENT_NOT_FOUND', 'スキャン記録が見つかりません'],
+  ['PROVIDER_RATE_LIMITED', '送信数の制限'], ['PROVIDER_FAILURE', 'メール送信エラー'],
+  ['PROVIDER_TRANSIENT', '一時的な送信エラー'], ['PROVIDER_OUTCOME_UNKNOWN', '送信結果が不明'],
+  ['OCI_AUTH_REJECTED', '送信サービスの認証失敗'], ['OCI_REQUEST_REJECTED', '送信サービスによる拒否'],
+  ['MAIL_MODE_CHANGED', '送信設定の変更'], ['SUBSCRIPTION_NOT_SENDABLE', '契約による送信制限'],
+]);
+
+const detailLabels = new Map([
+  ['entry', '入室'], ['exit', '退室'], ['replace_action', '入退室区分の修正'],
+  ['insert_missing_action', '入退室記録の追加'], ['tenant_manager', '管理者'], ['operator', 'オペレーター'],
+  ['trial', '試用中'], ['active', '有効'], ['expired', '期限切れ'], ['suspended', '一時停止中'],
+]);
+
+const countLabels = new Map([
+  ['count', '対象件数'], ['people', '利用者数'], ['addresses', '宛先数'], ['retry_count', '再試行回数'],
+  ['purged_person_count', '削除した利用者数'], ['assignment_count', '担当拠点数'],
+  ['added_count', '追加した拠点数'], ['revoked_count', '解除した拠点数'],
+]);
+
+// Only render known business values. Even sanitized metadata may contain internal identifiers.
+export function auditSummary(metadata: unknown) {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return '—';
+  const data = metadata as Record<string, unknown>;
+  const parts: string[] = [];
+  if (typeof data.location_id === 'string' && locationCode.test(data.location_id)) {
+    parts.push(`拠点 ${data.location_id}`);
+  }
+  if (typeof data.action === 'string') parts.push(detailLabels.get(data.action) ?? auditActionLabel(data.action));
+  if (typeof data.result === 'string') parts.push(auditResultLabels.get(data.result) ?? '結果不明');
+  if (typeof data.resource_type === 'string') parts.push(auditResourceLabel(data.resource_type, ''));
+  for (const value of [data.kind, data.role, data.status]) {
+    if (typeof value === 'string') parts.push(detailLabels.get(value) ?? '不明');
+  }
+  if (typeof data.reason === 'string') parts.push(reasonLabels.get(data.reason) ?? '理由不明');
+  for (const [key, label] of countLabels) {
+    const count = data[key];
+    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) parts.push(`${label} ${count}`);
+  }
+  return parts.join('・') || '—';
+}

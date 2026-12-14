@@ -45,10 +45,10 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 function selectAllAndWrite() {
-  fireEvent.click(screen.getByRole('checkbox', { name: '选择松馆全部人员' }));
-  fireEvent.click(screen.getByRole('checkbox', { name: '选择竹馆全部人员' }));
-  fireEvent.change(screen.getByLabelText('标题'), { target: { value: subject } });
-  fireEvent.change(screen.getByLabelText('正文'), { target: { value: body } });
+  fireEvent.click(screen.getByRole('checkbox', { name: '松馆の送信対象者を全員選択' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: '竹馆の送信対象者を全員選択' }));
+  fireEvent.change(screen.getByLabelText('件名'), { target: { value: subject } });
+  fireEvent.change(screen.getByLabelText('本文'), { target: { value: body } });
 }
 
 const previewData = { preview_id: 'preview-one', locations: [
@@ -66,13 +66,13 @@ it('submits only the signed preview token from the original confirmation dialog'
     '/api/bulk-mail/confirm': confirm,
   });
   render(<BulkMailPage />);
-  await screen.findByRole('checkbox', { name: '选择松馆全部人员' });
+  await screen.findByRole('checkbox', { name: '松馆の送信対象者を全員選択' });
   selectAllAndWrite();
-  fireEvent.click(screen.getByRole('button', { name: '确认并发送' }));
+  fireEvent.click(screen.getByRole('button', { name: '送信内容を確認' }));
   const dialog = within(await screen.findByRole('dialog'));
-  expect(dialog.queryByText(/本次为真实投递|本次为模拟发送/)).toBeNull();
+  expect(dialog.queryByText(/本番送信|模擬送信|mock|oci_email_delivery_https/)).toBeNull();
   expect(screen.getByRole('dialog').textContent).toContain(body);
-  const submit = dialog.getByRole<HTMLButtonElement>('button', { name: '提交群发' });
+  const submit = dialog.getByRole<HTMLButtonElement>('button', { name: '一斉送信する' });
   expect(submit.disabled).toBe(false);
   expect(confirm).not.toHaveBeenCalled();
   fireEvent.click(submit);
@@ -85,11 +85,11 @@ it('starts empty on each visit, expands without selecting, and fixes selection t
   let tree = locations;
   server({ '/api/bulk-mail/recipients': () => json({ locations: tree }) });
   const page = render(<BulkMailPage />);
-  const parent = await screen.findByRole<HTMLInputElement>('checkbox', { name: '选择松馆全部人员' });
-  const preview = screen.getByRole<HTMLButtonElement>('button', { name: '确认并发送' });
+  const parent = await screen.findByRole<HTMLInputElement>('checkbox', { name: '松馆の送信対象者を全員選択' });
+  const preview = screen.getByRole<HTMLButtonElement>('button', { name: '送信内容を確認' });
   expect(parent.checked).toBe(false);
   expect(preview.disabled).toBe(true);
-  expect(screen.getByRole<HTMLInputElement>('textbox', { name: '标题' }).value).toBe('');
+  expect(screen.getByRole<HTMLInputElement>('textbox', { name: '件名' }).value).toBe('');
   fireEvent.click(screen.getByRole('button', { name: '松馆' }));
   const child = screen.getByRole<HTMLInputElement>('checkbox', { name: '甲一' });
   expect(child.checked).toBe(false);
@@ -101,10 +101,10 @@ it('starts empty on each visit, expands without selecting, and fixes selection t
   tree = [{ ...locations[0], people: [...locations[0].people,
     { id: 'd', name: '新人员', eligibility: 'eligible', selection_key: 'row-d' }] }, locations[1]];
   fireEvent.focus(window);
-  await waitFor(() => expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '选择松馆全部人员' }).indeterminate).toBe(true));
+  await waitFor(() => expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '松馆の送信対象者を全員選択' }).indeterminate).toBe(true));
   page.unmount();
   render(<BulkMailPage />);
-  expect((await screen.findByRole<HTMLInputElement>('checkbox', { name: '选择松馆全部人员' })).checked).toBe(false);
+  expect((await screen.findByRole<HTMLInputElement>('checkbox', { name: '松馆の送信対象者を全員選択' })).checked).toBe(false);
 });
 
 it('selects only eligible people in a mixed location and explains disabled rows', async () => {
@@ -118,22 +118,22 @@ it('selects only eligible people in a mixed location and explains disabled rows'
     '/api/bulk-mail/preview': preview,
   });
   render(<BulkMailPage />);
-  const parent = await screen.findByRole<HTMLInputElement>('checkbox', { name: '选择松馆全部人员' });
+  const parent = await screen.findByRole<HTMLInputElement>('checkbox', { name: '松馆の送信対象者を全員選択' });
   fireEvent.click(screen.getByRole('button', { name: '松馆' }));
   expect(screen.getByRole<HTMLInputElement>('checkbox', { name: /甲三/ }).disabled).toBe(true);
-  expect(screen.getByText(/邮箱地址无效/)).toBeTruthy();
-  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '选择竹馆全部人员' }).disabled).toBe(true);
+  expect(screen.getByText(/メールアドレスが無効です/)).toBeTruthy();
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '竹馆の送信対象者を全員選択' }).disabled).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: '竹馆' }));
-  expect(screen.getByText(/已退订/)).toBeTruthy();
+  expect(screen.getByText(/配信停止済み/)).toBeTruthy();
   fireEvent.click(screen.getByRole('checkbox', { name: '甲一' }));
   expect(parent.indeterminate).toBe(true);
   fireEvent.click(parent);
   expect(parent.checked).toBe(true);
-  expect(screen.getByText(/2 \/ 2/)).toBeTruthy();
+  expect(screen.getByText('2人中2人を選択')).toBeTruthy();
   expect(screen.getByRole<HTMLInputElement>('checkbox', { name: /甲三/ }).checked).toBe(false);
-  fireEvent.change(screen.getByLabelText('标题'), { target: { value: subject } });
-  fireEvent.change(screen.getByLabelText('正文'), { target: { value: body } });
-  fireEvent.click(screen.getByRole('button', { name: '确认并发送' }));
+  fireEvent.change(screen.getByLabelText('件名'), { target: { value: subject } });
+  fireEvent.change(screen.getByLabelText('本文'), { target: { value: body } });
+  fireEvent.click(screen.getByRole('button', { name: '送信内容を確認' }));
   await screen.findByRole('dialog');
   expect(JSON.parse(String(preview.mock.calls[0][0]?.body)).person_ids).toEqual(['a', 'b']);
 });
@@ -150,13 +150,13 @@ it('discards a first preview after a change to another valid address without mod
       people: [{ ...locations[1].people[0], selection_key: 'updated-c' }] }] : locations }),
   });
   render(<BulkMailPage />);
-  await screen.findByLabelText('标题');
+  await screen.findByLabelText('件名');
   selectAllAndWrite();
-  fireEvent.click(screen.getByRole('button', { name: '确认并发送' }));
-  await screen.findByText(/重新预览/);
+  fireEvent.click(screen.getByRole('button', { name: '送信内容を確認' }));
+  await screen.findByText(/もう一度プレビュー/);
   expect(screen.queryByRole('dialog')).toBeNull();
-  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '选择竹馆全部人员' }).checked).toBe(false);
-  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '正文' }).value).toBe(body);
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '竹馆の送信対象者を全員選択' }).checked).toBe(false);
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '本文' }).value).toBe(body);
   expect(fetch.mock.calls.some(([url]) => url.endsWith('/confirm'))).toBe(false);
 });
 
@@ -166,12 +166,12 @@ it('distinguishes a loaded list without eligible recipients from a list that fai
     { ...locations[0], people: [{ id: 'x', name: '甲三', eligibility: 'opted_out' }] },
   ] }) });
   render(<BulkMailPage />);
-  await screen.findByText(/加载失败/);
+  await screen.findByText(/読み込めませんでした/);
   offline = false;
-  fireEvent.click(screen.getByRole('button', { name: '重试' }));
-  await screen.findByText(/当前没有可选收件人/);
-  expect(screen.queryByText(/加载失败/)).toBeNull();
-  expect(screen.getByRole<HTMLButtonElement>('button', { name: '确认并发送' }).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: '再試行' }));
+  await screen.findByText(/選択できる宛先はありません/);
+  expect(screen.queryByText(/読み込めませんでした/)).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '送信内容を確認' }).disabled).toBe(true);
 });
 
 it.each(['preview', 'confirm'])('refreshes the whole selection and keeps the draft after an opt-out at %s', async stage => {
@@ -188,17 +188,17 @@ it.each(['preview', 'confirm'])('refreshes the whole selection and keeps the dra
     '/api/bulk-mail/confirm': changed,
   });
   render(<BulkMailPage />);
-  await screen.findByLabelText('标题');
+  await screen.findByLabelText('件名');
   selectAllAndWrite();
-  fireEvent.click(screen.getByRole('button', { name: '确认并发送' }));
-  if (stage === 'confirm') fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '提交群发' }));
-  await screen.findByText(/重新预览/);
+  fireEvent.click(screen.getByRole('button', { name: '送信内容を確認' }));
+  if (stage === 'confirm') fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '一斉送信する' }));
+  await screen.findByText(/もう一度プレビュー/);
   expect(screen.queryByRole('dialog')).toBeNull();
-  const blocked = screen.getByRole<HTMLInputElement>('checkbox', { name: '选择竹馆全部人员' });
+  const blocked = screen.getByRole<HTMLInputElement>('checkbox', { name: '竹馆の送信対象者を全員選択' });
   expect(blocked.disabled).toBe(true);
   expect(blocked.checked).toBe(false);
-  expect(screen.getByRole<HTMLInputElement>('textbox', { name: '标题' }).value).toBe(subject);
-  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '正文' }).value).toBe(body);
+  expect(screen.getByRole<HTMLInputElement>('textbox', { name: '件名' }).value).toBe(subject);
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '本文' }).value).toBe(body);
   expect(fetch.mock.calls.filter(([url]) => url.endsWith('/preview'))).toHaveLength(1);
   expect(fetch.mock.calls.filter(([url]) => url.endsWith('/confirm'))).toHaveLength(stage === 'preview' ? 0 : 1);
 });
@@ -208,27 +208,27 @@ it('uses a server preview, preserves the draft when returning and retries a lost
   const confirm = vi.fn().mockRejectedValueOnce(new TypeError('offline')).mockResolvedValueOnce(json({ id: 'later' }));
   server({ '/api/bulk-mail/preview': preview, '/api/bulk-mail/confirm': confirm });
   render(<BulkMailPage />);
-  await screen.findByLabelText('标题');
+  await screen.findByLabelText('件名');
   selectAllAndWrite();
-  const proceed = screen.getByRole('button', { name: '确认并发送' });
-  fireEvent.change(screen.getByLabelText('正文'), { target: { value: '  ' } });
+  const proceed = screen.getByRole('button', { name: '送信内容を確認' });
+  fireEvent.change(screen.getByLabelText('本文'), { target: { value: '  ' } });
   expect((proceed as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.change(screen.getByLabelText('正文'), { target: { value: body } });
+  fireEvent.change(screen.getByLabelText('本文'), { target: { value: body } });
   fireEvent.click(proceed);
   let dialog = await screen.findByRole('dialog');
-  expect(dialog.textContent).toContain('2 个地点');
-  expect(dialog.textContent).toContain('3 人');
-  expect(dialog.textContent).toContain('2 个收件地址');
+  expect(dialog.textContent).toContain('2拠点');
+  expect(dialog.textContent).toContain('3人');
+  expect(dialog.textContent).toContain('2件のメールアドレス');
   expect(dialog.textContent).toContain(body);
   expect(confirm).not.toHaveBeenCalled();
-  fireEvent.click(within(dialog).getByRole('button', { name: '返回修改' }));
-  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '正文' }).value).toBe(body);
+  fireEvent.click(within(dialog).getByRole('button', { name: '編集に戻る' }));
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '本文' }).value).toBe(body);
   expect(screen.queryByRole('dialog')).toBeNull();
   fireEvent.click(proceed);
   dialog = await screen.findByRole('dialog');
-  fireEvent.click(within(dialog).getByRole('button', { name: '提交群发' }));
-  await within(dialog).findByRole('alert');
-  fireEvent.click(within(dialog).getByRole('button', { name: '提交群发' }));
+  fireEvent.click(within(dialog).getByRole('button', { name: '一斉送信する' }));
+  expect((await within(dialog).findByRole('alert')).textContent).toContain('送信依頼の結果を確認できませんでした');
+  fireEvent.click(within(dialog).getByRole('button', { name: '一斉送信する' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   expect(preview).toHaveBeenCalledTimes(2);
   expect(JSON.parse(String(preview.mock.calls[0][0]?.body)))
@@ -254,19 +254,19 @@ it('shows each batch separately on its Japan date; opening details is independen
     '/api/bulk-mail/records/later/content': content,
   });
   render(<BulkMailPage />);
-  const table = await screen.findByRole('table', { name: '发送记录' });
+  const table = await screen.findByRole('table', { name: '送信履歴' });
   const rows = await within(table).findAllByText('2026年12月1日');
   expect(rows).toHaveLength(2);
   const row = rows[0].closest('tr')!;
   expect(within(row).getAllByRole('cell')).toHaveLength(3);
-  expect(screen.queryByText(/真实投递|模拟发送|发信模式/)).toBeNull();
+  expect(screen.queryByText(/本番送信|模擬送信|送信モード|mock|oci_email_delivery_https/)).toBeNull();
   expect(recipients).not.toHaveBeenCalled();
   expect(content).not.toHaveBeenCalled();
-  const showPeople = within(row).getByRole('button', { name: '收件人' });
-  const showText = within(row).getByRole('button', { name: '邮件内容' });
+  const showPeople = within(row).getByRole('button', { name: '宛先' });
+  const showText = within(row).getByRole('button', { name: 'メール内容' });
   fireEvent.click(showPeople);
   expect(await screen.findByText('a***@example.invalid')).toBeTruthy();
-  expect(row.textContent).toMatch(/共享.*合并/);
+  expect(row.textContent).toMatch(/共有アドレス.*1通/);
   fireEvent.click(showText);
   expect(await screen.findByText(subject)).toBeTruthy();
   fireEvent.click(showPeople);
@@ -291,10 +291,10 @@ it('drops the stale scope and preview when confirmation reports a revoked locati
     '/api/bulk-mail/confirm': () => { allowed = false; return json({}, 403); },
   });
   render(<BulkMailPage />);
-  await screen.findByLabelText('标题');
+  await screen.findByLabelText('件名');
   selectAllAndWrite();
-  fireEvent.click(screen.getByRole('button', { name: '确认并发送' }));
-  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '提交群发' }));
+  fireEvent.click(screen.getByRole('button', { name: '送信内容を確認' }));
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '一斉送信する' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   await screen.findByRole('button', { name: '松馆' });
   expect(screen.queryByText('竹馆')).toBeNull();
@@ -315,20 +315,20 @@ it('stops the just-submitted batch outside the history table and retries the sam
     '/api/bulk-mail/records/later/stop': stop,
   });
   render(<BulkMailPage />);
-  await screen.findByLabelText('标题');
+  await screen.findByLabelText('件名');
   selectAllAndWrite();
-  fireEvent.click(screen.getByRole('button', { name: '确认并发送' }));
-  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '提交群发' }));
-  const button = await screen.findByRole('button', { name: '停止本批待发组' });
-  const history = screen.getByRole('table', { name: '发送记录' });
+  fireEvent.click(screen.getByRole('button', { name: '送信内容を確認' }));
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '一斉送信する' }));
+  const button = await screen.findByRole('button', { name: '未送信分を停止' });
+  const history = screen.getByRole('table', { name: '送信履歴' });
   expect(within(history).getAllByRole('columnheader')).toHaveLength(3);
   expect(history.contains(button)).toBe(false);
   fireEvent.click(button);
   await screen.findByRole('alert');
   fireEvent.click(button);
-  expect(await screen.findByText(/已请求停止.*已受理/)).toBeTruthy();
+  expect(await screen.findByText(/停止を依頼しました.*受け付け/)).toBeTruthy();
   expect(stop.mock.calls.map(([options]) => [options.method, options.body])).toEqual([['POST', undefined], ['POST', undefined]]);
-  expect(screen.queryByRole('button', { name: '停止本批待发组' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '未送信分を停止' })).toBeNull();
 });
 
 it('can stop an earlier pending batch after re-entering the page and previewing another draft', async () => {
@@ -342,28 +342,28 @@ it('can stop an earlier pending batch after re-entering the page and previewing 
     '/api/bulk-mail/preview': previewResponse,
     '/api/bulk-mail/confirm': () => { submitCount++; return json({ id: 'unwanted' }); },
     '/api/bulk-mail/records/earlier/stop': () => { stopped = true; return json({ id: 'earlier' }); },
-    '/api/bulk-mail/records/earlier/content': () => json({ subject: '原批标题', body: '原批正文' }),
+    '/api/bulk-mail/records/earlier/content': () => json({ subject: '以前の件名', body: '以前の本文' }),
   });
   const first = render(<BulkMailPage />);
-  await screen.findByRole('table', { name: '发送记录' });
+  await screen.findByRole('table', { name: '送信履歴' });
   first.unmount();
   render(<BulkMailPage />);
-  const history = await screen.findByRole('table', { name: '发送记录' });
-  expect(within(history).getAllByRole('button', { name: '停止本批待发组' })).toHaveLength(1);
+  const history = await screen.findByRole('table', { name: '送信履歴' });
+  expect(within(history).getAllByRole('button', { name: '未送信分を停止' })).toHaveLength(1);
   selectAllAndWrite();
-  fireEvent.click(screen.getByRole('button', { name: '确认并发送' }));
-  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '返回修改' }));
+  fireEvent.click(screen.getByRole('button', { name: '送信内容を確認' }));
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '編集に戻る' }));
 
   const previousListReads = list.mock.calls.length;
-  fireEvent.click(within(history).getByRole('button', { name: '停止本批待发组' }));
+  fireEvent.click(within(history).getByRole('button', { name: '未送信分を停止' }));
   await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(previousListReads));
-  await waitFor(() => expect(within(history).queryByRole('button', { name: '停止本批待发组' })).toBeNull());
+  await waitFor(() => expect(within(history).queryByRole('button', { name: '未送信分を停止' })).toBeNull());
   expect(within(history).getAllByRole('columnheader')).toHaveLength(3);
   expect(within(history).getAllByRole('row')).toHaveLength(3);
-  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '正文' }).value).toBe(body);
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '本文' }).value).toBe(body);
   const earlier = within(history).getAllByRole('row')[2];
-  fireEvent.click(within(earlier).getByRole('button', { name: '邮件内容' }));
-  expect(await within(earlier).findByText('原批正文')).toBeTruthy();
+  fireEvent.click(within(earlier).getByRole('button', { name: 'メール内容' }));
+  expect(await within(earlier).findByText('以前の本文')).toBeTruthy();
   expect(submitCount).toBe(0);
 });
 
@@ -375,30 +375,30 @@ it('warns when a previously selected person disappears and discards the draft wh
     '/api/bulk-mail/recipients': () => json({ locations: allowed }),
   });
   render(<BulkMailPage />);
-  await screen.findByLabelText('标题');
+  await screen.findByLabelText('件名');
   selectAllAndWrite();
   allowed = [locations[0]];
   fireEvent.focus(window);
   await screen.findByRole('alert');
   expect(screen.queryByText('竹馆')).toBeNull();
-  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '选择松馆全部人员' }).checked).toBe(true);
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '松馆の送信対象者を全員選択' }).checked).toBe(true);
   tenant = 'tenant-b';
   fireEvent.focus(window);
-  expect((await screen.findByRole<HTMLInputElement>('textbox', { name: '标题' })).value).toBe('');
-  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '选择松馆全部人员' }).checked).toBe(false);
+  expect((await screen.findByRole<HTMLInputElement>('textbox', { name: '件名' })).value).toBe('');
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '松馆の送信対象者を全員選択' }).checked).toBe(false);
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
 it('blocks multiline subject pastes and Unicode line separators before requesting preview', async () => {
   const fetch = server();
   render(<BulkMailPage />);
-  await screen.findByLabelText('标题');
+  await screen.findByLabelText('件名');
   selectAllAndWrite();
-  const field = screen.getByRole<HTMLInputElement>('textbox', { name: '标题' });
+  const field = screen.getByRole<HTMLInputElement>('textbox', { name: '件名' });
   expect(fireEvent.paste(field, { clipboardData: { getData: () => '第一行\r\n第二行' } })).toBe(false);
   expect(field.value).toBe(subject);
   fireEvent.change(field, { target: { value: '第一行\u2028第二行' } });
-  const proceed = screen.getByRole<HTMLButtonElement>('button', { name: '确认并发送' });
+  const proceed = screen.getByRole<HTMLButtonElement>('button', { name: '送信内容を確認' });
   expect(proceed.disabled).toBe(true);
   fireEvent.click(proceed);
   expect(fetch.mock.calls.some(([url]) => url.endsWith('/preview'))).toBe(false);
@@ -414,11 +414,11 @@ it('preserves the directory and history when preview is temporarily unavailable'
     '/api/bulk-mail/records': () => json({ records, next_cursor: null }),
   });
   render(<BulkMailPage />);
-  await screen.findByLabelText('标题');
+  await screen.findByLabelText('件名');
   selectAllAndWrite();
-  fireEvent.click(screen.getByRole('button', { name: '确认并发送' }));
-  await screen.findByText('预览暂时无法加载，请重试。');
-  expect(screen.getByRole('table', { name: '发送记录' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '送信内容を確認' }));
+  await screen.findByText('プレビューを表示できませんでした。もう一度お試しください。');
+  expect(screen.getByRole('table', { name: '送信履歴' })).toBeTruthy();
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(fetch.mock.calls.some(([url]) => url.endsWith('/confirm'))).toBe(false);
 });
@@ -428,18 +428,18 @@ it('requests no business data for a platform account', async () => {
   render(<BulkMailPage />);
   await screen.findByRole('alert');
   expect(fetch.mock.calls.every(([url]) => url.endsWith('/api/auth/me'))).toBe(true);
-  expect(screen.queryByLabelText('正文')).toBeNull();
+  expect(screen.queryByLabelText('本文')).toBeNull();
 });
 
 it('starts a fresh empty draft when the browser Back button restores the page', async () => {
   server();
   render(<BulkMailPage />);
-  await screen.findByLabelText('标题');
+  await screen.findByLabelText('件名');
   selectAllAndWrite();
   fireEvent(window, new PageTransitionEvent('pageshow', { persisted: true }));
-  await waitFor(() => expect(screen.getByRole<HTMLInputElement>('textbox', { name: '标题' }).value).toBe(''));
-  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '正文' }).value).toBe('');
-  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '选择松馆全部人员' }).checked).toBe(false);
+  await waitFor(() => expect(screen.getByRole<HTMLInputElement>('textbox', { name: '件名' }).value).toBe(''));
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '本文' }).value).toBe('');
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '松馆の送信対象者を全員選択' }).checked).toBe(false);
 });
 
 it.each([200, 404, 503])('blocks a bookmarked page before loading private data when availability is absent (%s)', async (status) => {
@@ -448,7 +448,7 @@ it.each([200, 404, 503])('blocks a bookmarked page before loading private data w
   await screen.findByRole('alert');
   expect(fetch.mock.calls.some(([url]) => url.endsWith('/bulk-mail/availability'))).toBe(true);
   expect(fetch.mock.calls.some(([url]) => url.endsWith('/recipients') || url.endsWith('/records'))).toBe(false);
-  expect(screen.queryByLabelText('标题')).toBeNull();
+  expect(screen.queryByLabelText('件名')).toBeNull();
 });
 
 it('keeps history readable for a suspended subscription and disables preview', async () => {
@@ -459,27 +459,57 @@ it('keeps history readable for a suspended subscription and disables preview', a
   render(<BulkMailPage />);
   await screen.findByText('2026年12月1日');
   selectAllAndWrite();
-  expect(screen.getByRole<HTMLButtonElement>('button', { name: '确认并发送' }).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '送信内容を確認' }).disabled).toBe(true);
 });
 
 it.each(['preview', 'confirm'])('honors the bulk subscription denial at %s even when the general license flags are sendable', async (stage) => {
   const denied = () => json({ code: 'SUBSCRIPTION_NOT_SENDABLE', message: '订阅不允许发送。' }, 403);
   server({
     '/api/bulk-mail/records': () => json({ records: records.slice(0, 1), next_cursor: null }),
-    '/api/bulk-mail/records/later/content': () => json({ subject: '历史标题', body: '历史正文' }),
+    '/api/bulk-mail/records/later/content': () => json({ subject: '過去の件名', body: '過去の本文' }),
     '/api/bulk-mail/preview': stage === 'preview' ? denied : previewResponse,
     '/api/bulk-mail/confirm': denied,
   });
   render(<BulkMailPage />);
-  await screen.findByLabelText('标题');
+  await screen.findByLabelText('件名');
   selectAllAndWrite();
-  fireEvent.click(screen.getByRole('button', { name: '确认并发送' }));
-  if (stage === 'confirm') fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '提交群发' }));
-  await screen.findByText(/订阅.*未.*生效/);
+  fireEvent.click(screen.getByRole('button', { name: '送信内容を確認' }));
+  if (stage === 'confirm') fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '一斉送信する' }));
+  await screen.findByText(/契約開始前または送信停止中/);
   expect(screen.queryByRole('dialog')).toBeNull();
   fireEvent.focus(window);
-  const proceed = await screen.findByRole<HTMLButtonElement>('button', { name: '确认并发送' });
+  const proceed = await screen.findByRole<HTMLButtonElement>('button', { name: '送信内容を確認' });
   expect(proceed.disabled).toBe(true);
-  fireEvent.click(within(screen.getByRole('table', { name: '发送记录' })).getByRole('button', { name: '邮件内容' }));
-  expect(await screen.findByText('历史正文')).toBeTruthy();
+  fireEvent.click(within(screen.getByRole('table', { name: '送信履歴' })).getByRole('button', { name: 'メール内容' }));
+  expect(await screen.findByText('過去の本文')).toBeTruthy();
+});
+
+it('shows the manager’s authorized locations and history but keeps unknown eligibility unselectable', async () => {
+  server({
+    '/api/auth/me': () => json({ user: { user_id: 'manager', tenant_code: 'tenant-a', role: 'tenant_manager' } }),
+    '/api/bulk-mail/recipients': () => json({ locations: [
+      ...locations, { id: 'private-id', name: '西館', people: [{ id: 'x', name: '佐藤', eligibility: 'future_state' }] },
+    ] }),
+    '/api/bulk-mail/records': () => json({ records, next_cursor: null }),
+  });
+  render(<BulkMailPage />);
+  fireEvent.click(await screen.findByRole('button', { name: '西館' }));
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: /佐藤.*送信対象かどうかを確認できません/ }).disabled).toBe(true);
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '西館の送信対象者を全員選択' }).disabled).toBe(true);
+  expect(screen.getByRole('table', { name: '送信履歴' })).toBeTruthy();
+  expect(document.body.textContent).not.toMatch(/private-id|future_state|row-a|tenant_manager/);
+});
+
+it('explains address conflicts without showing the server message or accepting the selection', async () => {
+  const fetch = server({
+    '/api/bulk-mail/preview': () => json({ code: 'BULK_ADDRESS_CONFLICT', message: '地址冲突 raw@example.invalid' }, 409),
+  });
+  render(<BulkMailPage />);
+  await screen.findByLabelText('件名');
+  selectAllAndWrite();
+  fireEvent.click(screen.getByRole('button', { name: '送信内容を確認' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('大文字と小文字だけが異なる');
+  expect(document.body.textContent).not.toMatch(/地址冲突|raw@example.invalid|BULK_ADDRESS_CONFLICT/);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(fetch.mock.calls.some(([url]) => url.endsWith('/confirm'))).toBe(false);
 });
