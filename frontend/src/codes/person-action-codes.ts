@@ -15,9 +15,15 @@ export type RenderedPersonActionCode = PersonActionCodeSpec & {
 
 const PERSON_CODE_PATTERN = /^[0-9A-HJKMNP-TV-Z]{12}$/;
 
+export class InvalidPersonCodeError extends Error {
+  constructor() {
+    super('利用者コードが未設定か、形式が正しくないため、入退室コードを作成できません。');
+  }
+}
+
 export function validatePersonCode(personCode: string): string {
   if (!PERSON_CODE_PATTERN.test(personCode)) {
-    throw new Error('人员 ID 缺失或格式无效，无法生成动作码图片。');
+    throw new InvalidPersonCodeError();
   }
   return personCode;
 }
@@ -27,13 +33,13 @@ export function createPersonActionCodeSpecs(personCode: string): PersonActionCod
   return (['entry', 'exit'] as const).flatMap((action) => {
     const actionToken = action === 'entry' ? 'E' : 'X';
     const payload = `${actionToken}${validPersonCode}`;
-    const actionLabel = action === 'entry' ? '进入' : '离开';
+    const actionLabel = action === 'entry' ? '入室用' : '退室用';
     return (['qr', 'code128'] as const).map((format) => ({
       action,
       format,
       payload,
       filename: `${validPersonCode}-${action}-${format}.png`,
-      title: `${actionLabel}${format === 'qr' ? '二维码' : '条形码'}`,
+      title: `${actionLabel}${format === 'qr' ? 'QRコード' : 'バーコード'}`,
     }));
   });
 }
@@ -87,7 +93,7 @@ export async function createPersonActionCodesZip(
   for (const asset of assets) {
     const base64 = asset.dataUrl.split(',', 2)[1];
     if (!base64) {
-      throw new Error('图片数据无效，无法创建 ZIP。');
+      throw new Error('画像データが正しくないため、ZIPファイルを作成できません。');
     }
     zip.file(asset.filename, base64, { base64: true });
   }
@@ -119,7 +125,7 @@ function addActionLabel(
   canvas.height = barcodeCanvas.height + headerHeight + footerHeight;
   const context = canvas.getContext('2d');
   if (!context) {
-    throw new Error('浏览器无法创建图片画布。');
+    throw new Error('このブラウザーでは画像を作成できません。');
   }
 
   context.fillStyle = '#ffffff';
@@ -131,7 +137,7 @@ function addActionLabel(
   context.textBaseline = 'middle';
   context.font = 'bold 24px Arial, sans-serif';
   context.fillText(
-    spec.action === 'entry' ? '▶ ENTRY / 进入' : '◀ EXIT / 离开',
+    spec.action === 'entry' ? '▶ 入室' : '◀ 退室',
     canvas.width / 2,
     headerHeight / 2,
   );

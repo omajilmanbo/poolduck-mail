@@ -16,6 +16,7 @@ import {
   createPersonActionCodeSpecs,
   getBarcodeOptions,
   personActionCodesZipFilename,
+  renderPersonActionCodes,
   validatePersonCode,
 } from '../src/codes/person-action-codes';
 
@@ -47,11 +48,11 @@ describe('person action codes', () => {
   });
 
   it('rejects missing or invalid person codes without UUID fallback', () => {
-    expect(() => validatePersonCode('')).toThrow('人员 ID 缺失或格式无效');
+    expect(() => validatePersonCode('')).toThrow('利用者コードが未設定か、形式が正しくない');
     expect(() => validatePersonCode('44444444-4444-4444-8444-444444444444')).toThrow(
-      '人员 ID 缺失或格式无效',
+      '利用者コードが未設定か、形式が正しくない',
     );
-    expect(() => validatePersonCode('01K0ABCI0001')).toThrow('人员 ID 缺失或格式无效');
+    expect(() => validatePersonCode('01K0ABCI0001')).toThrow('利用者コードが未設定か、形式が正しくない');
   });
 
   it('round-trips every QR and Code 128 payload through an open-source decoder', async () => {
@@ -77,6 +78,37 @@ describe('person action codes', () => {
     expect(payloads.every((payload) => !payload.includes('PD'))).toBe(true);
   });
 
+  it('labels the printable images in Japanese without changing their encoded values', async () => {
+    const fillText = vi.fn();
+    const context = { fillText, drawImage: vi.fn(), fillRect: vi.fn() };
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,AA==');
+    vi.doMock('bwip-js/browser', () => ({ toCanvas: vi.fn() }));
+    try {
+      await renderPersonActionCodes(personCode);
+      expect(fillText.mock.calls.map(([text]) => text)).toEqual([
+        '▶ 入室', `E${personCode}`, '▶ 入室', `E${personCode}`,
+        '◀ 退室', `X${personCode}`, '◀ 退室', `X${personCode}`,
+      ]);
+    } finally {
+      vi.doUnmock('bwip-js/browser');
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('does not expose library errors in the download dialog', async () => {
+    render(
+      <PersonActionCodesDialog
+        personCode={personCode}
+        onClose={vi.fn()}
+        renderCodes={vi.fn().mockResolvedValue(renderedAssets())}
+        createZip={vi.fn().mockRejectedValue(new Error('ZIP_INTERNAL_FAILURE'))}
+      />,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: '画像4枚をまとめてダウンロード（ZIP）' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('ZIPファイルをダウンロードできませんでした。もう一度お試しください。');
+  });
+
   it('shows four previews and supports individual PNG plus ZIP downloads', async () => {
     const assets = renderedAssets();
     const renderCodes = vi.fn().mockResolvedValue(assets);
@@ -95,14 +127,18 @@ describe('person action codes', () => {
       />,
     );
 
-    expect(await screen.findAllByRole('img')).toHaveLength(4);
-    fireEvent.click(screen.getByRole('button', { name: '下载 进入二维码 PNG' }));
+    expect(screen.getByRole('dialog', { name: '利用者の入退室コード' })).not.toBeNull();
+    expect((await screen.findAllByRole('img')).map((img) => img.getAttribute('alt'))).toEqual([
+      '入室用QRコードのプレビュー', '入室用バーコードのプレビュー',
+      '退室用QRコードのプレビュー', '退室用バーコードのプレビュー',
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: '入室用QRコードをダウンロード（PNG）' }));
     expect(saveDataUrl).toHaveBeenCalledWith(
       assets[0].dataUrl,
       `${personCode}-entry-qr.png`,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: '下载全部四张图片 ZIP' }));
+    fireEvent.click(screen.getByRole('button', { name: '画像4枚をまとめてダウンロード（ZIP）' }));
     await waitFor(() => expect(saveBlob).toHaveBeenCalledWith(
       expect.any(Blob),
       `${personCode}-action-codes.zip`,
@@ -115,11 +151,10 @@ describe('person action codes', () => {
       <PersonActionCodesDialog
         personCode=""
         onClose={vi.fn()}
-        renderCodes={vi.fn().mockRejectedValue(new Error('人员 ID 缺失或格式无效，无法生成动作码图片。'))}
       />,
     );
-    expect((await screen.findByRole('alert')).textContent).toContain('人员 ID 缺失或格式无效');
-    expect(screen.queryByText('下载全部四张图片 ZIP')).toBeNull();
+    expect((await screen.findByRole('alert')).textContent).toContain('利用者コードが未設定か、形式が正しくない');
+    expect(screen.queryByText('画像4枚をまとめてダウンロード（ZIP）')).toBeNull();
     expect(screen.queryAllByRole('img')).toHaveLength(0);
   });
 });

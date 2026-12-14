@@ -6,6 +6,7 @@ import {
   PersonMapping,
   createApiClient,
 } from '../../src/api/client';
+import { managementError } from '../../src/codes/management-errors';
 import { deletionDaysRemaining } from '../../src/deletion';
 import PersonActionCodesDialog from './PersonActionCodesDialog';
 
@@ -42,7 +43,7 @@ export default function PeoplePage() {
   }, [api]);
 
   if (!authorized) {
-    return <main className="min-h-screen bg-stone-100 p-6">正在验证权限…</main>;
+    return <main className="min-h-screen bg-stone-100 p-6">権限を確認しています…</main>;
   }
 
   const locationActive = locations.find((row) => row.location_id === locationId)?.is_active ?? false;
@@ -51,12 +52,12 @@ export default function PeoplePage() {
     <main className="min-h-screen bg-stone-100 p-4 text-slate-950 sm:p-6">
       <div className="mx-auto grid max-w-5xl gap-5">
         <header className="flex items-center justify-between gap-4">
-          <h1 className="text-2xl font-semibold">人员映射管理</h1>
-          <a href="/" className="text-sm text-emerald-700">返回工作台</a>
+          <h1 className="text-2xl font-semibold">利用者管理</h1>
+          <a href="/" className="text-sm text-emerald-700">ホームに戻る</a>
         </header>
         <section className="rounded-md border bg-white p-4">
           <label className="text-sm font-medium">
-            地点
+            拠点
             <select
               value={locationId}
               onChange={(event) => setLocationId(event.target.value)}
@@ -64,7 +65,7 @@ export default function PeoplePage() {
             >
               {locations.map((row) => (
                 <option key={row.location_id} value={row.location_id}>
-                  {row.location_name}{row.is_active ? '' : '（已停用）'}
+                  {row.location_name}{row.is_active ? '' : '（停止中）'}
                 </option>
               ))}
             </select>
@@ -103,7 +104,7 @@ function LocationPeople({ api, locationId, locationActive }: {
   }, [api, locationId]);
 
   useEffect(() => {
-    void reloadPeople().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
+    void reloadPeople().catch((cause) => setError(managementError(cause, '利用者一覧を読み込めませんでした。')));
   }, [reloadPeople]);
 
   async function run(action: () => Promise<unknown>, success: string) {
@@ -115,7 +116,7 @@ function LocationPeople({ api, locationId, locationActive }: {
       await reloadPeople();
       setNotice(success);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '操作失败');
+      setError(managementError(cause));
     } finally {
       setBusy(false);
     }
@@ -133,7 +134,7 @@ function LocationPeople({ api, locationId, locationActive }: {
         await api.createPerson(locationId, input);
       }
       reset();
-    }, editing ? '人员资料已更新' : '人员已新增');
+    }, editing ? '利用者情報を更新しました。' : '利用者を追加しました。');
   }
 
   async function edit(person: PersonMapping) {
@@ -152,7 +153,7 @@ function LocationPeople({ api, locationId, locationActive }: {
     } catch (cause) {
       if (request !== editRequest.current) return;
       setEditing({ person, status: 'failed' });
-      setError(cause instanceof Error ? cause.message : '读取人员资料失败');
+      setError(managementError(cause, '利用者情報を読み込めませんでした。'));
     }
   }
 
@@ -172,24 +173,24 @@ function LocationPeople({ api, locationId, locationActive }: {
         <form onSubmit={save} className="grid gap-3 rounded-md border bg-white p-4 md:grid-cols-3">
           {editing?.status === 'loading' ? (
             <p role="status" className="text-sm text-slate-600 md:col-span-3">
-              正在读取人员资料（{editing.person.person_name}）…
+              {editing.person.person_name}さんの情報を読み込んでいます…
             </p>
           ) : null}
           <input
-            aria-label="姓名"
+            aria-label="氏名"
             disabled={formDisabled}
             required
-            placeholder="姓名"
+            placeholder="氏名"
             value={personName}
             onChange={(event) => setPersonName(event.target.value)}
             className="rounded border px-3 py-2"
           />
           <input
-            aria-label="邮箱"
+            aria-label="メールアドレス"
             disabled={formDisabled}
             required
             type="email"
-            placeholder="邮箱"
+            placeholder="メールアドレス"
             value={email}
             onChange={(event) => setEmail(event.target.value)}
             className="rounded border px-3 py-2"
@@ -199,16 +200,16 @@ function LocationPeople({ api, locationId, locationActive }: {
               disabled={!locationActive || formDisabled}
               className="rounded bg-emerald-700 px-4 py-2 text-white disabled:bg-slate-400"
             >
-              {editing ? '保存' : '新增'}
+              {editing ? '保存' : '追加'}
             </button>
             {editing?.status === 'failed' ? (
               <button type="button" disabled={busy} onClick={() => void edit(editing.person)} className="rounded border px-4 py-2">
-                重试
+                再試行
               </button>
             ) : null}
             {editing ? (
               <button type="button" disabled={busy} onClick={reset} className="rounded border px-4 py-2">
-                取消
+                キャンセル
               </button>
             ) : null}
           </div>
@@ -217,10 +218,10 @@ function LocationPeople({ api, locationId, locationActive }: {
           <table className="w-full min-w-[860px] text-left text-sm">
             <thead className="bg-slate-50">
               <tr>
-                <th className="p-3">姓名</th>
-                <th className="p-3">人员 ID / 扫描码</th>
-                <th className="p-3">邮箱</th>
-                <th className="p-3">状态</th>
+                <th className="p-3">氏名</th>
+                <th className="p-3">利用者コード</th>
+                <th className="p-3">メールアドレス</th>
+                <th className="p-3">状態</th>
                 <th className="p-3">操作</th>
               </tr>
             </thead>
@@ -235,27 +236,27 @@ function LocationPeople({ api, locationId, locationActive }: {
                     <td className="p-3">{person.email_masked}</td>
                     <td className="p-3">
                       {pendingDeletion
-                        ? `待删除（剩余 ${remaining} 天）`
-                        : person.is_active ? '启用' : '停用'}
+                        ? `削除予定（残り${remaining}日）`
+                        : person.is_active ? '有効' : '停止中'}
                       {pendingDeletion && person.purge_after ? (
                         <span className="mt-1 block text-xs text-slate-500">
-                          最终删除：{new Date(person.purge_after).toLocaleString()}
+                          完全削除予定日時：{new Date(person.purge_after).toLocaleString('ja-JP')}
                         </span>
                       ) : null}
                     </td>
                     <td className="p-3">
                       {pendingDeletion ? (
                         <div className="flex items-center gap-3">
-                          <span className="text-red-700">删除（剩余 {remaining} 天）</span>
+                          <span className="text-red-700">完全削除まであと{remaining}日</span>
                           <button
                             disabled={busy || remaining === 0}
                             className="text-emerald-700 disabled:text-slate-400"
                             onClick={() => void run(
                               () => api.restorePerson(locationId, person.person_id),
-                              '人员已恢复到删除前状态',
+                              '利用者を削除前の状態に復元しました。',
                             )}
                           >
-                            恢复
+                            復元
                           </button>
                         </div>
                       ) : (
@@ -265,59 +266,59 @@ function LocationPeople({ api, locationId, locationActive }: {
                             onClick={() => setPreviewPersonCode(person.person_code ?? '')}
                             className="text-sky-700 disabled:text-slate-400"
                           >
-                            查看动作码
+                            入退室コードを表示
                           </button>
                           <button
                             disabled={busy}
                             onClick={() => void edit(person)}
                             className="text-emerald-700 disabled:text-slate-400"
                           >
-                            编辑
+                            編集
                           </button>
                           {person.is_active ? (
                             <button
                               disabled={busy}
                               className="text-amber-700 disabled:text-slate-400"
                               onClick={() => {
-                                if (window.confirm('停用后将禁止新的扫描映射，历史记录仍保留。确认停用？')) {
+                                if (window.confirm('この利用者を停止しますか？新たなスキャンはできなくなります。これまでの履歴は残ります。')) {
                                   void run(
                                     () => api.deactivatePerson(locationId, person.person_id),
-                                    '人员已停用',
+                                    '利用者の利用を停止しました。',
                                   );
                                 }
                               }}
                             >
-                              停用
+                              停止
                             </button>
                           ) : (
                             <button
                               disabled={busy}
                               className="text-emerald-700 disabled:text-slate-400"
                               onClick={() => {
-                                if (window.confirm('重新启用后可恢复该人员的扫描映射。确认启用？')) {
+                                if (window.confirm('この利用者の利用を再開しますか？再びスキャンできるようになります。')) {
                                   void run(
                                     () => api.reactivatePerson(locationId, person.person_id),
-                                    '人员已重新启用',
+                                    '利用者の利用を再開しました。',
                                   );
                                 }
                               }}
                             >
-                              重新启用
+                              再開
                             </button>
                           )}
                           <button
                             disabled={busy}
                             className="text-red-700 disabled:text-slate-400"
                             onClick={() => {
-                              if (window.confirm('删除后人员会立即停止使用，14 天内可以恢复；到期后将清除当前姓名和邮箱且无法恢复。确认删除？')) {
+                              if (window.confirm('この利用者を削除しますか？利用は直ちに停止されます。14日以内は復元できますが、期限を過ぎると氏名とメールアドレスが消去され、復元できなくなります。')) {
                                 void run(
                                   () => api.schedulePersonDeletion(locationId, person.person_id),
-                                  '人员已进入 14 天待删除期',
+                                  '利用者を削除しました。14日以内は復元できます。',
                                 );
                               }
                             }}
                           >
-                            删除
+                            削除
                           </button>
                         </div>
                       )}
