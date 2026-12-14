@@ -135,7 +135,8 @@ for (const { label, resource, header, row } of exports) {
   });
 }
 
-test('exports both CSVs across pages using the current location, status and local dates', async ({ page }) => {
+test('filters device rows and both CSVs across pages by location, status, action and local dates', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   const createdFrom = '2026-11-17T15:00:00.000Z';
   const createdTo = '2026-11-18T14:59:59.999Z';
   const rows = [
@@ -145,6 +146,7 @@ test('exports both CSVs across pages using the current location, status and loca
       status: 'sent',
       location: exportLocation,
     })),
+    { id: 'entry-only', createdAt: createdFrom, status: 'sent', location: exportLocation },
     { id: 'just-before', createdAt: '2026-11-17T14:59:59.999Z', status: 'sent', location: exportLocation },
     { id: 'just-after', createdAt: '2026-11-18T15:00:00.000Z', status: 'sent', location: exportLocation },
     { id: 'failed-1', createdAt: createdFrom, status: 'failed', location: exportLocation },
@@ -158,6 +160,7 @@ test('exports both CSVs across pages using the current location, status and loca
     const to = query.get('created_to');
     const status = query.get('status');
     return rows.filter((row) =>
+      (!query.has('action') || query.get('action') === (row.id === 'entry-only' ? 'entry' : 'exit')) &&
       row.location === query.get('location_id') &&
       (!from || row.createdAt >= from) &&
       (!to || row.createdAt <= to) &&
@@ -178,7 +181,7 @@ test('exports both CSVs across pages using the current location, status and loca
           person_name: row.id,
           received_at: row.createdAt,
           status: row.status,
-          action: 'entry',
+          action: 'entry', effective_action: row.id === 'entry-only' ? 'entry' : 'exit',
           action_source: 'person_action_code',
         })),
         next_cursor: results.length > offset + 25 ? 'next-page' : null,
@@ -203,6 +206,21 @@ test('exports both CSVs across pages using the current location, status and loca
   await page.getByTestId('history-to-filter').fill('2026-11-18');
 
   const table = page.getByRole('table', { name: '扫码记录' });
+  const action = page.getByRole('combobox', { name: '动作', exact: true });
+  await expect(action).toHaveValue('');
+  for (const control of [action, page.getByTestId('history-status-filter'), page.getByTestId('history-clear-filters')]) {
+    const bounds = await control.boundingBox();
+    expect(bounds).not.toBeNull();
+    expect(bounds!.x).toBeGreaterThanOrEqual(0);
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(390);
+  }
+  await page.getByTestId('history-next').click();
+  await expect(table.getByText('entry-only')).toBeVisible();
+  await action.selectOption({ label: '退出' });
+  await expect(page.getByText(/第 1 页/)).toBeVisible();
+  await expect(table.getByText('离开', { exact: true })).toHaveCount(25);
+  await page.getByTestId('history-refresh').click();
+  await expect(table.getByText('matching-0')).toBeVisible();
   const files: string[][] = [];
   for (const rowCount of [26, 4]) {
     await expect(table.getByRole('row')).toHaveCount(rowCount);
@@ -220,8 +238,14 @@ test('exports both CSVs across pages using the current location, status and loca
   expect(files.map((file) => file.length)).toEqual([28, 28, 28, 28]);
   const expectedRows = rows.slice(0, 28).map((row) => '"' + row.id + '"');
   expect(files).toEqual(Array.from({ length: 4 }, () => expectedRows));
-  const expectedQuery = { location_id: exportLocation, status: 'sent', created_from: createdFrom, created_to: createdTo };
+  const expectedQuery = { location_id: exportLocation, action: 'exit', status: 'sent', created_from: createdFrom, created_to: createdTo };
   expect(requests).toEqual(Array.from({ length: 4 }, () => expectedQuery));
+  await action.selectOption({ label: '进入' });
+  await expect(table.getByRole('row')).toHaveCount(2);
+  await expect(table.getByText('entry-only')).toBeVisible();
+  await page.getByTestId('history-clear-filters').click();
+  await expect(action).toHaveValue('');
+  await expect(table.getByText('matching-0')).toBeVisible();
 });
 
 test('explains incomplete, inverted and over-limit export dates', async ({ page }) => {

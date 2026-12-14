@@ -481,6 +481,8 @@ describe('history workspace', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<HomePage />);
     await screen.findByText('Person 1');
+    fireEvent.change(screen.getByTestId('history-action-filter'), { target: { value: 'entry' } });
+    await screen.findByText('Person 1');
     fireEvent.click(screen.getByTestId('history-next'));
     await screen.findByText('Person 2');
     fireEvent.click(screen.getByTestId('history-refresh'));
@@ -492,6 +494,7 @@ describe('history workspace', () => {
     const olderRequests = fetchMock.mock.calls.filter(([input]) =>
       String(input).includes('/api/scan-events?') && new URL(String(input)).searchParams.get('cursor') === 'older');
     expect(olderRequests).toHaveLength(olderLoads);
+    expect(olderRequests.every(([input]) => new URL(String(input)).searchParams.get('action') === 'entry')).toBe(true);
   });
 
   it('keeps cancellation available on a filtered page and reloads that filter after canceling', async () => {
@@ -554,6 +557,8 @@ describe('history workspace', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<HomePage />);
     await screen.findByText('Person 1');
+    fireEvent.change(screen.getByTestId('history-action-filter'), { target: { value: 'exit' } });
+    await screen.findByText('Person 1');
     fireEvent.change(screen.getByTestId('history-status-filter'), { target: { value: 'sent' } });
     await screen.findByText('Person 1');
     fireEvent.click(screen.getByTestId('history-next'));
@@ -563,6 +568,7 @@ describe('history workspace', () => {
     expect(await screen.findByText('New Person')).not.toBeNull();
     expect(screen.getByRole('status').textContent).toContain('本次已记录为进入');
     expect(screen.getAllByText('连续进入，可能漏扫或选错动作码。')).toHaveLength(1);
+    expect((screen.getByTestId('history-action-filter') as HTMLSelectElement).value).toBe('');
     expect((screen.getByTestId('history-status-filter') as HTMLSelectElement).value).toBe('');
     expect(screen.getByText(/第 1 页/)).not.toBeNull();
     expect((screen.getByTestId('scan-cancel') as HTMLButtonElement).disabled).toBe(false);

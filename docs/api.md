@@ -331,13 +331,14 @@ ADR-017 当前契约：
 - 列表和详情中 `mail_job.error_message` 的安全展示规则与邮件任务列表和详情一致。
 
 ### GET `/api/scan-events`
-- 查询：`location_id`, `status`, `created_from`, `created_to`, `cursor`, `limit`（默认 25，最大 100）
-- 说明：按location（办公室/校舍）与状态查询扫码记录，用于页面“扫码记录栏”展示
+- 查询：`location_id`, `action`, `status`, `created_from`, `created_to`, `cursor`, `limit`（默认 25，最大 100）
+- 说明：按地点、邮件状态、有效动作和日期查询设备扫码记录，用于页面“扫码记录栏”展示
 - 权限：已登录用户（`tenant_manager` / `operator`）
 - 订阅要求：无（历史记录可查）
 - 状态筛选：`waiting` / `queued` / `processing` / `sent` / `failed` / `canceled` / `delivery_unknown`
 - 出参：`{ items: [...], next_cursor }`；按 `created_at DESC, id DESC` 稳定排序，下一页原样传回 `next_cursor`
-- 日期、邮件状态与游标只筛选返回的行。每条记录的前序依据可来自其他页面、筛选范围外或前一日。
+- 可选 `action` 只接受 `entry` 或 `exit`，其他值（包括空串及重复参数）返回 HTTP 400。分页前按最新修正后的有效动作匹配。已取消和有效动作仍为 `unknown` 的记录仅在省略动作条件时可见。
+- 日期、邮件状态、动作与游标只筛选返回的行。每条记录的前序依据可来自其他页面、筛选范围外或前一日。
 - 非本 tenant 的 `location_id` 返回 `LOCATION_NOT_FOUND`
 - operator 未分配的 `location_id` 同样返回 `LOCATION_NOT_FOUND`；不提供 location 过滤条件时，列表也只包含已分配地点
 
@@ -413,9 +414,9 @@ ADR-017 当前契约：
 - `GET /api/audit-logs` 仅供 `tenant_manager` 查询当前租户的操作记录。支持 `created_from`、`created_to`、`action`、`result`、`resource_type`、`actor_user_id`、`cursor` 和 `limit`。
 - `GET /api/audit-logs/export` 仅供 `tenant_manager` 导出当前租户的操作记录。必填 `created_from` 和 `created_to`，两端均包含，跨度最多 31 天。无效日期或范围会返回 HTTP 400。可沿用列表的 `action`、`result`、`resource_type` 和 `actor_user_id` 筛选，按时间和记录 ID 降序导出前 5000 条匹配记录。
 - 两个操作记录接口均按 `actor_user_id`（UUID）精确匹配操作者。省略该字段表示选择当前租户的全部操作者，传入空值、格式无效或重复的值会返回 HTTP 400。
-- `GET /api/scan-events/export` 与 `GET /api/mail-jobs/export`：仅 `tenant_manager`，相同的时间范围限制，可按 location/status 过滤
+- `GET /api/scan-events/export` 与 `GET /api/mail-jobs/export`：仅 `tenant_manager`，相同的时间范围限制，可组合地点、状态、动作和日期筛选。可选 `action` 与设备列表取值和错误处理相同。两个导出都先按关联设备最新有效动作匹配，再按各自的创建时间和 ID 倒序截取最多 5,000 行。邮件 CSV 的动作列仍为创建任务时的快照。
 - 扫码 CSV 在 `mail_job_id` 后追加 `effective_action`。已取消行的该列为空，旧记录中无法确认的动作显示 `unknown`。
-- CSV 使用 UTC ISO 时间；扫码与邮件导出包含 `person_code`、`action`、`action_source` 及固化的名称上下文，邮件邮箱格式为 `a***z@example.com`，不含正文、provider secret 或完整邮箱；所有导出动作写审计
+- CSV 使用 UTC ISO 时间；扫码与邮件导出包含 `person_code`、`action` 及名称上下文，扫码导出另含 `action_source`，邮件邮箱格式为 `a***z@example.com`，不含正文、provider secret 或完整邮箱；所有导出动作写审计
 
 ## 6. Platform Control（ADR-013，#111 已实现）
 

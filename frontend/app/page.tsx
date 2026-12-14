@@ -27,7 +27,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_EXPORT_DAYS = 30;
 const MAX_EXPORT_DAYS = 31;
 
-type HistoryFilters = Pick<ScanHistoryQuery, 'status' | 'createdFrom' | 'createdTo'>;
+type HistoryFilters = Pick<ScanHistoryQuery, 'action' | 'status' | 'createdFrom' | 'createdTo'>;
 type LocationReview = { status: 'checking' | 'denied' | 'unavailable' | 'verified' };
 
 function dateBoundary(value: string, endOfDay: boolean) {
@@ -191,6 +191,7 @@ function HistoryExportButton({ label, locationId, filters, disabled, download }:
         created_from: from,
         created_to: to,
       });
+      if (filters.action) params.set('action', filters.action);
       if (filters.status) params.set('status', filters.status);
       setStatus(await download(params.toString()));
     } catch {
@@ -243,6 +244,7 @@ export default function HomePage() {
   const [adjustmentAttempts] = useState<AdjustmentAttempts>(() => new Map());
   const [historyError, setHistoryError] = useState('');
   const [historyStatus, setHistoryStatus] = useState<MailJobStatus | ''>('');
+  const [historyAction, setHistoryAction] = useState<Exclude<ScanAction, 'unknown'> | ''>('');
   const [historyFrom, setHistoryFrom] = useState('');
   const [historyTo, setHistoryTo] = useState('');
   const [historyCursors, setHistoryCursors] = useState<Array<string | null>>([null]);
@@ -282,12 +284,15 @@ export default function HomePage() {
   const historyQuery = useMemo<ScanHistoryQuery>(() => ({
     cursor: historyCursors[historyPage],
     status: historyStatus || undefined,
+    action: historyAction || undefined,
     createdFrom: dateBoundary(historyFrom, false),
     createdTo: dateBoundary(historyTo, true),
-  }), [historyCursors, historyPage, historyStatus, historyFrom, historyTo]);
+  }), [historyCursors, historyPage, historyStatus, historyAction, historyFrom, historyTo]);
+  const activeHistoryQuery = useRef(historyQuery);
+  useLayoutEffect(() => { activeHistoryQuery.current = historyQuery; }, [historyQuery]);
   const exportDateError = historyDateError ? '' : getExportDateError(historyQuery);
   const exportDisabled = Boolean(historyDateError || exportDateError);
-  const firstUnfilteredPage = historyPage === 0 && !historyStatus && !historyFrom && !historyTo;
+  const firstUnfilteredPage = historyPage === 0 && !historyStatus && !historyAction && !historyFrom && !historyTo;
   const visibleRecords = useMemo(() => {
     if (deviceHistory.locationId !== selectedLocationId) return emptyDeviceHistory.records;
     const { records, receipt } = deviceHistory;
@@ -644,6 +649,7 @@ export default function HomePage() {
       });
       setHistoryTab('device');
       setHistoryStatus('');
+      setHistoryAction('');
       setHistoryFrom('');
       setHistoryTo('');
       resetHistoryPage();
@@ -656,7 +662,7 @@ export default function HomePage() {
         return;
       }
       setWorkspaceError(getFriendlyError(error));
-      await loadHistory(token, selectedLocation.location_id, historyQuery, true);
+      await loadHistory(token, selectedLocation.location_id, activeHistoryQuery.current, true);
     } finally {
       setScanLoading(false);
     }
@@ -685,9 +691,11 @@ export default function HomePage() {
               serverOffsetMs: new Date(response.server_time).getTime() - Date.now(),
             }
           : item;
-      setDeviceHistory(current => ({ ...current, records: current.records.map(canceled), receipt: current.receipt ? canceled(current.receipt) : null,
+      const filteredByAction = Boolean(activeHistoryQuery.current.action);
+      setDeviceHistory(current => ({ ...current, records: filteredByAction
+        ? current.records.filter(item => item.scanEventId !== record.scanEventId) : current.records.map(canceled), receipt: current.receipt ? canceled(current.receipt) : null,
         cancelCandidates: current.cancelCandidates.filter(item => item.scanEventId !== record.scanEventId) }));
-      if (selectedLocationId) void loadHistory(token, selectedLocationId, historyQuery, true);
+      if (selectedLocationId) void loadHistory(token, selectedLocationId, activeHistoryQuery.current, true);
     } catch (error) {
       if (scanScope.current !== scope) return;
       setDetailId(current => current === record.scanEventId ? '' : current);
@@ -700,7 +708,7 @@ export default function HomePage() {
           ? '取消窗口已结束或发送已开始，正在刷新权威状态。'
           : '取消结果未知，正在刷新权威状态。',
       );
-      if (selectedLocationId) await loadHistory(token, selectedLocationId, historyQuery, true);
+      if (selectedLocationId) await loadHistory(token, selectedLocationId, activeHistoryQuery.current, true);
     } finally {
       setCancelingScanEventId('');
     }
@@ -847,7 +855,7 @@ export default function HomePage() {
         </div>
       </header>
 
-      <section className="mx-auto grid max-w-7xl gap-5 px-6 py-6 lg:grid-cols-[340px_1fr]">
+      <section className="mx-auto grid max-w-7xl grid-cols-1 gap-5 px-6 py-6 lg:grid-cols-[340px_minmax(0,1fr)]">
         <aside className="space-y-5">
           <section className="rounded-md border border-slate-200 bg-white p-4">
             <div className="flex items-start justify-between gap-3">
@@ -998,7 +1006,7 @@ export default function HomePage() {
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 px-4 py-3">
               <h2 className="text-base font-semibold">扫码记录</h2>
               {user?.role === 'tenant_manager' && selectedLocationId ? (
-                <div key={`${selectedLocationId}:${historyStatus}:${historyFrom}:${historyTo}`} className="flex flex-wrap gap-2">
+                <div key={`${selectedLocationId}:${historyStatus}:${historyAction}:${historyFrom}:${historyTo}`} className="flex flex-wrap gap-2">
                   <HistoryExportButton
                     label="扫描"
                     locationId={selectedLocationId}
@@ -1029,7 +1037,7 @@ export default function HomePage() {
                 {historyLoading ? '加载中' : '刷新'}
               </button>
             </div>
-            <div className="grid gap-3 border-b border-slate-200 px-4 py-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_auto] lg:items-end">
+            <div className="grid gap-3 border-b border-slate-200 px-4 py-3 sm:grid-cols-2 lg:grid-cols-[repeat(4,minmax(0,1fr))_auto] lg:items-end">
               <label className="text-sm font-medium">邮件状态
                 <select data-testid="history-status-filter" value={historyStatus} onChange={(event) => {
                   setHistoryStatus(event.target.value as MailJobStatus | '');
@@ -1039,6 +1047,16 @@ export default function HomePage() {
                   {(['waiting', 'queued', 'processing', 'sent', 'failed', 'canceled', 'delivery_unknown'] as const).map((status) => (
                     <option key={status} value={status}>{mailStatusLabel(status)}（{status}）</option>
                   ))}
+                </select>
+              </label>
+              <label className="text-sm font-medium">动作
+                <select data-testid="history-action-filter" value={historyAction} onChange={(event) => {
+                  setHistoryAction(event.target.value as typeof historyAction);
+                  resetHistoryPage();
+                }} className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2">
+                  <option value="">全部动作</option>
+                  <option value="entry">进入</option>
+                  <option value="exit">退出</option>
                 </select>
               </label>
               <label className="text-sm font-medium">起始日期
@@ -1055,6 +1073,7 @@ export default function HomePage() {
               </label>
               <button type="button" data-testid="history-clear-filters" onClick={() => {
                 setHistoryStatus('');
+                setHistoryAction('');
                 setHistoryFrom('');
                 setHistoryTo('');
                 resetHistoryPage();

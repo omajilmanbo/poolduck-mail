@@ -12,6 +12,7 @@ import { AuthenticatedUserResponse } from '../auth/auth.types';
 import { LicenseService } from '../license/license.service';
 import { LocationAccessService } from '../location-access/location-access.service';
 import { PrismaService } from '../prisma.service';
+import { actionFilteredIds } from '../scan-events/action-filter';
 import { isBulkMailMockEnabled } from '../bulk-mail/bulk-mail-mode';
 import { MailProvider, MailProviderSendResult } from './mail-provider.types';
 import { MAIL_PROVIDER_CONFIG_TOKEN, MAIL_PROVIDER_TOKEN, MailProviderConfig } from './mail-provider.config';
@@ -118,8 +119,11 @@ export class MailJobsService {
       ? await this.locationAccess.assertLocation(user, query.location_id, true)
       : null;
     const range = this.assertExportRange(query.created_from, query.created_to);
-    const rows = await this.prisma.mailJob.findMany({
-      where: {
+    const read = async (tx: Prisma.TransactionClient) => {
+      const where: Prisma.MailJobWhereInput = query.action ? {
+        tenantId: user.tenant_id,
+        id: { in: await actionFilteredIds(tx, 'mail', user, selectedLocation?.id, { ...query, action: query.action }, 5000) },
+      } : {
         tenantId: user.tenant_id,
         createdAt: { gte: range.from, lte: range.to },
         ...(query.status ? { status: query.status } : {}),
@@ -127,11 +131,17 @@ export class MailJobsService {
         ...(!query.location_id
           ? this.locationAccess.resourceLocationWhere(user, true)
           : {}),
-      },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: 5000,
-      select: { ...this.historySelect(), toEmail: true },
-    });
+      };
+      return tx.mailJob.findMany({
+        where,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 5000,
+        select: { ...this.historySelect(), toEmail: true },
+      });
+    };
+    const rows = query.action
+      ? await this.prisma.$transaction(read, { isolationLevel: 'RepeatableRead' })
+      : await read(this.prisma);
     await this.audit.record({
       tenantId: user.tenant_id,
       actorUserId: user.user_id,

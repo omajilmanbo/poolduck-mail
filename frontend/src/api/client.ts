@@ -170,6 +170,7 @@ export type ScanHistoryResponse = {
 };
 
 export type ScanHistoryQuery = {
+  action?: Exclude<ScanAction, 'unknown'>;
   cursor?: string | null;
   status?: MailJobStatus;
   createdFrom?: string;
@@ -610,6 +611,7 @@ export function createApiClient(config: ApiClientConfig = {}) {
       const params = new URLSearchParams({ location_id: locationId, limit: '25' });
       if (query.cursor) params.set('cursor', query.cursor);
       if (query.status) params.set('status', query.status);
+      if (query.action) params.set('action', query.action);
       if (query.createdFrom) params.set('created_from', query.createdFrom);
       if (query.createdTo) params.set('created_to', query.createdTo);
       return request<ScanHistoryResponse>(`/api/scan-events?${params.toString()}`, { token, cache: 'no-store' });
