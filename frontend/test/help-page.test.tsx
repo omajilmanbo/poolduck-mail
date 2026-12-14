@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import HelpPage from '../app/help/page';
+import HelpPage, { metadata } from '../app/help/page';
 import HomePage from '../app/page';
 import manual from '../src/help/content.json';
 
@@ -16,14 +16,21 @@ describe('HTML user guide', () => {
     vi.stubGlobal('fetch', fetchMock);
     const { container } = render(<HelpPage />);
 
-    expect(screen.getByRole('heading', { level: 1, name: '使用手册' })).not.toBeNull();
+    expect(screen.getByRole('heading', { level: 1, name: '利用ガイド' })).not.toBeNull();
     for (const section of manual.sections) {
       expect(screen.getByRole('heading', { level: 2, name: section.title })).not.toBeNull();
     }
-    expect(screen.getByText(/operator 只能看到租户管理员已分配的地点/)).not.toBeNull();
-    expect(screen.getByText(/tenant_manager 可使用“人员管理”“用户管理”“地点管理”和“操作记录”入口/)).not.toBeNull();
-    expect(screen.getByText(/OCI 模式仅表示邮件服务已接受提交，不代表邮件已到达收件箱/)).not.toBeNull();
-    expect(screen.getByText(/既不能认定已送达，也不能认定发送失败/)).not.toBeNull();
+    expect(screen.getByText(/オペレーターは管理者が割り当てた拠点/)).not.toBeNull();
+    expect(screen.getByText(/管理者だけが.*ユーザー管理.*拠点管理.*操作履歴/)).not.toBeNull();
+    expect(screen.getByText(/10秒以内.*送信をキャンセル/)).not.toBeNull();
+    expect(screen.getByText(/訂正と補記.*メールは送信されません/)).not.toBeNull();
+    expect(screen.getByText(/スキャン履歴をCSV出力.*補記は含まれません/)).not.toBeNull();
+    expect(screen.getByText(/メール履歴をCSV出力.*作成時点の入退室区分/)).not.toBeNull();
+    expect(screen.getByText(/送信内容を確認.*この時点では送信されません/)).not.toBeNull();
+    expect(screen.getByText(/受信箱への到着を保証するものではありません/)).not.toBeNull();
+    expect(screen.getByText(/成功とも失敗とも判断できません/)).not.toBeNull();
+    expect(screen.getByText(/すべての拠点.*権限.*自分が送信/)).not.toBeNull();
+    expect(screen.getByText(/期限切れ.*停止中.*履歴/)).not.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
 
     const main = container.querySelector('main');
@@ -32,17 +39,39 @@ describe('HTML user guide', () => {
     expect(container.querySelector('nav ul')?.className).toContain('flex-wrap');
   });
 
+  it('uses Japanese for the guide, accessible labels and metadata without exposing implementation terms', () => {
+    const { container } = render(<HelpPage />);
+    expect(metadata.title).toBe('利用ガイド | Poolduck Mail');
+    const labels = Array.from(container.querySelectorAll('[aria-label], [title]'), element =>
+      [element.getAttribute('aria-label'), element.getAttribute('title')].join(' '));
+    const copy = [metadata.title, metadata.description, container.textContent, ...labels].join(' ');
+    expect(copy).not.toMatch(/使用手册|扫码|租户|地点权限|群发|邮件|操作记录|订阅|登录|返回|导出|补录/);
+    expect(copy).not.toMatch(/\b(?:tenant\w*|person_code|location\w*|operator|platform_admin|manual|mock|OCI|UUID|API|MVP|waiting|queued|processing|sent|failed|canceled|delivery_unknown|entry|exit|unknown|trial|active|expired|suspended)\b/i);
+  });
+
   it('offers keyboard reachable skip, section and return links', () => {
     render(<HelpPage />);
-    const skip = screen.getByRole('link', { name: '跳到手册正文' });
-    const section = screen.getByRole('link', { name: '邮件任务状态' });
-    const back = screen.getByRole('link', { name: '返回登录页或工作台' });
+    const skip = screen.getByRole('link', { name: '本文へ移動' });
+    const back = screen.getByRole('link', { name: 'ログイン画面またはスキャン画面に戻る' });
+    const index = screen.getByRole('navigation', { name: '利用ガイドの目次' });
     expect(skip.getAttribute('href')).toBe('#help-content');
-    expect(section.getAttribute('href')).toBe('#mail-status');
     expect(back.getAttribute('href')).toBe('/');
-    for (const link of [skip, section, back]) {
+    expect(index.querySelectorAll('a')).toHaveLength(manual.sections.length);
+    for (const { id, title } of manual.sections) {
+      const link = screen.getByRole('link', { name: title });
+      expect(index.contains(link)).toBe(true);
+      expect(link.getAttribute('href')).toBe(`#${id}`);
+      expect(screen.getByRole('region', { name: title }).id).toBe(id);
+    }
+    for (const link of [skip, back, ...index.querySelectorAll('a')]) {
       link.focus();
       expect(document.activeElement).toBe(link);
+      const href = link.getAttribute('href');
+      if (href?.startsWith('#')) {
+        const target = document.getElementById(href.slice(1));
+        target?.focus();
+        expect(document.activeElement).toBe(target);
+      }
     }
   });
 
@@ -55,7 +84,7 @@ describe('HTML user guide', () => {
   it('shows a new-tab help entry on the login page', () => {
     vi.stubGlobal('fetch', vi.fn(async () => json({ code: 'UNAUTHORIZED' }, 401)));
     render(<HomePage />);
-    const link = screen.getByRole('link', { name: '使用手册（新标签页）' });
+    const link = screen.getByRole('link', { name: '利用ガイド（新しいタブで開きます）' });
     expect(link.getAttribute('href')).toBe('/help');
     expect(link.getAttribute('target')).toBe('_blank');
     expect(link.getAttribute('rel')).toContain('noopener');
@@ -70,11 +99,12 @@ describe('HTML user guide', () => {
       throw new Error(`Unexpected URL: ${url}`);
     }));
     render(<HomePage />);
-    await waitFor(() => expect(screen.getByRole('heading', { name: '扫码工作台' })).not.toBeNull());
-    const link = screen.getByRole('link', { name: '使用手册' });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'ログアウト' })).not.toBeNull());
+    const link = screen.getByRole('link', { name: '利用ガイド' });
     expect(link.getAttribute('href')).toBe('/help');
     expect(link.getAttribute('target')).toBe('_blank');
-    expect(link.parentElement?.querySelector('h1')?.textContent).toBe('扫码工作台');
+    expect(link.getAttribute('rel')).toContain('noopener');
+    expect(link.parentElement?.querySelector('h1')?.textContent).toBe('スキャン');
   });
 });
 
