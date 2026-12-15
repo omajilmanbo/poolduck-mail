@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ApiError, type PlatformManual } from '../../src/api/client';
 
 type Props = {
@@ -13,9 +13,17 @@ function jumpTo(id: string) {
 }
 
 export default function PlatformManualView({ getManual, onBack }: Props) {
+  const start = useRef<HTMLElement>(null);
+  const contents = useRef<HTMLElement>(null);
   const [manual, setManual] = useState<PlatformManual | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+
+  function returnToTop() {
+    if (contents.current) contents.current.scrollTop = 0;
+    start.current?.focus({ preventScroll: true });
+    window.scrollTo({ top: 0 });
+  }
 
   useEffect(() => {
     let generation = 0;
@@ -54,9 +62,9 @@ export default function PlatformManualView({ getManual, onBack }: Props) {
   }, [getManual, attempt]);
 
   return (
-    <main className="mx-auto min-h-screen max-w-5xl px-4 pb-12 sm:px-6">
+    <main ref={start} tabIndex={-1} className="group mx-auto min-h-screen max-w-5xl px-4 pb-12 sm:px-6">
       <header className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-slate-700 bg-slate-950 py-3">
-        <h1 className="text-xl font-semibold">運用マニュアル</h1>
+        <h1 className="text-xl font-semibold group-focus-visible:outline group-focus-visible:outline-2 group-focus-visible:outline-offset-2 group-focus-visible:outline-cyan-300">運用マニュアル</h1>
         <button type="button" autoFocus onClick={onBack}
           className="rounded-md border border-slate-600 px-3 py-2 text-sm hover:bg-slate-800">
           管理画面に戻る
@@ -73,7 +81,7 @@ export default function PlatformManualView({ getManual, onBack }: Props) {
         <p role="status" className="mt-6">読み込んでいます…</p>
       ) : (
         <div className="mt-6 grid items-start gap-6 lg:grid-cols-[17rem_1fr]">
-          <nav aria-label="目次" className="rounded-lg border border-slate-700 bg-slate-900 p-4 lg:sticky lg:top-24">
+          <nav ref={contents} aria-label="目次" className="rounded-lg border border-slate-700 bg-slate-900 p-4 lg:sticky lg:top-24 lg:max-h-[calc(100dvh-7rem)] lg:overflow-y-auto">
             <h2 id="contents" tabIndex={-1} className="mb-2 scroll-mt-32 font-semibold">目次</h2>
             {manual.sections.map(({ title }, index) => (
               <button type="button" key={title} onClick={() => jumpTo(`section-${index}`)}
@@ -96,8 +104,8 @@ export default function PlatformManualView({ getManual, onBack }: Props) {
                 <ol className="mt-4 list-decimal space-y-3 pl-6 leading-8 text-slate-200 marker:text-slate-400">
                   {items.map(item => <li key={item} className="pl-1">{item}</li>)}
                 </ol>
-                <button type="button" onClick={() => jumpTo('contents')}
-                  className="mt-2 py-2 text-sm text-cyan-300 hover:underline">目次に戻る</button>
+                <button type="button" onClick={returnToTop}
+                  className="mt-2 py-2 text-sm text-cyan-300 hover:underline">ページの先頭に戻る</button>
               </section>
             ))}
           </div>

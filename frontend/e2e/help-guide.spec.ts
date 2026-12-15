@@ -20,20 +20,33 @@ for (const { width, height, javaScriptEnabled } of [
       const toggle = contents.locator('summary');
       const links = contents.getByRole('link');
       const last = page.locator('#faq');
-      const back = last.getByRole('link', { name: '目次に戻る' });
+      const back = last.getByRole('link', { name: 'ページの先頭に戻る' });
+      const title = page.getByRole('heading', { level: 1, name: '利用ガイド' });
+      const checkTop = async () => {
+        await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+        await expect(page.locator('#help-top')).toBeFocused();
+        await expect(title).toBeInViewport({ ratio: 1 });
+        await expect(page.getByRole('link', { name: 'ログイン画面またはスキャン画面に戻る' })).toBeInViewport();
+      };
 
       await page.keyboard.press('Tab');
       await expect(page.getByRole('link', { name: '本文へ移動' })).toBeFocused();
       await page.keyboard.press('Enter');
       await expect(page.locator('#help-content')).toBeFocused();
       await page.keyboard.press('Tab');
-      await expect(page.getByRole('link', { name: '目次に戻る' }).first()).toBeFocused();
+      await expect(page.getByRole('link', { name: 'ページの先頭に戻る' }).first()).toBeFocused();
 
       await toggle.focus();
       await page.keyboard.press('Enter');
       await expect(contents.locator('ol')).toBeHidden();
-      await back.focus();
-      await page.keyboard.press('Enter');
+      await back.scrollIntoViewIfNeeded();
+      expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+      await back.click();
+      await checkTop();
+      await expect(contents.locator('ol')).toBeHidden();
+
+      // Legacy links must still open the collapsed contents.
+      await page.goto('/help#help-toc');
       await expect(contents.locator('ol')).toBeFocused();
       await page.keyboard.press('Tab');
       await expect(links.first()).toBeFocused();
@@ -42,6 +55,7 @@ for (const { width, height, javaScriptEnabled } of [
       for (let n = 1; n < linkCount; n++) await page.keyboard.press('Tab');
       await expect(links.last()).toBeFocused();
       await expect(links.last()).toBeInViewport({ ratio: 1 });
+      if (height === 360) expect(await contents.evaluate(nav => nav.scrollTop)).toBeGreaterThan(0);
       await expect(links.last()).toHaveCSS('outline-style', 'solid');
       await page.keyboard.press('Enter');
       await expect(last).toBeFocused();
@@ -56,7 +70,14 @@ for (const { width, height, javaScriptEnabled } of [
       }
       await page.keyboard.press('Tab');
       await expect(back).toBeFocused();
+      expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
       await page.keyboard.press('Enter');
+      await checkTop();
+      await page.keyboard.press('Tab');
+      await expect(page.getByRole('link', { name: 'ログイン画面またはスキャン画面に戻る' })).toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(toggle).toBeFocused();
+      await expect(toggle).toBeInViewport();
       await page.keyboard.press('Tab');
       await expect(links.first()).toBeFocused();
       await page.keyboard.press('Enter');

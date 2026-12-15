@@ -59,6 +59,9 @@ describe('HTML user guide', () => {
     const skip = screen.getByRole('link', { name: '本文へ移動' });
     const back = screen.getByRole('link', { name: 'ログイン画面またはスキャン画面に戻る' });
     const index = screen.getByRole('navigation', { name: '利用ガイドの目次' });
+    const start = document.getElementById('help-top');
+    expect(start?.contains(screen.getByRole('heading', { level: 1 }))).toBe(true);
+    expect(index.contains(start)).toBe(false);
     expect(skip.getAttribute('href')).toBe('#help-content');
     expect(back.getAttribute('href')).toBe('/');
     expect(index.querySelectorAll('a')).toHaveLength(manual.sections.length);
@@ -71,9 +74,9 @@ describe('HTML user guide', () => {
       const number = String(position + 1).padStart(2, '0');
       expect(link.querySelector('[aria-hidden]')?.textContent).toBe(number);
       expect(section.querySelector('h2 [aria-hidden]')?.textContent).toBe(number);
-      expect(section.querySelector('a')?.getAttribute('href')).toBe('#help-toc');
+      expect(section.querySelector('a')?.getAttribute('href')).toBe('#help-top');
     }
-    const returns = screen.getAllByRole('link', { name: '目次に戻る' });
+    const returns = screen.getAllByRole('link', { name: 'ページの先頭に戻る' });
     expect(returns).toHaveLength(manual.sections.length);
     for (const link of [skip, back, ...index.querySelectorAll('a'), ...returns]) {
       link.focus();
