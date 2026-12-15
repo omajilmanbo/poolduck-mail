@@ -93,6 +93,12 @@
 - 只接受 platform access Cookie/token audience
 - 出参只含 platform admin ID、脱敏/必要邮箱字段和状态；不含 `tenant_id`
 
+### GET `/api/platform/auth/manual`
+
+- 只读，无需参数。沿用 `PlatformAuthGuard`，每次检查平台 access 凭据、账号和会话。未登录、仅有租户凭据（含强制改密）、账号停用或会话失效时返回 401，不返回正文。
+- 成功返回 200 和 `Cache-Control: no-store`。响应为 `{ sections: Array<{ title: string, items: string[], caution?: string }> }`，按目录顺序提供日语标题、步骤和可选警示。
+- 正文来自后端固定文本，不查询租户数据，不返回运行配置，不执行管理操作。
+
 ### GET `/api/platform/auth/mail-mode`
 
 - 只接受 platform access Cookie/token audience；tenant 用户和未认证请求不得读取

@@ -10,6 +10,7 @@ import {
   createPlatformApiClient,
 } from '../../src/api/client';
 import { downloadTenantProvisioningCsv } from '../../src/platform/tenant-provisioning-csv';
+import PlatformManualView from './manual';
 
 type CreatedTenantProvisioning = {
   tenant: CreatedPlatformTenant;
@@ -90,6 +91,8 @@ function stagingCleanupState(tenant: PlatformTenantSummary, now: number) {
 export default function PlatformPage() {
   const api = useMemo(() => createPlatformApiClient(), []);
   const [admin, setAdmin] = useState<PlatformAdminSummary | null>(null);
+  const [manualOpen, setManualOpen] = useState(false);
+  const manualButton = useRef<HTMLButtonElement>(null);
   const [mailMode, setMailMode] = useState<'mock' | 'oci_email_delivery_https' | 'unknown'>('unknown');
   const [environment, setEnvironment] = useState<PlatformEnvironment | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PlatformTenantSummary | null>(null);
@@ -329,6 +332,13 @@ export default function PlatformPage() {
     }
   }
 
+  if (manualOpen) {
+    return <PlatformManualView getManual={api.getManual} onBack={() => {
+      setManualOpen(false);
+      requestAnimationFrame(() => manualButton.current?.focus());
+    }} />;
+  }
+
   const environmentLabel = environment?.environment === 'production' ? '本番環境'
     : environment?.environment === 'staging' ? '検証環境' : '環境を確認できません';
   const pending = selected?.status === 'pending_delete';
@@ -346,7 +356,13 @@ export default function PlatformPage() {
           <h1 className="mt-1 text-2xl font-semibold">運営管理画面</h1>
           <p className="mt-1 text-sm text-slate-400">{admin?.email_masked}</p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+        {admin && (
+          <button ref={manualButton} type="button" onClick={() => setManualOpen(true)}
+            className="rounded-md border border-slate-600 px-3 py-2 text-sm hover:bg-slate-800">
+            運用マニュアル
+          </button>
+        )}
         <a href="/platform/audit" className="rounded-md border border-slate-600 px-3 py-2 text-sm hover:bg-slate-800">運営操作履歴</a>
         <button
           onClick={() =>

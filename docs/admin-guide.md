@@ -14,6 +14,10 @@ ADR-006/ADR-013 已 Accepted；运行时已由 #110–#112 在本地实现。pla
 `/platform/login`、`/platform` UI、`/api/platform/*` API 和 Session，不输入 tenant_code，
 也不复用 tenant_manager/operator 工作台。
 
+登录后，在「運営管理画面」顶部选择「運用マニュアル」。通过「目次」查看开通、订阅、地点额度、发信初查、删除与恢复、登录排障和事件上报。用「目次に戻る」切换章节，或用「管理画面に戻る」回到原表单。手册只供阅读，不能执行管理操作。
+
+手册仅对有效的平台管理员会话开放。切到后台会清空正文，切回时重新读取。保持前台阅读时每分钟复核一次，认证失效后返回平台登录页。网络异常可用「再読み込み」重试。完整排障流程见[运维与故障排查手册](operation.md)。
+
 - 使用受控 CLI/Runbook 初始化、轮换、禁用或恢复唯一 active platform_admin；不得通过普通 UI
   创建平台账号，不得提交默认凭据
 - 人工创建 tenant 时显式填写 name、首个 tenant_manager 邮箱、trial/active 时间区间和

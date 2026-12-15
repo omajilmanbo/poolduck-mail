@@ -133,6 +133,37 @@ describe('platform console', () => {
     vi.unstubAllGlobals();
   });
 
+  it('loads the manual on demand, discards hidden content and retries without stale text', async () => {
+    const read = mockPlatformDeletion('production');
+    const getManual = vi.fn()
+      .mockResolvedValueOnce(Response.json({ sections: [{ title: '項目', items: ['初回の本文'] }] }))
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce(Response.json({ sections: [{ title: '項目', items: ['更新後の本文'] }] }));
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) =>
+      url.endsWith('/api/platform/auth/manual') ? getManual(init) : read(url, init));
+    render(<PlatformPage />);
+    const open = await screen.findByRole('button', { name: '運用マニュアル' });
+    expect(getManual).not.toHaveBeenCalled();
+    fireEvent.click(open);
+    await screen.findByText('初回の本文');
+    expect(getManual).toHaveBeenCalledWith(expect.objectContaining({
+      method: 'GET', credentials: 'include', cache: 'no-store',
+    }));
+
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    fireEvent(document, new Event('visibilitychange'));
+    expect(screen.queryByText('初回の本文')).toBeNull();
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event('visibilitychange'));
+    await screen.findByRole('alert');
+    expect(screen.queryByText('初回の本文')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '再読み込み' }));
+    await screen.findByText('更新後の本文');
+    fireEvent.click(screen.getByRole('button', { name: '管理画面に戻る' }));
+    expect(screen.queryByText('更新後の本文')).toBeNull();
+    expect(screen.getByRole('heading', { name: '運営管理画面' })).toBeTruthy();
+  });
+
   it('reuses the opening key after a lost response and rotates it after success', async () => {
     const keys: string[] = [];
     const requestIds: string[] = [];
