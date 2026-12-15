@@ -97,14 +97,14 @@ export default function PersonActionCodesDialog({
           <>
             <div className="grid gap-4 md:grid-cols-2">
               {assets.map((asset) => (
-                <article className="rounded-lg border p-4" key={`${asset.action}-${asset.format}`}>
+                <article className="flex min-w-0 flex-col rounded-lg border p-4" key={`${asset.action}-${asset.format}`}>
                   <h3 className="mb-3 font-medium">{asset.title}</h3>
-                  <div className="flex min-h-64 items-center justify-center overflow-auto rounded bg-slate-50 p-3">
+                  <div className="flex min-h-64 grow items-center justify-center overflow-auto rounded bg-slate-50 p-3">
                     <img alt={`${asset.title}のプレビュー`} className="max-h-80 max-w-full" src={asset.dataUrl} />
                   </div>
                   <p className="mt-2 break-all font-mono text-xs text-slate-600">{asset.payload}</p>
                   <button
-                    className="mt-3 rounded border border-emerald-700 px-3 py-2 text-sm text-emerald-800"
+                    className="mt-3 max-w-full self-start rounded border border-emerald-700 px-3 py-2 text-sm text-emerald-800"
                     onClick={() => saveDataUrl(asset.dataUrl, asset.filename)}
                   >
                     {asset.title}をダウンロード（PNG）

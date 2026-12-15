@@ -23,6 +23,7 @@ GitHub Issue 是 Scope、状态、验收标准和讨论记录的权威来源；�
 
 | Issue | 摘要 | 阶段备注 | 人工确认 |
 |---|---|---|---|
+| [#319](https://github.com/omajilmanbo/poolduck-mail/issues/319) | 对齐入室和退室各行的二维码与条形码预览区、码值和 PNG 下载按钮 | 实施状态见 GitHub | 否 |
 | [#317](https://github.com/omajilmanbo/poolduck-mail/issues/317) | 将账号管理页的新增按钮统一为「アカウントを追加」，同步利用ガイド | 实施状态见 GitHub | 否 |
 | [#313](https://github.com/omajilmanbo/poolduck-mail/issues/313) | 为公开利用ガイド提供桌面吸顶侧栏、手机可收合目录和逐章返回链接 | 实施状态见 GitHub | 否 |
 | [#311](https://github.com/omajilmanbo/poolduck-mail/issues/311) | 明确扫码取消、订正与冲突结果，统一日语界面、状态和帮助文案 | 实施状态见 GitHub | 否 |
