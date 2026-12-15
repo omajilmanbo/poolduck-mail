@@ -1,8 +1,8 @@
 import { expect, test } from '@playwright/test';
 
-for (const width of [320, 1280]) {
-  test(`platform manual navigation and session expiry at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 720 });
+for (const [width, height] of [[320, 660], [390, 660], [1280, 360], [1280, 800]]) {
+  test(`platform manual navigation and session expiry at ${width}×${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
     const sections = Array.from({ length: 7 }, (_, index) => ({
       title: `検証用の見出しと長い項目名（${index + 1}）`,
       items: ['表示確認用の文章です。'.repeat(10)],
@@ -39,14 +39,31 @@ for (const width of [320, 1280]) {
     expect(reads).toBe(0);
     await open.click();
     const contents = page.getByRole('navigation', { name: '目次' });
-    await contents.getByRole('button').last().click();
     const last = page.getByRole('heading', { name: sections[6].title });
-    await expect(last).toBeFocused();
-    await expect(last).toBeInViewport();
+    const topButtons = page.getByRole('button', { name: 'ページの先頭に戻る' });
+    const exit = page.getByRole('button', { name: '管理画面に戻る' });
+    await expect(topButtons).toHaveCount(sections.length);
+    for (const activation of ['click', 'keyboard']) {
+      await contents.getByRole('button').last().click();
+      await expect(last).toBeFocused();
+      await expect(last).toBeInViewport();
+      if (height === 360) expect(await contents.evaluate(nav => nav.scrollTop)).toBeGreaterThan(0);
+      await page.keyboard.press('Tab');
+      await expect(topButtons.last()).toBeFocused();
+      expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+      if (activation === 'click') await topButtons.last().click();
+      else await page.keyboard.press('Enter');
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+      await expect(page.getByRole('main')).toBeFocused();
+      await expect(page.getByRole('heading', { name: '運用マニュアル' })).toBeInViewport({ ratio: 1 });
+      await expect(contents.getByRole('heading')).toBeInViewport({ ratio: 1 });
+      expect(await contents.evaluate(nav => nav.scrollTop)).toBe(0);
+      await page.keyboard.press('Tab');
+      await expect(exit).toBeFocused();
+      expect(reads).toBe(1);
+    }
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-    await page.getByRole('button', { name: '目次に戻る' }).last().click();
-    await expect(contents.getByRole('heading')).toBeFocused();
-    await page.getByRole('button', { name: '管理画面に戻る' }).click();
+    await exit.click();
     await expect(open).toBeFocused();
     await expect(page.getByLabel('テナント名')).toHaveValue('Synthetic');
     await expect(last).toHaveCount(0);

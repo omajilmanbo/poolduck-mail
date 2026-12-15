@@ -150,6 +150,16 @@ describe('platform console', () => {
       method: 'GET', credentials: 'include', cache: 'no-store',
     }));
 
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const contents = screen.getByRole('navigation', { name: '目次' });
+    contents.scrollTop = 120;
+    fireEvent.click(screen.getByRole('button', { name: 'ページの先頭に戻る' }));
+    expect(scroll).toHaveBeenCalledWith({ top: 0 });
+    expect(contents.scrollTop).toBe(0);
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+    expect(screen.getByText('初回の本文')).toBeTruthy();
+    expect(getManual).toHaveBeenCalledTimes(1);
+
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
     fireEvent(document, new Event('visibilitychange'));
     expect(screen.queryByText('初回の本文')).toBeNull();

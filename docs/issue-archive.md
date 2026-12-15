@@ -191,6 +191,7 @@ ADR-004 的 Follow-up 保留了 ADR 编写时的旧编号映射。后续实际�
 
 | Issue | 摘要 | 阶段备注 | 人工确认 |
 |---|---|---|---|
+| [#315](https://github.com/omajilmanbo/poolduck-mail/issues/315) | 修复用户与运维手册章末返回操作，使页面和键盘焦点回到手册开头 | 实时状态见 GitHub | 否 |
 | [#303](https://github.com/omajilmanbo/poolduck-mail/issues/303) | 统一人员与地点删除和到期清理的 UTC 时钟，修正非 UTC 会话下的 14 天恢复期偏移 | ADR-011、#104 的修正，实时状态见 GitHub | 涉及终结清理，须经 D14 复核 |
 | [#293](https://github.com/omajilmanbo/poolduck-mail/issues/293) | 撤销普通群发单独用途登记条件，统一选人、预览、确认与领取的资格判断，保留明确退订 | [ADR-034](decisions/ADR-034-bulk-recipient-eligibility.md)，实施状态见 GitHub | 是，产品决定已确认，实现须经 D14 审查 |
 | [#222](https://github.com/omajilmanbo/poolduck-mail/issues/222) | 在工作台的订阅过期或暂停提示中补充联系管理员的指引 | 实时状态见 GitHub | 合并须经独立审查 |
