@@ -39,7 +39,9 @@ describe('HTML user guide', () => {
     const main = container.querySelector('main');
     expect(main?.className).toContain('px-4');
     expect(main?.className).toContain('sm:px-6');
-    expect(container.querySelector('nav ul')?.className).toContain('flex-wrap');
+    expect(container.querySelector('nav details[open] > summary')?.textContent).toBe('目次');
+    expect(container.querySelector('nav ol')?.id).toBe('help-toc');
+    expect(container.querySelector('[href*="/platform"]')).toBeNull();
   });
 
   it('uses Japanese for the guide, accessible labels and metadata without exposing implementation terms', () => {
@@ -60,13 +62,20 @@ describe('HTML user guide', () => {
     expect(skip.getAttribute('href')).toBe('#help-content');
     expect(back.getAttribute('href')).toBe('/');
     expect(index.querySelectorAll('a')).toHaveLength(manual.sections.length);
-    for (const { id, title } of manual.sections) {
+    for (const [position, { id, title }] of manual.sections.entries()) {
       const link = screen.getByRole('link', { name: title });
       expect(index.contains(link)).toBe(true);
       expect(link.getAttribute('href')).toBe(`#${id}`);
-      expect(screen.getByRole('region', { name: title }).id).toBe(id);
+      const section = screen.getByRole('region', { name: title });
+      expect(section.id).toBe(id);
+      const number = String(position + 1).padStart(2, '0');
+      expect(link.querySelector('[aria-hidden]')?.textContent).toBe(number);
+      expect(section.querySelector('h2 [aria-hidden]')?.textContent).toBe(number);
+      expect(section.querySelector('a')?.getAttribute('href')).toBe('#help-toc');
     }
-    for (const link of [skip, back, ...index.querySelectorAll('a')]) {
+    const returns = screen.getAllByRole('link', { name: '目次に戻る' });
+    expect(returns).toHaveLength(manual.sections.length);
+    for (const link of [skip, back, ...index.querySelectorAll('a'), ...returns]) {
       link.focus();
       expect(document.activeElement).toBe(link);
       const href = link.getAttribute('href');
