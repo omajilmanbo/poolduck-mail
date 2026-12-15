@@ -269,6 +269,11 @@ describe('platform tenant deletion UI', () => {
     expect(screen.getByRole('option', { name: '契約中' }).getAttribute('value')).toBe('active');
     expect(screen.getByRole('option', { name: 'トライアル' }).getAttribute('value')).toBe('trial');
     expect(screen.getByText('利用中')).toBeTruthy();
+    expect(screen.getByText('トライアル中')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'トライアル' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '一時停止中' })).toBeTruthy();
+    expect(screen.getByText(/現在の時刻より後.*現在の時刻と同じか、それより前/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: '運営操作履歴' })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/manual|active|trial|can_send|location_limit|tenant_code|start_at|end_at|mock/);
   });
 
@@ -287,6 +292,7 @@ describe('platform tenant deletion UI', () => {
     fireEvent.click(screen.getByRole('button', { name: '削除を確定' }));
     await waitFor(() => expect(password.value).toBe(''));
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/delete'))).toBe(true));
+    expect(await screen.findByText(/の利用を停止しました。復元期限を過ぎると完全に削除されます。/)).toBeTruthy();
     const call = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/delete'));
     expect(JSON.parse((call?.[1] as RequestInit).body as string)).toEqual({ password: 'synthetic-secret' });
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -309,7 +315,18 @@ describe('platform tenant deletion UI', () => {
     fireEvent.click(screen.getByRole('button', { name: 'キャンセル' }));
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.queryByText('管理者パスワードが正しくないため、削除しませんでした。')).toBeNull();
-    expect(screen.queryByText(/を削除しました。画面に表示される復元期限/)).toBeNull();
+    expect(screen.queryByText(/の利用を停止しました。復元期限を過ぎると完全に削除されます。画面に表示される復元期限/)).toBeNull();
+  });
+
+  it('keeps the immediate, irreversible Staging deletion notice', async () => {
+    vi.stubGlobal('fetch', mockPlatformDeletion('staging', deletionTenant, async () =>
+      Response.json({ status: 'deleted', tenant_code: deletionTenant.tenant_code })));
+    render(<PlatformPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'テナントを削除' }));
+    fireEvent.change(screen.getByLabelText('削除確認用パスワード'), { target: { value: 'synthetic-secret' } });
+    fireEvent.click(screen.getByRole('button', { name: '削除を確定' }));
+    expect(await screen.findByText('検証環境のテナント 10PDTEST01 のデータを削除しました。復元できません。')).toBeTruthy();
+    expect(screen.queryByText(/復元期限を過ぎると完全に削除/)).toBeNull();
   });
 
   it('shows Staging as irreversible and never offers restore', async () => {
@@ -375,6 +392,8 @@ describe('platform tenant deletion UI', () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     render(<PlatformPage />);
     await waitFor(() => expect(screen.getByRole('button', { name: 'テナントを復元' })).toBeTruthy());
+    expect(screen.getByText(/最終的にサーバーの時刻で判定されます/)).toBeTruthy();
+    expect(screen.getByText('利用停止中')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'テナントを復元' }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/restore'))).toBe(true));
     await waitFor(() => expect(screen.getByText(/復元しました。契約期間は以前のままです/)).toBeTruthy());

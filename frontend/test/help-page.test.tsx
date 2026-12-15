@@ -21,10 +21,13 @@ describe('HTML user guide', () => {
       expect(screen.getByRole('heading', { level: 2, name: section.title })).not.toBeNull();
     }
     expect(screen.getByText(/オペレーターは管理者が割り当てた拠点/)).not.toBeNull();
-    expect(screen.getByText(/管理者だけが.*ユーザー管理.*拠点管理.*操作履歴/)).not.toBeNull();
-    expect(screen.getByText(/10秒以内.*送信をキャンセル/)).not.toBeNull();
-    expect(screen.getByText(/訂正と補記.*メールは送信されません/)).not.toBeNull();
-    expect(screen.getByText(/スキャン履歴をCSV出力.*補記は含まれません/)).not.toBeNull();
+    expect(screen.getByText(/管理者だけが.*アカウント管理.*拠点管理.*操作履歴/)).not.toBeNull();
+    expect(screen.getByText(/10秒以内.*スキャンと送信を取り消す/)).not.toBeNull();
+    expect(screen.getByText(/訂正と手動登録.*新たにメールは送信しません.*送信予定は変わりません/)).not.toBeNull();
+    expect(screen.getByText(/送信待ち（取消期間中）.*残り秒数/)).toBeTruthy();
+    expect(screen.getByText(/元の記録は履歴に残ります/)).toBeTruthy();
+    expect(screen.getByText(/入退室の手動登録.*記録を追加.*記録を保存/)).toBeTruthy();
+    expect(screen.getByText(/スキャン履歴をCSV出力.*手動登録は含まれません/)).not.toBeNull();
     expect(screen.getByText(/メール履歴をCSV出力.*作成時点の入退室区分/)).not.toBeNull();
     expect(screen.getByText(/送信内容を確認.*この時点では送信されません/)).not.toBeNull();
     expect(screen.getByText(/受信箱への到着を保証するものではありません/)).not.toBeNull();

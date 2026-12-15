@@ -25,6 +25,7 @@ describe('platform audit page', () => {
       .mockResolvedValueOnce(json({ items: [], next_cursor: null }));
     vi.stubGlobal('fetch', fetchMock);
     render(<PlatformAuditPage />);
+    expect(await screen.findByRole('heading', { name: '運営操作履歴' })).toBeTruthy();
     await screen.findByRole('cell', { name: '検証環境のテナント削除完了' });
     expect(screen.getByText('削除済みテナント')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '詳細を表示' }));

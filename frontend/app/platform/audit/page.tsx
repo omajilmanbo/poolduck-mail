@@ -72,7 +72,7 @@ export default function PlatformAuditPage() {
 
   return <main className="mx-auto min-h-screen max-w-7xl px-4 py-6 text-slate-100 sm:px-6">
     <header className="mb-6 flex items-center justify-between gap-4">
-      <div><h1 className="text-2xl font-semibold">プラットフォームの操作履歴</h1><p className="text-sm text-slate-400">1ページに最大25件の操作履歴を表示します。</p></div>
+      <div><h1 className="text-2xl font-semibold">運営操作履歴</h1><p className="text-sm text-slate-400">1ページに最大25件の操作履歴を表示します。</p></div>
       <a href="/platform" className="rounded border border-slate-600 px-3 py-2 text-sm">管理画面に戻る</a>
     </header>
     <form onSubmit={submit} className="grid gap-3 rounded-lg border border-slate-700 bg-slate-900 p-4 sm:grid-cols-3" aria-label="操作履歴の検索条件">

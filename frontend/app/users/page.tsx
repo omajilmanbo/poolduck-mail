@@ -282,7 +282,7 @@ export default function UsersPage() {
       <div className="mx-auto max-w-6xl space-y-5">
         <header className="flex items-center justify-between">
           <div>
-            <h1 className="text-2xl font-semibold">ユーザー管理</h1>
+            <h1 className="text-2xl font-semibold">オペレーターアカウント管理</h1>
             <p className="mt-1 text-sm text-slate-500">このテナントのオペレーターアカウントのみ管理できます。</p>
           </div>
           <a href="/" className="text-sm text-emerald-700">ホームに戻る</a>

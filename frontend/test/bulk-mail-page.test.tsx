@@ -153,7 +153,7 @@ it('discards a first preview after a change to another valid address without mod
   await screen.findByLabelText('件名');
   selectAllAndWrite();
   fireEvent.click(screen.getByRole('button', { name: '送信内容を確認' }));
-  await screen.findByText(/もう一度プレビュー/);
+  await screen.findByText(/もう一度「送信内容を確認」/);
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '竹馆の送信対象者を全員選択' }).checked).toBe(false);
   expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '本文' }).value).toBe(body);
@@ -192,7 +192,7 @@ it.each(['preview', 'confirm'])('refreshes the whole selection and keeps the dra
   selectAllAndWrite();
   fireEvent.click(screen.getByRole('button', { name: '送信内容を確認' }));
   if (stage === 'confirm') fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '一斉送信する' }));
-  await screen.findByText(/もう一度プレビュー/);
+  await screen.findByText(/もう一度「送信内容を確認」/);
   expect(screen.queryByRole('dialog')).toBeNull();
   const blocked = screen.getByRole<HTMLInputElement>('checkbox', { name: '竹馆の送信対象者を全員選択' });
   expect(blocked.disabled).toBe(true);
@@ -417,7 +417,7 @@ it('preserves the directory and history when preview is temporarily unavailable'
   await screen.findByLabelText('件名');
   selectAllAndWrite();
   fireEvent.click(screen.getByRole('button', { name: '送信内容を確認' }));
-  await screen.findByText('プレビューを表示できませんでした。もう一度お試しください。');
+  await screen.findByText('送信内容を表示できませんでした。もう一度「送信内容を確認」を押してください。');
   expect(screen.getByRole('table', { name: '送信履歴' })).toBeTruthy();
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(fetch.mock.calls.some(([url]) => url.endsWith('/confirm'))).toBe(false);

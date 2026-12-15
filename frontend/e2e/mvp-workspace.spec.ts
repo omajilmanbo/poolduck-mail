@@ -49,7 +49,7 @@ test('MVP GUI: login, rejected/mapped scan, history refresh, and sandbox result'
   await page.getByTestId('scan-submit').click();
 
   const latestMailStatus = page.getByTestId('mail-status').first();
-  await expect(latestMailStatus).toHaveText('送信待ち');
+  await expect(latestMailStatus).toHaveText('送信待ち（取消期間中）');
   await expect(latestMailStatus).toHaveText(
     expectedMailStatus === 'queued' ? '送信処理待ち' : '送信済み',
     { timeout: 20_000 },
@@ -75,7 +75,7 @@ test('MVP GUI: login, rejected/mapped scan, history refresh, and sandbox result'
   await page.getByTestId('scan-code-input').fill('E01K0ABC10001');
   await page.getByTestId('scan-submit').click();
   await expect(page.getByRole('status')).toContainText('入室を記録しました');
-  await expect(persistedHistoryRow).toContainText('入室が続いています。スキャン漏れやコードの間違いがないか確認してください。');
+  await expect(persistedHistoryRow).toContainText('入室が続けて記録されました。');
   await persistedHistoryRow.getByText('前回のスキャン').click();
   await expect(persistedHistoryRow.locator('time')).toBeVisible();
   await persistedHistoryRow.getByTestId('scan-cancel').click();
@@ -109,7 +109,7 @@ test('ADR-017 cancellation survives refresh/relogin and treats a network failure
   await page.getByTestId('scan-code-input').fill('X01K0ABC10001');
   await page.getByTestId('scan-submit').click();
   const cancel = page.getByTestId('scan-cancel').first();
-  await expect(cancel).toContainText('送信をキャンセル');
+  await expect(cancel).toContainText('スキャンと送信を取り消す');
   await cancel.scrollIntoViewIfNeeded();
   const statusBox = await page.getByTestId('mail-status').first().boundingBox();
   const cancelBox = await cancel.boundingBox();
@@ -248,15 +248,15 @@ test('tenant_manager can manage locations while operator has no location navigat
 
 test('tenant_manager manages operators while operator has no user-management entry', async ({ page }) => {
   await login(page, { tenantCode: activeTenantCode, identifier: 'local-operator' });
-  await expect(page.getByRole('link', { name: 'ユーザー管理' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'アカウント管理' })).toHaveCount(0);
   await page.goto('/users');
   await expect(page).toHaveURL(/\/$/);
   await page.getByRole('button', { name: 'ログアウト' }).click();
   await expect(page.getByTestId('tenant-code-input')).toBeVisible();
 
   await login(page, { tenantCode: activeTenantCode, identifier: 'tenant-manager@example.local' });
-  await page.getByRole('link', { name: 'ユーザー管理' }).click();
-  await expect(page.getByRole('heading', { name: 'ユーザー管理' })).toBeVisible();
+  await page.getByRole('link', { name: 'アカウント管理' }).click();
+  await expect(page.getByRole('heading', { name: 'オペレーターアカウント管理' })).toBeVisible();
 
   const suffix = Date.now().toString();
   const username = `e2e-operator-${suffix}`;
@@ -282,7 +282,7 @@ test('tenant_manager manages operators while operator has no user-management ent
 test('tenant_manager assigns and revokes operator location access from user management', async ({ page }) => {
   test.setTimeout(60_000);
   await login(page, { tenantCode: activeTenantCode, identifier: 'tenant-manager@example.local' });
-  await page.getByRole('link', { name: 'ユーザー管理' }).click();
+  await page.getByRole('link', { name: 'アカウント管理' }).click();
 
   const suffix = Date.now().toString();
   const username = `e2e-assignment-${suffix}`;
@@ -320,7 +320,7 @@ test('tenant_manager assigns and revokes operator location access from user mana
   await page.getByRole('button', { name: 'ログアウト' }).click();
   await expect(page.getByTestId('tenant-code-input')).toBeVisible();
   await login(page, { tenantCode: activeTenantCode, identifier: 'tenant-manager@example.local' });
-  await page.getByRole('link', { name: 'ユーザー管理' }).click();
+  await page.getByRole('link', { name: 'アカウント管理' }).click();
   row = page.getByRole('row').filter({ hasText: username });
   await row.getByRole('button', { name: '拠点を設定' }).click();
   dialog = page.getByRole('dialog');

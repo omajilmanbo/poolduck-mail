@@ -372,11 +372,11 @@ export function apiErrorLabel(status: number, code?: string) {
     case 'ROLE_FORBIDDEN': return 'この操作を行う権限がありません。';
     case 'SUBSCRIPTION_NOT_FOUND': return '契約情報を確認できませんでした。';
     case 'SUBSCRIPTION_NOT_SENDABLE': return '現在の契約状況ではスキャンとメール送信はできません。';
-    case 'LOCATION_INACTIVE': return 'この拠点は無効です。';
+    case 'LOCATION_INACTIVE': return 'この拠点は現在、利用停止中です。';
     case 'LOCATION_NOT_FOUND': return 'この拠点にはアクセスできません。';
     case 'ACTION_CODE_INVALID': return '入退室コードが正しくありません。最新の入室コードまたは退室コードを使用してください。';
     case 'SCAN_CODE_NOT_MAPPED': return 'この拠点では利用できないコードです。拠点と入退室コードを確認してください。';
-    case 'SCAN_ACTION_CONFLICT': return '10秒以内に同じ利用者の別の入退室区分が記録されています。履歴を確認してください。';
+    case 'SCAN_ACTION_CONFLICT': return '今回は記録されませんでした。直前の10秒間に、同じ利用者の入退室が逆の区分で記録されています。履歴で入室・退室の区分をご確認ください。';
     case 'SCAN_EVENT_NOT_FOUND': return 'このスキャン記録は閲覧できません。';
     case 'IDEMPOTENCY_KEY_CONFLICT': return '前回の登録内容と異なります。履歴を確認してください。';
     case 'INVALID_CURSOR': return '履歴を更新してから、もう一度お試しください。';
@@ -418,7 +418,7 @@ export function scanActionLabel(action: ScanAction) {
 export function scanActionSourceLabel(source: ScanActionSource) {
   switch (source) {
     case 'person_action_code': return '入退室コードのスキャン';
-    case 'manual_adjustment': return '手動で訂正・補記';
+    case 'manual_adjustment': return '入退室区分の訂正・手動登録';
     default: return '記録方法不明';
   }
 }

@@ -123,7 +123,7 @@ export default function BulkMailPage() {
   const scopeChanged = useCallback(() => {
     setPreview(null);
     setSubmission(null);
-    setError('利用できる拠点または送信先が変更されました。宛先一覧を確認し、もう一度プレビューを開いてください。');
+    setError('利用できる拠点または送信先が変更されました。宛先を見直し、もう一度「送信内容を確認」を押してください。');
     void reload();
   }, [reload]);
 
@@ -174,8 +174,8 @@ export default function BulkMailPage() {
         setError('大文字と小文字だけが異なるメールアドレスには同時に送信できません。利用者情報を確認し、宛先を選び直してください。');
       }
       else if (cause instanceof ApiError && [401, 403, 404, 409, 410].includes(cause.status)) scopeChanged();
-      else if (cause instanceof ApiError && [400, 413, 422].includes(cause.status)) setError('件名、本文、選択人数を確認してください。文章が長い場合は短くしてから、もう一度プレビューを開いてください。');
-      else setError('プレビューを表示できませんでした。もう一度お試しください。');
+      else if (cause instanceof ApiError && [400, 413, 422].includes(cause.status)) setError('件名、本文、選択人数を確認してください。文章が長い場合は短くしてから、もう一度「送信内容を確認」を押してください。');
+      else setError('送信内容を表示できませんでした。もう一度「送信内容を確認」を押してください。');
     } finally {
       if (revision === generation.current) setAction(null);
     }
@@ -253,7 +253,7 @@ export default function BulkMailPage() {
                 ) : !workspace.canSend && <p className="text-sm text-slate-600">現在の契約ではメールを送信できません。</p>}
                 <button type="submit" disabled={!ready || Boolean(action || preview)}
                   className="rounded-md bg-emerald-700 px-5 py-2.5 font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-400">
-                  {action === 'preview' ? 'プレビューを準備しています…' : '送信内容を確認'}
+                  {action === 'preview' ? '送信内容を準備しています…' : '送信内容を確認'}
                 </button>
               </div>
             </form>
