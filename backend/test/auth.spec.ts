@@ -26,6 +26,7 @@ describe('Auth API', () => {
 
   const tenantId = '11111111-1111-4111-8111-111111111111';
   const tenantCode = '10CA000001';
+  const tenant = { id: tenantId, tenantCode, name: '合成校 NorthEdge', status: 'active' };
   const otherTenantId = '22222222-2222-4222-8222-222222222222';
   const userId = '33333333-3333-4333-8333-333333333333';
   const sessionId = '44444444-4444-4444-8444-444444444444';
@@ -80,7 +81,7 @@ describe('Auth API', () => {
 
   it('logs in an email-less operator by normalized username and sets HttpOnly cookies', async () => {
     const passwordHash = await argon2.hash(password);
-    prisma.tenant.findUnique.mockResolvedValue({ id: tenantId, tenantCode });
+    prisma.tenant.findUnique.mockResolvedValue(tenant);
     prisma.user.findFirst.mockResolvedValue(
       operatorUser({ email: null, passwordHash }),
     );
@@ -106,14 +107,22 @@ describe('Auth API', () => {
     expect(response.body.user).toEqual({
       user_id: userId,
       tenant_code: tenantCode,
+      tenant_name: tenant.name,
       username,
       email: null,
       role: 'operator',
     });
     expect(response.body.user.tenant_id).toBeUndefined();
+    for (const cookie of response.get('Set-Cookie') ?? []) {
+      const payload = app.get(JwtService).decode(cookie.split(';')[0].split('=')[1]);
+      expect(payload).not.toHaveProperty('tenant_name');
+      expect(JSON.stringify(payload)).not.toContain(tenant.name);
+    }
+    expect(JSON.stringify(prisma.session.create.mock.calls)).not.toContain(tenant.name);
+    expect(JSON.stringify(prisma.auditLog.create.mock.calls)).not.toContain(tenant.name);
     expect(prisma.tenant.findUnique).toHaveBeenCalledWith({
       where: { tenantCode },
-      select: { id: true, tenantCode: true, status: true },
+      select: { id: true, tenantCode: true, name: true, status: true },
     });
     expect(prisma.user.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -139,9 +148,42 @@ describe('Auth API', () => {
     });
   });
 
+  it('uses the selected tenant for the same operator username in two organizations', async () => {
+    const passwordHash = await argon2.hash(password);
+    const other = { ...tenant, id: otherTenantId, tenantCode: '10CA000002', name: '合成校 SouthEdge' };
+    const tenants = [tenant, other];
+    prisma.tenant.findUnique.mockImplementation(({ where }) =>
+      tenants.find(item => item.tenantCode === where.tenantCode));
+    prisma.user.findFirst.mockImplementation(({ where }) => {
+      const organization = tenants.find(item => item.id === where.tenantId);
+      if (!organization || where.username !== username) return null;
+      return operatorUser({
+        id: organization === tenant ? userId : '55555555-5555-4555-8555-555555555555',
+        tenantId: organization.id, passwordHash,
+      });
+    });
+    for (const organization of tenants) {
+      const response = await request(app.getHttpServer()).post('/api/auth/login')
+        .send({ tenant_code: organization.tenantCode, identifier: username, password }).expect(201);
+      expect(response.body.user).toMatchObject({
+        username, tenant_code: organization.tenantCode, tenant_name: organization.name,
+      });
+      expect(response.text).not.toContain(organization === tenant ? other.name : tenant.name);
+    }
+    expect(prisma.tenant.findUnique).toHaveBeenCalledTimes(2);
+    expect(prisma.user.findFirst).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a client-supplied tenant name before lookup', async () => {
+    const response = await request(app.getHttpServer()).post('/api/auth/login')
+      .send({ tenant_code: tenantCode, identifier: username, password, tenant_name: 'ForgedName' }).expect(400);
+    expect(response.text).not.toContain('ForgedName');
+    expect(prisma.tenant.findUnique).not.toHaveBeenCalled();
+  });
+
   it('logs in an operator by normalized optional email', async () => {
     const passwordHash = await argon2.hash(password);
-    prisma.tenant.findUnique.mockResolvedValue({ id: tenantId, tenantCode });
+    prisma.tenant.findUnique.mockResolvedValue(tenant);
     prisma.user.findFirst.mockResolvedValue(operatorUser({ passwordHash }));
     prisma.user.update.mockResolvedValue(undefined);
 
@@ -188,7 +230,7 @@ describe('Auth API', () => {
   it('allows UUID tenant login only during an explicit rollback window', async () => {
     process.env.AUTH_ACCEPT_LEGACY_TENANT_UUID = 'true';
     const passwordHash = await argon2.hash(password);
-    prisma.tenant.findUnique.mockResolvedValue({ id: tenantId, tenantCode });
+    prisma.tenant.findUnique.mockResolvedValue(tenant);
     prisma.user.findFirst.mockResolvedValue(operatorUser({ passwordHash }));
     prisma.user.update.mockResolvedValue(undefined);
 
@@ -200,12 +242,12 @@ describe('Auth API', () => {
     expect(response.body.user).toMatchObject({ tenant_code: tenantCode });
     expect(prisma.tenant.findUnique).toHaveBeenCalledWith({
       where: { id: tenantId },
-      select: { id: true, tenantCode: true, status: true },
+      select: { id: true, tenantCode: true, name: true, status: true },
     });
   });
 
   it('requires tenant_manager to log in by email', async () => {
-    prisma.tenant.findUnique.mockResolvedValue({ id: tenantId, tenantCode });
+    prisma.tenant.findUnique.mockResolvedValue(tenant);
     prisma.user.findFirst.mockResolvedValue(null);
 
     await request(app.getHttpServer())
@@ -228,26 +270,26 @@ describe('Auth API', () => {
     ['tenant does not exist', null, null, password],
     [
       'identity is in another tenant',
-      { id: tenantId, tenantCode },
+      tenant,
       null,
       password,
     ],
     [
       'password is wrong',
-      { id: tenantId, tenantCode },
+      tenant,
       operatorUser({ passwordHash: 'not-an-argon-hash' }),
       'wrong-password',
     ],
     [
       'user is disabled',
-      { id: tenantId, tenantCode },
+      tenant,
       operatorUser({ status: 'inactive' }),
       password,
     ],
   ])(
     'returns the same login error when %s',
-    async (_case, tenant, user, suppliedPassword) => {
-      prisma.tenant.findUnique.mockResolvedValue(tenant);
+    async (_case, matchedTenant, user, suppliedPassword) => {
+      prisma.tenant.findUnique.mockResolvedValue(matchedTenant);
       prisma.user.findFirst.mockResolvedValue(user);
 
       const response = await request(app.getHttpServer())
@@ -265,6 +307,8 @@ describe('Auth API', () => {
       });
       expect(JSON.stringify(response.body)).not.toContain('tenant');
       expect(JSON.stringify(response.body)).not.toContain('disabled');
+      expect(response.text).not.toContain(tenant.name);
+      expect(JSON.stringify(prisma.auditLog.create.mock.calls)).not.toContain(tenant.name);
       expect(prisma.user.update).not.toHaveBeenCalled();
     },
   );
@@ -272,7 +316,7 @@ describe('Auth API', () => {
   it.each(['ｌocal-operator', 'admin'])(
     'rejects invalid or reserved username %s with the generic login error',
     async (identifier) => {
-      prisma.tenant.findUnique.mockResolvedValue({ id: tenantId, tenantCode });
+      prisma.tenant.findUnique.mockResolvedValue(tenant);
 
       const response = await request(app.getHttpServer())
         .post('/api/auth/login')
@@ -286,7 +330,7 @@ describe('Auth API', () => {
 
   it('supports a matching legacy email field during the compatibility window', async () => {
     const passwordHash = await argon2.hash(password);
-    prisma.tenant.findUnique.mockResolvedValue({ id: tenantId, tenantCode });
+    prisma.tenant.findUnique.mockResolvedValue(tenant);
     prisma.user.findFirst.mockResolvedValue(operatorUser({ passwordHash }));
     prisma.user.update.mockResolvedValue(undefined);
 
@@ -319,7 +363,7 @@ describe('Auth API', () => {
   it('rate limits a repeated tenant and identifier hash without revealing account state', async () => {
     process.env.AUTH_LOGIN_MAX_PER_IDENTIFIER = '2';
     process.env.AUTH_LOGIN_MAX_PER_COMPOSITE = '2';
-    prisma.tenant.findUnique.mockResolvedValue({ id: tenantId, tenantCode });
+    prisma.tenant.findUnique.mockResolvedValue(tenant);
     prisma.user.findFirst.mockResolvedValue(null);
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -334,11 +378,12 @@ describe('Auth API', () => {
       .send({ tenant_code: tenantCode, identifier: username, password })
       .expect(429);
     expect(response.body).toMatchObject({ code: 'LOGIN_RATE_LIMITED' });
+    expect(response.text).not.toContain(tenant.name);
   });
 
   it('returns the current user from signed-token tenant context', async () => {
     const passwordHash = await argon2.hash(password);
-    prisma.tenant.findUnique.mockResolvedValue({ id: tenantId, tenantCode });
+    prisma.tenant.findUnique.mockResolvedValue(tenant);
     prisma.user.findFirst
       .mockResolvedValueOnce(managerUser({ passwordHash }))
       .mockResolvedValueOnce(managerUser());
@@ -348,16 +393,18 @@ describe('Auth API', () => {
     await agent
       .post('/api/auth/login')
       .send({ tenant_code: tenantCode, identifier: email, password })
-      .expect(201);
+      .expect(201)
+      .expect(({ body }) => expect(body.user.tenant_name).toBe(tenant.name));
 
     await agent
       .get('/api/auth/me')
-      .query({ tenant_id: otherTenantId })
+      .query({ tenant_id: otherTenantId, tenant_name: 'ForgedName' })
       .expect(200)
       .expect({
         user: {
           user_id: userId,
           tenant_code: tenantCode,
+          tenant_name: tenant.name,
           username: null,
           email,
           role: 'tenant_manager',
@@ -388,6 +435,7 @@ describe('Auth API', () => {
       .expect(401);
 
     expect(response.body).toMatchObject({ code: 'USER_DISABLED' });
+    expect(response.text).not.toContain(tenant.name);
   });
 
   it('rejects unauthenticated and invalid-token requests', async () => {
@@ -433,9 +481,22 @@ describe('Auth API', () => {
       .expect(({ body }) => expect(body).toMatchObject({ code: 'UNAUTHORIZED' }));
   });
 
+  it('withholds the name on refresh rejection even when a user was loaded', async () => {
+    prisma.session.findFirst.mockResolvedValue({ id: sessionId, refreshTokenHash: 'mismatch', user: operatorUser() });
+    const token = app.get(JwtService).sign({
+      token_type: 'refresh', session_id: sessionId, tenant_id: tenantId, user_id: userId, role: 'operator',
+    });
+    const response = await request(app.getHttpServer()).post('/api/auth/refresh')
+      .set('Cookie', 'poolduck_refresh=' + token).expect(401);
+    expect(prisma.session.findFirst).toHaveBeenCalledTimes(1);
+    expect(response.body).not.toHaveProperty('user');
+    expect(response.text).not.toContain(tenant.name);
+    expect(JSON.stringify(prisma.auditLog.create.mock.calls)).not.toContain(tenant.name);
+  });
+
   it('rotates the refresh token and revokes only the current session on logout', async () => {
     const passwordHash = await argon2.hash(password);
-    prisma.tenant.findUnique.mockResolvedValue({ id: tenantId, tenantCode });
+    prisma.tenant.findUnique.mockResolvedValue(tenant);
     prisma.user.findFirst.mockResolvedValue(operatorUser({ passwordHash }));
     prisma.user.update.mockResolvedValue(undefined);
     const agent = request.agent(app.getHttpServer());
@@ -451,6 +512,8 @@ describe('Auth API', () => {
       user: operatorUser(),
     });
     const refreshResponse = await agent.post('/api/auth/refresh').expect(201);
+    expect(refreshResponse.body.user.tenant_name).toBe(tenant.name);
+    expect(prisma.tenant.findUnique).toHaveBeenCalledTimes(1);
     expect(refreshResponse.headers['set-cookie']).toEqual(
       expect.arrayContaining([expect.stringMatching(/^poolduck_refresh=/)]),
     );
@@ -489,7 +552,7 @@ describe('Auth API', () => {
       role: 'operator',
       status: 'active',
       mustChangePassword: false,
-      tenant: { tenantCode, status: 'active' },
+      tenant,
       ...overrides,
     };
   }
@@ -504,7 +567,7 @@ describe('Auth API', () => {
       role: 'tenant_manager',
       status: 'active',
       mustChangePassword: false,
-      tenant: { tenantCode, status: 'active' },
+      tenant,
       ...overrides,
     };
   }

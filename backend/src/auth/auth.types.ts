@@ -11,6 +11,7 @@ export type AuthenticatedUserResponse = {
   user_id: string;
   tenant_id: string;
   tenant_code?: string;
+  tenant_name?: string;
   username: string | null;
   email: string | null;
   role: string;
@@ -19,9 +20,10 @@ export type AuthenticatedUserResponse = {
 
 export type PublicAuthenticatedUserResponse = Omit<
   AuthenticatedUserResponse,
-  'tenant_id' | 'tenant_code'
+  'tenant_id' | 'tenant_code' | 'tenant_name'
 > & {
   tenant_code: string;
+  tenant_name: string;
 };
 
 export type AuthenticatedRequest = {
