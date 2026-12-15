@@ -121,7 +121,7 @@ GitHub Issue 是 Scope、状态、验收标准和讨论记录的权威来源；�
 | [#201](https://github.com/omajilmanbo/poolduck-mail/issues/201) | 产品缺陷 | 防止人员详情回填覆盖姓名和邮箱草稿，支持读取失败后重试 | 合成数据已复现，实时状态见 GitHub | 是，修复须审查人员资料交互 |
 | [#247](https://github.com/omajilmanbo/poolduck-mail/issues/247) | 缺陷 | 首次改密后立即撤销该租户经理所有设备的旧 access/refresh 会话 | D33 A 已批准 [ADR-013 第 9 节](decisions/ADR-013-platform-admin-control-plane-and-manual-tenant-provisioning.md)；本机合成双会话、并发、隔离及回滚验收通过，关键代码待 PR 复审，Staging 由 #225 统一部署 | 是，认证与并发边界已确认 |
 | [#219](https://github.com/omajilmanbo/poolduck-mail/issues/219) | 缺陷 | 用 PostgreSQL 时间显示新扫码和历史记录的可取消窗口 | 实时状态见 GitHub | 否，沿用 ADR-017 |
-| #38 | 运维 | PostgreSQL 备份与恢复策略 | 当前跟进项，实时状态见 GitHub | 是 |
+| #38 | 运维 | [PostgreSQL 备份与恢复策略](backup-restore.md) | 仅设计；实施及季度恢复演练另立工作项 | 是，删除后旧副本处置待确认 |
 | [#204](https://github.com/omajilmanbo/poolduck-mail/issues/204) | 缺陷 | 租户审计列表可按当前查询条件前后翻页，提交新条件回到首页 | 复用 #78 的租户查询游标，每页最多 25 条；实时状态见 GitHub | 否 |
 | [#236](https://github.com/omajilmanbo/poolduck-mail/issues/236) | 工程改进 | 关键 E2E 在启动已构建的前端后执行，验证审计页首访和 CSV 原始字节 | [本机复现步骤](development.md#关键-e2e-本机复现)，实时状态见 GitHub | 否 |
 | #39 | 运维 | 日志、监控与告警策略 | 策略文档已完成并关闭；集中采集与真实告警仍待独立实施 | 是 |

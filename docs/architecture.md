@@ -130,7 +130,7 @@ OCI 真实邮件链路按边界拆为两张主题图：
   原子置为 `suspended`，沿用现有新扫码与邮件发送门禁；登录、Session 与既有读取维持暂停订阅语义。
   一日历年内可恢复，到期将当前对象清理为非 PII 墓碑；已接受的 ADR-024 将原有历史永久保留规则
   改为记录型数据一年正常期限、删除恢复期冻结、到期销毁。清理代码默认关闭，尚未在 Production 启用；
-  Staging 立即受控清理且不提供恢复。数据库备份生命周期另行决策。
+  Staging 立即受控清理且不提供恢复。[数据库灾备提案](decisions/ADR-014-low-cost-postgresql-backup-and-restore.md)不改变在线删除规则，也不提供租户找回入口。
 - #157 引入 tenant 的可空生命周期字段、删除前状态快照、日历年约束与到期扫描索引；
   #160 的 Production 删除事务锁定 tenant，写入生命周期并暂停订阅，普通订阅更新使用同一锁防止重新激活。
   删除前在同一锁定事务中拒绝 `subscription.status=active` 的租户；这里不按 tenant 主表的 `active` 状态判断。
