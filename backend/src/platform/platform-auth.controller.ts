@@ -5,6 +5,7 @@ import {
   PLATFORM_REFRESH_COOKIE_NAME,
 } from './platform.constants';
 import { PlatformAuthGuard } from './platform-auth.guard';
+import { platformManual } from './platform-manual';
 import { PlatformAuthService } from './platform-auth.service';
 import { CurrentPlatformAdmin } from './platform-current-admin.decorator';
 import { PlatformLoginDto } from './platform.dto';
@@ -73,6 +74,13 @@ export class PlatformAuthController {
   @UseGuards(PlatformAuthGuard)
   me(@CurrentPlatformAdmin() admin: AuthenticatedPlatformAdmin) {
     return { admin };
+  }
+
+  @Get('manual')
+  @UseGuards(PlatformAuthGuard)
+  @Header('Cache-Control', 'no-store')
+  manual() {
+    return platformManual;
   }
 
   @Get('mail-mode')

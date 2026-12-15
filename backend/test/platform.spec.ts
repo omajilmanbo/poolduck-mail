@@ -690,6 +690,68 @@ describe('Platform control plane', () => {
     });
   });
 
+  describe('read-only operations manual', () => {
+    const path = '/api/platform/auth/manual';
+
+    it('requires a live platform session on each read and never loads tenant data', async () => {
+      const agent = request.agent(app.getHttpServer());
+      await agent.get(path).expect(401);
+      await agent.post('/api/platform/auth/login')
+        .send({ email: 'root@example.local', password }).expect(201);
+      const response = await agent.get(path).expect('Cache-Control', 'no-store').expect(200);
+      expect(response.body).toEqual({
+        sections: expect.arrayContaining([
+          expect.objectContaining({ title: 'テナントの作成', items: expect.any(Array) }),
+          expect.objectContaining({ title: 'メールが届かないとき', items: expect.any(Array) }),
+        ]),
+      });
+      expect(response.text).not.toMatch(/@|https?:|example|Synthetic|password|token|secret/i);
+      expect(prisma.tenant.findMany).not.toHaveBeenCalled();
+      expect(prisma.tenant.findUnique).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+
+      sessionAdminStatus = 'inactive';
+      await agent.get(path).expect(401);
+      sessionAdminStatus = 'active';
+      const session = storedSession;
+      storedSession = { ...session, expiresAt: new Date(0) };
+      await agent.get(path).expect(401);
+      storedSession = { ...session, revokedAt: new Date() };
+      const denied = await agent.get(path).expect(401);
+      expect(denied.body).not.toHaveProperty('sections');
+      storedSession = session;
+      await agent.post('/api/platform/auth/logout').expect(201);
+      await agent.get(path).expect(401);
+    });
+
+    it.each([
+      ['tenant_manager', true],
+      ['tenant_manager', false],
+      ['operator', false],
+    ] as const)('denies %s (initial password required: %s)', async (role, mustChange) => {
+      const userId = 'a4000000-0000-4000-8000-000000000001';
+      prisma.user.findFirst.mockResolvedValue({
+        id: userId, tenantId, role, status: 'active', mustChangePassword: mustChange,
+        tenant: { tenantCode, status: 'active' },
+      });
+      const token = new JwtService({ secret: process.env.JWT_SECRET }).sign({
+        sub: userId, user_id: userId, tenant_id: tenantId, role,
+        session_id: sessionId, token_type: 'access',
+      });
+      const me = await request(app.getHttpServer()).get('/api/auth/me')
+        .set('Cookie', `poolduck_access=${token}`).expect(200);
+      expect(me.body.user.role).toBe(role);
+      expect(Boolean(me.body.user.must_change_password)).toBe(mustChange);
+
+      const denied = await request(app.getHttpServer()).get(path)
+        .set('Cookie', `poolduck_access=${token}`).expect(401);
+      expect(denied.body).not.toHaveProperty('sections');
+      await request(app.getHttpServer()).get(path)
+        .set('Authorization', `Bearer ${token}`).expect(401);
+      expect(prisma.platformSession.findUnique).not.toHaveBeenCalled();
+    });
+  });
+
   it('exposes only the effective mail mode to an authenticated platform admin', async () => {
     await request(app.getHttpServer())
       .get('/api/platform/auth/mail-mode')

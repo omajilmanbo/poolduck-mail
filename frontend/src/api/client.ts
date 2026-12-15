@@ -649,6 +649,10 @@ export function createApiClient(config: ApiClientConfig = {}) {
   };
 }
 
+export type PlatformManual = {
+  sections: Array<{ title: string; items: string[]; caution?: string }>;
+};
+
 export function createPlatformApiClient(config: ApiClientConfig = {}) {
   const baseUrl = normalizeBaseUrl(
     config.baseUrl ??
@@ -673,6 +677,7 @@ export function createPlatformApiClient(config: ApiClientConfig = {}) {
         body:
           options.body === undefined ? undefined : JSON.stringify(options.body),
         credentials: 'include',
+        cache: options.cache,
       });
     } catch {
       throw new ApiNetworkError();
@@ -725,6 +730,8 @@ export function createPlatformApiClient(config: ApiClientConfig = {}) {
       }),
     getMe: () =>
       request<{ admin: PlatformAdminSummary }>('/api/platform/auth/me'),
+    getManual: () =>
+      request<PlatformManual>('/api/platform/auth/manual', { cache: 'no-store' }),
     getMailMode: () =>
       request<{ mode: 'mock' | 'oci_email_delivery_https' }>(
         '/api/platform/auth/mail-mode',
