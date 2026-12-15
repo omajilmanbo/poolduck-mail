@@ -208,7 +208,7 @@ export default function AuditPage() {
                   <td className="p-3">{actorName(row.actor_user_id)}</td>
                   <td className="p-3">{auditResourceLabel(row.resource_type, row.resource_id)}</td>
                   <td className="p-3">{auditResultLabels.get(row.result) ?? '結果不明'}</td>
-                  <td className="max-w-md break-words p-3">{auditSummary(row.metadata)}</td>
+                  <td className="max-w-md break-words p-3">{auditSummary(row.metadata, row.resource_type)}</td>
                 </tr>
               ))}
             </tbody>

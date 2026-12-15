@@ -1,7 +1,16 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { auditSummary } from '../app/audit/labels';
 import AuditPage from '../app/audit/page';
 import type { AuditLogItem, ManagedOperator, MeResponse } from '../src/api/client';
+
+it('distinguishes subscription states from account states', () => {
+  expect(auditSummary({ status: 'trial' }, 'subscription')).toBe('トライアル中');
+  expect(auditSummary({ status: 'active' }, 'subscription')).toBe('契約中');
+  expect(auditSummary({ status: 'suspended' }, 'subscription')).toBe('利用停止中');
+  expect(auditSummary({ status: 'active' }, 'user')).toBe('有効');
+  expect(auditSummary({ status: 'other' }, 'subscription')).toBe('不明');
+});
 
 const manager: MeResponse['user'] = {
   user_id: '33333333-3333-4333-8333-333333333333',

@@ -23,6 +23,7 @@ GitHub Issue 是 Scope、状态、验收标准和讨论记录的权威来源；�
 
 | Issue | 摘要 | 阶段备注 | 人工确认 |
 |---|---|---|---|
+| [#311](https://github.com/omajilmanbo/poolduck-mail/issues/311) | 明确扫码取消、订正与冲突结果，统一日语界面、状态和帮助文案 | 实施状态见 GitHub | 否 |
 | [#308](https://github.com/omajilmanbo/poolduck-mail/issues/308) | 登录平台控制台后可查阅日语运维手册，覆盖常用操作、风险提示和故障初查 | 实施状态见 GitHub | 否，沿用平台鉴权 |
 | [#305](https://github.com/omajilmanbo/poolduck-mail/issues/305) | 缩窄扫码记录姓名列，给入退室区分及连续扫码提示留出空间 | 实施状态见 GitHub | 否 |
 | [#301](https://github.com/omajilmanbo/poolduck-mail/issues/301) | 日语使用手册与在线帮助同步 | 实施状态见 GitHub | 否 |

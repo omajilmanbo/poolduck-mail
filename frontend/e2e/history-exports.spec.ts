@@ -357,9 +357,13 @@ for (const role of ['operator', 'tenant_manager']) {
     await expect(table).not.toContainText(reason);
     await expect(table.getByRole('row', { name: /Synthetic generic/ }).getByTestId('mail-status')).toHaveText('送信失敗');
     await sentRow.getByText('前回のスキャン', { exact: true }).click();
-    await failedRow.getByText('前回の記録（補記）', { exact: true }).click();
-    await expect(sentRow).toContainText('入室が続いています。スキャン漏れやコードの間違いがないか確認してください。');
-    await expect(failedRow).toContainText('入室が続いています。スキャン漏れやコードの間違いがないか確認してください。');
+    await failedRow.getByText('前回の記録（手動登録）', { exact: true }).click();
+    await expect(sentRow).toContainText('入室が続けて記録されました。');
+    await expect(failedRow).toContainText('入室が続けて記録されました。');
+    await expect(sentRow.getByText(/退室のスキャン漏れや、コードの取り違え/)).toBeVisible();
+    await expect(waitingRow.getByTestId('mail-status')).toHaveText('送信待ち（取消期間中）');
+    const cancel = waitingRow.getByRole('button', { name: /スキャンと送信を取り消す.*残り10秒/ });
+    await expect(cancel).toBeEnabled();
     await expect(sentRow.locator('time')).toHaveAttribute('datetime', deviceTime);
     await expect(failedRow.locator('time')).toHaveAttribute('datetime', manualTime);
     await expect(sentRow.locator('time')).toBeVisible();
@@ -367,7 +371,7 @@ for (const role of ['operator', 'tenant_manager']) {
     await expect(table).not.toContainText(/synthetic-(mail|previous)-|邮件发送失败/);
     await expect(table.getByText(longName)).toBeVisible();
     await expect(sentRow.getByTestId('scan-action').locator('[title]')).toHaveAttribute('title', '入退室コードのスキャン');
-    for (const width of [1280, 390]) {
+    for (const width of [1280, 390, 320]) {
       await page.setViewportSize({ width, height: 900 });
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
       const layout = await table.evaluate((element: HTMLTableElement) => {
@@ -382,19 +386,30 @@ for (const role of ['operator', 'tenant_manager']) {
           scrolls: element.scrollWidth > element.parentElement!.clientWidth,
         };
       });
+      const countdown = await cancel.evaluate(button => {
+        const seconds = button.querySelector('span')!;
+        return {
+          fits: button.scrollWidth <= button.clientWidth && seconds.scrollWidth <= seconds.clientWidth,
+          lines: seconds.offsetHeight / parseFloat(getComputedStyle(seconds).lineHeight),
+          height: button.getBoundingClientRect().height,
+        };
+      });
+      expect(countdown.fits).toBe(true);
+      expect(countdown.lines).toBe(1);
+      expect(countdown.height).toBeLessThanOrEqual(48);
       expect(layout.actionWidth).toBeGreaterThan(layout.nameWidth);
       expect(layout.timeWidth).toBeGreaterThanOrEqual(120);
       expect(layout.warningLines).toBeGreaterThan(0);
       expect(layout.warningLines).toBeLessThanOrEqual(width === 1280 ? 2 : 4);
       expect(layout.overflow).toBe(false);
-      expect(layout.scrolls).toBe(width === 390);
+      expect(layout.scrolls).toBe(width < 1280);
     }
     await sentRow.getByRole('button', { name: 'スキャンの詳細を表示' }).click();
     const detail = page.getByRole('region', { name: 'スキャンの詳細' });
     await expect(detail.getByText('メールに記載された入退室区分')).toBeVisible();
     await detail.getByRole('button', { name: '詳細を閉じる' }).click();
     await expect(detail).toHaveCount(0);
-    await waitingRow.getByRole('button', { name: /送信をキャンセル/ }).click();
+    await cancel.click();
     await expect(waitingRow.getByTestId('mail-status')).toHaveText('キャンセル済み');
   });
 }
@@ -425,7 +440,7 @@ test('manual occurrence uses its own JST dates and the device CSV keeps all 11 c
   await page.goto('/');
   await page.getByTestId('history-from-filter').fill('2026-11-18');
   await page.getByTestId('history-to-filter').fill('2026-11-18');
-  await page.getByRole('tab', { name: 'スキャン漏れの補記' }).click();
+  await page.getByRole('tab', { name: '入退室の手動登録' }).click();
   await page.getByLabel('入退室日（開始）').fill('2026-11-18');
   await page.getByLabel('入退室日（終了）').fill('2026-11-18');
   await expect(page.getByText('Synthetic Manual Only')).toBeVisible();
@@ -451,7 +466,7 @@ test.describe('manual history on a midnight daylight-saving transition', () => {
     await mockWorkspace(page, 'operator');
     await page.route('**/api/scan-adjustments/missing?*', route => route.fulfill({ json: emptyHistory }));
     await page.goto('/');
-    await page.getByRole('tab', { name: 'スキャン漏れの補記' }).click();
+    await page.getByRole('tab', { name: '入退室の手動登録' }).click();
     await page.getByLabel('入退室日（開始）').fill('2024-09-08');
     const query = page.waitForRequest(request => new URL(request.url()).searchParams.has('occurred_before'));
     await page.getByLabel('入退室日（終了）').fill('2024-09-08');
@@ -481,9 +496,9 @@ test.describe('manual scan at a repeated local time', () => {
       adjustment_id: route.request().url().split('/').at(-1), location_id: firstLocation, occurred_at: instants.at(-1), effective_action: 'entry',
     } }));
     await page.goto('/');
-    await page.getByRole('tab', { name: 'スキャン漏れの補記' }).click();
+    await page.getByRole('tab', { name: '入退室の手動登録' }).click();
     for (const offset of ['UTC-04:00', 'UTC-05:00']) {
-      await page.getByRole('button', { name: '補記を追加' }).click();
+      await page.getByRole('button', { name: '記録を追加' }).click();
       await page.getByLabel('対象の利用者').selectOption(personCode);
       await page.getByLabel('入退室日時').fill('2026-11-01T01:30');
       const selection = page.getByLabel('UTCとの時差');
@@ -492,13 +507,13 @@ test.describe('manual scan at a repeated local time', () => {
       await expect(selection.getByRole('option', { name: /UTC-05:00/ })).toBeAttached();
       await page.getByLabel('記録する入退室区分').selectOption('entry');
       await page.getByLabel('変更理由').fill('Synthetic DST backfill');
-      await page.getByRole('button', { name: '補記を保存' }).click();
+      await page.getByRole('button', { name: '記録を保存' }).click();
       expect(instants).toHaveLength(offset === 'UTC-04:00' ? 0 : 1);
       await selection.selectOption({ label: offset });
       const saved = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/api/scan-adjustments/missing'));
-      await page.getByRole('button', { name: '補記を保存' }).click();
+      await page.getByRole('button', { name: '記録を保存' }).click();
       expect((await saved).status()).toBe(201);
-      await expect(page.getByRole('region', { name: '補記の詳細' })).toBeVisible();
+      await expect(page.getByRole('region', { name: '手動登録の詳細' })).toBeVisible();
     }
     expect(instants).toEqual(['2026-11-01T05:30:00.000Z', '2026-11-01T06:30:00.000Z']);
   });

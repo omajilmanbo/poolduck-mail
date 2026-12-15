@@ -111,6 +111,6 @@ test('platform deletion confirmation is usable by keyboard on a narrow screen', 
   await page.getByLabel('削除確認用パスワード').fill('SyntheticPassword123!');
   await page.getByLabel('削除確認用パスワード').press('Enter');
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(page.getByRole('status')).toContainText('を削除しました。画面に表示される復元期限');
+  await expect(page.getByRole('status')).toContainText('の利用を停止しました。復元期限を過ぎると完全に削除されます。画面に表示される復元期限');
   await expect(page.getByLabel('削除確認用パスワード')).toHaveCount(0);
 });

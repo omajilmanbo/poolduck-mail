@@ -25,12 +25,19 @@ function localInput(date: Date) {
 
 function subscriptionLabel(status: string) {
   switch (status) {
-    case 'trial': return 'トライアル';
+    case 'trial': return 'トライアル中';
     case 'active': return '契約中';
     case 'expired': return '期限切れ';
-    case 'suspended': return '一時停止中';
+    case 'suspended': return '利用停止中';
     default: return '不明';
   }
+}
+
+// Keep the action names quoted in the platform operations manual.
+function subscriptionButtonLabel(status: string) {
+  if (status === 'trial') return 'トライアル';
+  if (status === 'suspended') return '一時停止中';
+  return subscriptionLabel(status);
 }
 
 function tenantLabel(status: string) {
@@ -49,7 +56,7 @@ function message(error: unknown) {
     const safe: Record<string, string> = {
       NETWORK_ERROR: '接続できませんでした。通信環境をご確認ください。',
       INVALID_SUBSCRIPTION_INTERVAL: '契約の開始日時と終了日時をご確認ください。',
-      EXPIRED_SUBSCRIPTION_END_IN_FUTURE: '期限切れにするには、終了日時を現在以前に設定してください。',
+      EXPIRED_SUBSCRIPTION_END_IN_FUTURE: '「期限切れ」にするには、終了日時を現在の時刻と同じか、それより前に設定してください。',
       SUSPENSION_INTERVAL_MUST_BE_PRESERVED: '一時停止する際は契約期間を変更できません。',
       PLATFORM_TENANT_NOT_FOUND: '指定されたテナントが見つかりません。',
       PLATFORM_TENANT_PENDING_DELETE: '削除手続き中のテナントは変更できません。',
@@ -300,7 +307,7 @@ export default function PlatformPage() {
       await load();
       setNotice(result.status === 'deleted'
         ? `検証環境のテナント ${targetCode} のデータを削除しました。復元できません。`
-        : `テナント ${targetCode} を削除しました。画面に表示される復元期限をご確認ください。`);
+        : `テナント ${targetCode} の利用を停止しました。復元期限を過ぎると完全に削除されます。画面に表示される復元期限をご確認ください。`);
     } catch (caught) {
       setDeleteError(caught instanceof ApiError && caught.code !== 'NETWORK_ERROR'
         ? message(caught)
@@ -479,10 +486,10 @@ export default function PlatformPage() {
                   <label className="text-sm">開始日時<input type="datetime-local" value={subscriptionStartDraft} onChange={(e) => setSubscriptionStartDraft(e.target.value)} className="mt-1 w-full rounded-md border border-slate-600 bg-slate-950 px-3 py-2" /></label>
                   <label className="text-sm">終了日時<input type="datetime-local" value={subscriptionEndDraft} onChange={(e) => setSubscriptionEndDraft(e.target.value)} className="mt-1 w-full rounded-md border border-slate-600 bg-slate-950 px-3 py-2" /></label>
                 </div>
-                <p className="mt-2 text-xs text-slate-400">一時停止中も契約期間は変わりません。トライアル・契約中に戻す場合は未来の終了日時を、期限切れにする場合は現在以前の終了日時を指定してください。</p>
+                <p className="mt-2 text-xs text-slate-400">「一時停止中」を選んでも契約期間は変わりません。「トライアル」または「契約中」に変更する場合は、終了日時を現在の時刻より後に設定してください。「期限切れ」にする場合は、現在の時刻と同じか、それより前に設定してください。</p>
                 <div className="mt-3 flex flex-wrap gap-2">
                   {(['trial', 'active', 'expired', 'suspended'] as const).map((next) => (
-                    <button key={next} disabled={busy || selected.status === 'pending_delete' || selected.status === 'purged' || selected.status === 'staging_deleting' || selected.subscription?.status === next} onClick={() => void changeSubscription(next)} className="rounded-md border border-slate-600 px-3 py-2 text-sm disabled:opacity-40">{subscriptionLabel(next)}</button>
+                    <button key={next} disabled={busy || selected.status === 'pending_delete' || selected.status === 'purged' || selected.status === 'staging_deleting' || selected.subscription?.status === next} onClick={() => void changeSubscription(next)} className="rounded-md border border-slate-600 px-3 py-2 text-sm disabled:opacity-40">{subscriptionButtonLabel(next)}</button>
                   ))}
                 </div>
               </div>
@@ -491,7 +498,8 @@ export default function PlatformPage() {
                 {pending && environment?.environment === 'production' ? (
                   <p className="mt-2 text-sm text-amber-200">
                     利用停止中です。復元期限：{selected.purge_after ? new Date(selected.purge_after).toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }) + ' JST' : '不明'}。
-                    {expired ? ' 復元期限を過ぎたため、復元できません。完全削除を待っています。' : ' 期限までは復元できます。判定にはサーバーの時刻を使用します。'}
+                    {expired ? ' 復元期限を過ぎたため、復元できません。完全削除を待っています。' : ' 復元期限より前に復元してください。'}
+                    復元できるかどうかは、最終的にサーバーの時刻で判定されます。
                   </p>
                 ) : null}
                 {selected.status === 'purged' ? <p className="mt-2 text-sm text-slate-300">完全に削除されました。復元や再利用はできません。</p> : null}

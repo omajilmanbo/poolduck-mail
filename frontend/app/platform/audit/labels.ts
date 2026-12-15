@@ -51,13 +51,13 @@ const reasons = new Map([
 const counts = new Map([
   ['users', 'ユーザー'], ['locations', '拠点'], ['people', '利用者'], ['devices', '端末'],
   ['subscriptions', '契約'], ['assignments', '拠点権限'], ['sessions', 'ログイン記録'],
-  ['scan_events', 'スキャン履歴'], ['scan_adjustments', '入退室記録の修正・追加'],
+  ['scan_events', 'スキャン履歴'], ['scan_adjustments', '入退室記録の訂正・手動登録'],
   ['mail_jobs', 'メール送信'], ['attempts', '送信試行'], ['bulk_attempts', '一斉メール送信試行'],
   ['bulk_recipients', '一斉メール宛先'], ['bulk_groups', '送信グループ'], ['bulk_batches', '一斉メール'],
   ['bulk_consents', '配信同意'], ['bulk_opt_outs', '配信停止'],
   ['audit_logs', 'テナントの操作履歴'], ['platform_audit_logs', 'プラットフォームの操作履歴'],
   ['scan_families', 'スキャン関連記録'], ['bulk_families', '一斉メール関連記録'],
-  ['missing_adjustments', '入退室の追加記録'], ['business_audits', 'テナントの操作履歴'],
+  ['missing_adjustments', '入退室の手動登録'], ['business_audits', 'テナントの操作履歴'],
   ['platform_audits', 'プラットフォームの操作履歴'], ['blocked', '保留'], ['failed', '失敗'],
   ['scan_backlog', '未処理のスキャン記録'], ['bulk_backlog', '未処理の一斉メール記録'],
 ]);

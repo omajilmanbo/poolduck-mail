@@ -47,6 +47,18 @@ describe('history workspace', () => {
     expect(screen.queryByRole('link', { name: '一斉メール' })).toBeNull();
   });
 
+  it('labels a stopped location consistently while history remains accessible', async () => {
+    const fetch = createWorkspaceFetch({ items: [], next_cursor: null });
+    vi.stubGlobal('fetch', (input: RequestInfo | URL) => String(input).endsWith('/api/locations')
+      ? jsonResponse([{ location_id: locationId, location_code: 'OFFICE-A', location_name: 'Office', is_active: false }])
+      : fetch(input));
+    render(<HomePage />);
+    await screen.findByText('この拠点は現在、利用停止中です。履歴は閲覧できます。');
+    expect(screen.getByRole('option', { name: 'Office / OFFICE-A（停止中）' })).toBeTruthy();
+    expect((screen.getByTestId('scan-submit') as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole('table', { name: 'スキャン履歴' })).toBeTruthy();
+  });
+
   it('keeps the scan workspace ready while availability is delayed or unreachable', async () => {
     let fail!: (cause: Error) => void;
     const pending = new Promise<Response>((_, reject) => { fail = reject; });
@@ -303,7 +315,8 @@ describe('history workspace', () => {
   it.each([
     ['ACTION_CODE_INVALID', '入退室コードが正しくありません。'],
     ['SCAN_CODE_NOT_MAPPED', 'この拠点では利用できないコードです。'],
-    ['SCAN_ACTION_CONFLICT', '10秒以内に同じ利用者の別の入退室区分が記録されています。'],
+    ['LOCATION_INACTIVE', 'この拠点は現在、利用停止中です。'],
+    ['SCAN_ACTION_CONFLICT', '今回は記録されませんでした。直前の10秒間に、同じ利用者の入退室が逆の区分で記録されています。'],
     ['UNEXPECTED_CODE', '入力内容を確認してください。'],
   ])('shows a safe Japanese scan rejection for %s', async (code, expected) => {
     const fetch = createWorkspaceFetch({ items: [], next_cursor: null });
@@ -356,9 +369,10 @@ describe('history workspace', () => {
     render(<HomePage />);
     await screen.findByText('スキャン履歴はありません');
     fireEvent.change(screen.getByTestId('history-status-filter'), { target: { value: 'sent' } });
-    expect(await screen.findByText('退室が続いています。スキャン漏れやコードの間違いがないか確認してください。')).not.toBeNull();
+    expect(await screen.findByText('退室が続けて記録されました。')).not.toBeNull();
     const previous = screen.getByText('前回のスキャン');
     fireEvent.click(previous);
+    expect(previous.parentElement?.textContent).toContain('入室のスキャン漏れや、コードの取り違え');
     expect(previous.parentElement?.querySelector('time')?.dateTime).toBe('2026-07-19T23:59:55Z');
     expect(screen.queryByText('previous-exit')).toBeNull();
     revoked = true;
@@ -442,6 +456,19 @@ describe('history workspace', () => {
     ).toBe(0);
   });
 
+  it.each([
+    { can_cancel: false, cancel_until: '2026-07-20T01:02:13.000Z', label: '取り消し不可' },
+    { can_cancel: true, cancel_until: '2026-07-20T01:02:04.000Z', label: '取消期間終了' },
+  ])('does not advertise cancellation when $label', async ({ can_cancel, cancel_until, label }) => {
+    const waiting = { ...historyItem('waiting'), can_cancel, cancel_until };
+    vi.stubGlobal('fetch', createWorkspaceFetch({ items: [waiting], next_cursor: null }));
+    render(<HomePage />);
+    const button = await screen.findByTestId('scan-cancel') as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.textContent).toBe(label);
+    expect(screen.getByTestId('mail-status').textContent).toBe('送信待ち');
+  });
+
   it('shows cancellation result unknown and refreshes instead of claiming success', async () => {
     vi.stubGlobal(
       'fetch',
@@ -453,7 +480,10 @@ describe('history workspace', () => {
     render(<HomePage />);
 
     const cancel = await screen.findByTestId('scan-cancel');
+    expect(screen.getByTestId('mail-status').textContent).toBe('送信待ち（取消期間中）');
     fireEvent.click(cancel);
+    expect(cancel.textContent).toBe('取り消し中…');
+    expect(screen.getByTestId('mail-status').textContent).toBe('送信待ち');
 
     expect(
       await screen.findByText('キャンセル結果を確認できませんでした。最新の状態を確認しています。'),
@@ -604,7 +634,7 @@ describe('history workspace', () => {
       return baseFetch(input);
     });
     render(<HomePage />);
-    await screen.findByText('入室が続いています。スキャン漏れやコードの間違いがないか確認してください。');
+    await screen.findByText('入室が続けて記録されました。');
     fireEvent.click(screen.getByTestId('scan-cancel'));
     expect((await screen.findByRole('alert')).textContent).toContain('サーバーに接続できません');
     expect(screen.getByTestId('mail-status').textContent).toBe('キャンセル済み');
@@ -640,7 +670,7 @@ describe('history workspace', () => {
     fireEvent.click(screen.getByTestId('scan-submit'));
     expect(await screen.findByText('New Person')).not.toBeNull();
     expect(screen.getByRole('status').textContent).toContain('入室を記録しました');
-    expect(screen.getAllByText('入室が続いています。スキャン漏れやコードの間違いがないか確認してください。')).toHaveLength(1);
+    expect(screen.getAllByText('入室が続けて記録されました。')).toHaveLength(1);
     expect((screen.getByTestId('history-action-filter') as HTMLSelectElement).value).toBe('');
     expect((screen.getByTestId('history-status-filter') as HTMLSelectElement).value).toBe('');
     expect(screen.getByText(/1ページ目/)).not.toBeNull();

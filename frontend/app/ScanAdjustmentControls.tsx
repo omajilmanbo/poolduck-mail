@@ -134,7 +134,7 @@ export function ScanAdjustmentForm({ label, exclude, enabled, attempts, scope, c
         <textarea name="reason" required rows={3} className={historyFieldClass} />
       </label>
     </fieldset>
-    <p className="text-xs text-slate-600">履歴のみ更新します。メールは送信されません。</p>
+    <p className="text-xs text-slate-600">履歴だけを更新します。新たにメールは送信しません。送信待ちのメールの内容や送信予定は変わりません。</p>
     {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
     <button type="submit" className={historyButtonClass} hidden={!enabled && !attempt} disabled={saving || (!enabled && !retry)}>
       {saving ? '保存中…' : retry ? '保存を再試行' : label}

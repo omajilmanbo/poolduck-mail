@@ -11,7 +11,7 @@ export const auditActionLabels = new Map([
   ['scan.action_code.denied', '入退室コードの拒否'],
   ['scan.idempotency_key.denied', 'スキャン申請の識別エラー'],
   ['scan.unmapped', '利用者に一致しないスキャン'],
-  ['scan.adjustment.created', '入退室記録の修正・追加'],
+  ['scan.adjustment.created', '入退室記録の訂正・手動登録'],
   ['scan.export', 'スキャン履歴の出力'],
   ['mail.send', 'メール送信'],
   ['mail.delivery.unknown', 'メールの配信結果が不明'],
@@ -51,7 +51,7 @@ export const auditActionLabels = new Map([
   ['authorization.denied', '権限不足による操作の拒否'],
   ['authorization.location.denied', '拠点へのアクセス拒否'],
   ['authorization.mail_job.denied', 'メール送信処理へのアクセス拒否'],
-  ['authorization.user_management.denied', 'ユーザー管理操作の拒否'],
+  ['authorization.user_management.denied', 'アカウント管理操作の拒否'],
   ['authorization.operator_location_assignment.denied', 'オペレーターの拠点権限変更の拒否'],
   ['subscription.scan.denied', '契約によるスキャン制限'],
   ['subscription.mail_send.denied', '契約によるメール送信制限'],
@@ -80,7 +80,7 @@ export const auditResultLabels = new Map([
 const resourceLabels = new Map([
   ['user', 'ユーザー'], ['session', 'ログイン状態'], ['route', 'アクセス権限'],
   ['location', '拠点'], ['person_mapping', '利用者'], ['operator_location_assignment', '拠点権限'],
-  ['scan_event', 'スキャン履歴'], ['scan_adjustment', '入退室記録の修正・追加'],
+  ['scan_event', 'スキャン履歴'], ['scan_adjustment', '入退室記録の訂正・手動登録'],
   ['mail_job', 'メール送信'], ['bulk_mail_batch', '一斉メール'],
   ['subscription', '契約'], ['audit_log', '操作履歴'],
 ]);
@@ -111,9 +111,9 @@ const reasonLabels = new Map([
 ]);
 
 const detailLabels = new Map([
-  ['entry', '入室'], ['exit', '退室'], ['replace_action', '入退室区分の修正'],
-  ['insert_missing_action', '入退室記録の追加'], ['tenant_manager', '管理者'], ['operator', 'オペレーター'],
-  ['trial', '試用中'], ['active', '有効'], ['expired', '期限切れ'], ['suspended', '一時停止中'],
+  ['entry', '入室'], ['exit', '退室'], ['replace_action', '入退室区分の訂正'],
+  ['insert_missing_action', '入退室の手動登録'], ['tenant_manager', '管理者'], ['operator', 'オペレーター'],
+  ['trial', 'トライアル中'], ['active', '有効'], ['expired', '期限切れ'], ['suspended', '一時停止中'],
 ]);
 
 const countLabels = new Map([
@@ -123,7 +123,7 @@ const countLabels = new Map([
 ]);
 
 // Only render known business values. Even sanitized metadata may contain internal identifiers.
-export function auditSummary(metadata: unknown) {
+export function auditSummary(metadata: unknown, resourceType?: string) {
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return '—';
   const data = metadata as Record<string, unknown>;
   const parts: string[] = [];
@@ -133,8 +133,14 @@ export function auditSummary(metadata: unknown) {
   if (typeof data.action === 'string') parts.push(detailLabels.get(data.action) ?? auditActionLabel(data.action));
   if (typeof data.result === 'string') parts.push(auditResultLabels.get(data.result) ?? '結果不明');
   if (typeof data.resource_type === 'string') parts.push(auditResourceLabel(data.resource_type, ''));
-  for (const value of [data.kind, data.role, data.status]) {
+  for (const value of [data.kind, data.role]) {
     if (typeof value === 'string') parts.push(detailLabels.get(value) ?? '不明');
+  }
+  if (typeof data.status === 'string') {
+    const subscription = (resourceType ?? data.resource_type) === 'subscription';
+    if (subscription && data.status === 'active') parts.push('契約中');
+    else if (subscription && data.status === 'suspended') parts.push('利用停止中');
+    else parts.push(detailLabels.get(data.status) ?? '不明');
   }
   if (typeof data.reason === 'string') parts.push(reasonLabels.get(data.reason) ?? '理由不明');
   for (const [key, label] of countLabels) {

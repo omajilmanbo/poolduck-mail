@@ -172,6 +172,12 @@ function licenseStatusLabel(status?: string) {
   }
 }
 
+function repeatedScanHint(action: ScanAction | null) {
+  if (action === 'entry') return '退室のスキャン漏れや、コードの取り違えがないかご確認ください。';
+  if (action === 'exit') return '入室のスキャン漏れや、コードの取り違えがないかご確認ください。';
+  return 'スキャン漏れや、コードの取り違えがないかご確認ください。';
+}
+
 // The history API supplies these reasons as text, without a separate error code.
 function mailFailureLabel(message?: string | null) {
   const quota = 'メールの送信数または送信頻度が上限に達しました。';
@@ -274,7 +280,7 @@ export default function HomePage() {
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
   const [historyPollAttempts, setHistoryPollAttempts] = useState(0);
   const [cancelingScanEventId, setCancelingScanEventId] = useState('');
-  const [clockTick, setClockTick] = useState(0);
+  const [, setClockTick] = useState(0);
   const workspaceRequestId = useRef(0);
   const historyRequestId = useRef(0);
   const peopleRequestId = useRef(0);
@@ -831,7 +837,7 @@ export default function HomePage() {
   const reviewPanel = locationBlocked && <div className="flex flex-wrap items-center justify-between gap-2 p-4">
     {locationReview?.status === 'checking' ? <p role="status" className="text-sm">拠点の権限を再確認しています…</p> : <>
       <p role="alert" className="text-sm text-red-700">{locationReview?.status === 'denied'
-        ? `この拠点の${historyTab === 'manual' ? '補記履歴' : 'スキャン履歴'}を閲覧する権限がありません。` : '現在、拠点の権限を確認できません。'}</p>
+        ? `この拠点の${historyTab === 'manual' ? '手動登録の履歴' : 'スキャン履歴'}を閲覧する権限がありません。` : '現在、拠点の権限を確認できません。'}</p>
       <button type="button" className={historyButtonClass} onClick={() => void verifyLocation(token, selectedLocationId)}>拠点の権限を再確認</button>
     </>}
   </div>;
@@ -861,7 +867,7 @@ export default function HomePage() {
             )}
             {user?.role === 'tenant_manager' ? (
               <>
-                <a href="/users" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">ユーザー管理</a>
+                <a href="/users" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">アカウント管理</a>
                 <a href="/locations" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">拠点管理</a>
                 <a href="/audit" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">操作履歴</a>
               </>
@@ -924,7 +930,7 @@ export default function HomePage() {
               >
                 {locations.map((location) => (
                   <option key={location.location_id} value={location.location_id}>
-                    {location.location_name} / {location.location_code}{location.is_active ? '' : '（無効）'}
+                    {location.location_name} / {location.location_code}{location.is_active ? '' : '（停止中）'}
                   </option>
                 ))}
               </select>
@@ -994,10 +1000,10 @@ export default function HomePage() {
                 {`${user?.role === 'tenant_manager' ? '運営窓口' : '管理者'}にお問い合わせください。`}
               </p>
             ) : null}
-            {selectedLocation && !selectedLocation.is_active && <p className="mt-3 text-sm text-slate-600">この拠点は無効です。履歴は閲覧できます。</p>}
+            {selectedLocation && !selectedLocation.is_active && <p className="mt-3 text-sm text-slate-600">この拠点は現在、利用停止中です。履歴は閲覧できます。</p>}
             {scanWarning && (
               <p role="status" className="mt-3 text-sm text-amber-800">
-                {scanActionLabel(scanWarning.action)}を記録しました。前回と同じ区分です。入退室コードを確認してください。
+                {scanActionLabel(scanWarning.action)}を記録しました。前回と同じ区分です。{repeatedScanHint(scanWarning.action)}
               </p>
             )}
           </form>
@@ -1015,7 +1021,7 @@ export default function HomePage() {
                   setDetailId('');
                   setHistoryTab(next);
                   document.getElementById(`history-tab-${next}`)?.focus();
-                }}>{tab === 'device' ? '端末スキャン' : 'スキャン漏れの補記'}</button>)}
+                }}>{tab === 'device' ? '端末スキャン' : '入退室の手動登録'}</button>)}
             </div>
             <div id="history-panel-manual" role="tabpanel" aria-labelledby="history-tab-manual" hidden={historyTab !== 'manual'}>
               {historyTab === 'manual' && (locationBlocked ? reviewPanel : <MissingScanHistory key={`${selectedLocationId}:${user?.role}`} api={api} token={token}
@@ -1126,8 +1132,12 @@ export default function HomePage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {visibleRecords.map((record) => (
-                    <tr key={record.scanEventId}>
+                  {visibleRecords.map((record) => {
+                    const remaining = record.status === 'waiting'
+                      ? cancellationSecondsRemaining(record.cancelUntil, record.serverOffsetMs) : 0;
+                    const canceling = cancelingScanEventId === record.scanEventId;
+                    const showCountdown = record.canCancel && remaining > 0 && !canceling;
+                    return <tr key={record.scanEventId}>
                       <td className="break-words border-t border-slate-100 px-4 py-3">{record.personName}</td>
                       <td className="border-t border-slate-100 break-all px-4 py-3 font-mono text-xs">{record.scanCode}</td>
                       <td className="whitespace-normal break-words border-t border-slate-100 px-2 py-3">
@@ -1149,9 +1159,12 @@ export default function HomePage() {
                         </div>
                         {record.sameActionWarning && (
                           <div className="mt-2 text-xs text-amber-800">
-                            <p>{scanActionLabel(record.effectiveAction ?? record.action)}が続いています。スキャン漏れやコードの間違いがないか確認してください。</p>
+                            <p>{record.effectiveAction === 'entry' || record.effectiveAction === 'exit'
+                              ? `${scanActionLabel(record.effectiveAction)}が続けて記録されました。`
+                              : '前回の記録をご確認ください。'}</p>
                             <details>
-                              <summary className="cursor-pointer">{record.sameActionWarning.previous_adjustment_id ? '前回の記録（補記）' : '前回のスキャン'}</summary>
+                              <summary className="cursor-pointer">{record.sameActionWarning.previous_adjustment_id ? '前回の記録（手動登録）' : '前回のスキャン'}</summary>
+                              <p>{repeatedScanHint(record.effectiveAction)}</p>
                               <time dateTime={record.sameActionWarning.previous_received_at}>
                                 {formatDateTime(record.sameActionWarning.previous_received_at)}
                               </time>
@@ -1171,39 +1184,33 @@ export default function HomePage() {
                                 : 'bg-amber-100 text-amber-800'
                           }`}
                         >
-                          {mailStatusLabel(record.status)}
+                          {mailStatusLabel(record.status)}{showCountdown && '（取消期間中）'}
                         </span>
                         {record.failureMessage ? (
                           <p className="mt-1 max-w-md break-words text-xs text-slate-500">{record.failureMessage}</p>
                         ) : null}
                         <div className="mt-2 flex flex-wrap gap-2">
                           <button type="button" className={historyButtonClass} onClick={() => setDetailId(record.scanEventId)}>スキャンの詳細を表示</button>
-                          {record.status === 'waiting' ? (() => {
-                            const remaining = cancellationSecondsRemaining(
-                              record.cancelUntil,
-                              record.serverOffsetMs,
-                            );
-                            void clockTick;
-                            return (
-                              <button
-                                type="button"
-                                data-testid="scan-cancel"
-                                disabled={!record.canCancel || remaining <= 0 || cancelingScanEventId === record.scanEventId}
-                                onClick={() => void handleCancel(record)}
-                                className="rounded-md border border-red-300 bg-white px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-400"
-                              >
-                                {cancelingScanEventId === record.scanEventId
-                                  ? 'キャンセル中…'
-                                  : remaining > 0
-                                    ? `送信をキャンセル（残り${remaining}秒）`
-                                    : 'キャンセル期限終了'}
-                              </button>
-                            );
-                          })() : null}
+                          {record.status === 'waiting' && (
+                            <button
+                              type="button"
+                              data-testid="scan-cancel"
+                              disabled={!showCountdown}
+                              onClick={() => void handleCancel(record)}
+                              className="rounded-md border border-red-300 bg-white px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-400"
+                            >
+                              {canceling ? '取り消し中…' : showCountdown ? (
+                                <>
+                                  スキャンと送信を取り消す
+                                  <span className="block whitespace-nowrap font-semibold tabular-nums">（残り{remaining}秒）</span>
+                                </>
+                              ) : remaining > 0 ? '取り消し不可' : '取消期間終了'}
+                            </button>
+                          )}
                         </div>
                       </td>
-                    </tr>
-                  ))}
+                    </tr>;
+                  })}
                   {!visibleRecords.length && !historyError ? (
                     <tr>
                       <td colSpan={5} className="px-4 py-8 text-sm text-slate-500">
