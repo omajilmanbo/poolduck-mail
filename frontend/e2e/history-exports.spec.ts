@@ -50,7 +50,7 @@ test('keeps a long organization name beside the brand without displacing the gui
     role: 'tenant_manager', email: 'synthetic@example.local', tenant_name: name,
   } } }));
   await page.goto('/');
-  const header = page.getByRole('banner');
+  const header = page.getByRole('main').locator('header');
   const brand = header.getByText('Poolduck Mail', { exact: true });
   const organization = header.getByText(name, { exact: true });
   const guide = header.getByRole('link', { name: '利用ガイド' });
