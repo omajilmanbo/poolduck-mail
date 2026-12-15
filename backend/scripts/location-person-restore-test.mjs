@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import argon2 from 'argon2';
 import { Client } from 'pg';
 import request from 'supertest';
+import { deletionDaysRemaining } from '../../frontend/src/deletion.ts';
 
 assert(['test', 'local'].includes(process.env.APP_ENV), 'Local/CI only');
 const databaseUrl = new URL(process.env.DATABASE_URL);
@@ -16,7 +17,7 @@ assert(['', '?schema=public'].includes(databaseUrl.search), 'Only the public tes
 databaseUrl.search = '';
 databaseUrl.pathname = '/postgres';
 const admin = new Client({ connectionString: databaseUrl.href });
-const database = 'restore_' + randomUUID().replaceAll('-', '');
+const retentionMs = 14 * 86_400_000;
 
 // Keep the fixture's key-share lock until PostgreSQL has actually observed the restore
 // waiting before the cutoff and measured a time after it. The observer never changes the row.
@@ -51,10 +52,25 @@ async function observeWaitAndRelease(reader, deadline) {
 
 await admin.connect();
 try {
-  await admin.query(`CREATE DATABASE "${database}"`);
-  databaseUrl.pathname = '/' + database;
+  for (const zone of ['UTC', 'Asia/Tokyo']) {
+    const database = 'restore_' + randomUUID().replaceAll('-', '');
+    await admin.query(`CREATE DATABASE "${database}"`);
+    try {
+      await admin.query(`ALTER DATABASE "${database}" SET TimeZone TO '${zone}'`);
+      databaseUrl.pathname = '/' + database;
+      await verifyRestore(zone);
+    } finally {
+      await admin.query(`DROP DATABASE "${database}"`);
+    }
+  }
+} finally {
+  await admin.end();
+}
+
+async function verifyRestore(zone) {
   Object.assign(process.env, {
     DATABASE_URL: databaseUrl.href, APP_ENV: 'test', NODE_ENV: 'test', MAIL_PROVIDER: 'mock',
+    REAL_MAIL_SEND_ENABLED: 'false',
     JWT_SECRET: 'synthetic-restore-test-secret',
   });
   const backend = fileURLToPath(new URL('../', import.meta.url));
@@ -70,6 +86,17 @@ try {
     await app.init();
     const db = app.get(PrismaService);
     const send = mock.method(app.get(MAIL_PROVIDER_TOKEN), 'send');
+    const [session] = await db.$queryRaw`SELECT current_setting('TimeZone') AS zone`;
+    assert.equal(session.zone, zone);
+    console.log('Restore session:', zone);
+
+    // Epoch milliseconds provide an independent reference for timestamp decoding.
+    async function databaseMs() {
+      const [clock] = await db.$queryRaw`
+        SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::float8 AS ms
+      `;
+      return clock.ms;
+    }
 
     // Evaluate the predicate used by both UPDATEs with exact UTC instants in PostgreSQL.
     const boundary = await db.$queryRaw`
@@ -117,7 +144,24 @@ try {
     const locationPath = '/api/locations/' + location.locationCode;
     const personPath = locationPath + '/people/' + person.personCode;
 
-    await manager.agent.post(personPath + '/delete').expect(201);
+    async function verifySchedule(route, listPath, model, id) {
+      const before = await databaseMs();
+      const { body } = await manager.agent.post(route + '/delete').expect(201);
+      const after = await databaseMs();
+      const saved = await model.findUniqueOrThrow({ where: { id } });
+      const deletedMs = saved.deletedAt.getTime();
+      assert(deletedMs >= before && deletedMs <= after, 'Deletion must use the current UTC instant');
+      assert.equal(saved.purgeAfter.getTime() - deletedMs, retentionMs);
+      const list = await manager.agent.get(listPath + '?include_deleted=true').expect(200);
+      assert.equal(list.body.length, 1);
+      for (const response of [body, list.body[0]]) {
+        assert.equal(response.deleted_at, saved.deletedAt.toISOString());
+        assert.equal(response.purge_after, saved.purgeAfter.toISOString());
+        assert.equal(deletionDaysRemaining(response.purge_after, after), 14);
+      }
+    }
+
+    await verifySchedule(personPath, locationPath + '/people', db.personMapping, person.id);
     for (const denied of [operator, foreign]) {
       const result = await denied.agent.post(personPath + '/restore').expect(404);
       assert.equal(result.body.code, 'LOCATION_NOT_FOUND');
@@ -125,7 +169,7 @@ try {
     await db.operatorLocationAssignment.create({ data: {
       tenantId: tenant.id, operatorId: operator.user.id, locationId: location.id,
     } });
-    await manager.agent.post(locationPath + '/delete').expect(201);
+    await verifySchedule(locationPath, '/api/locations', db.location, location.id);
     await operator.agent.post(locationPath + '/restore').expect(403);
     assert.equal((await foreign.agent.post(locationPath + '/restore').expect(404)).body.code, 'LOCATION_NOT_FOUND');
     assert.equal((await operator.agent.post(personPath + '/restore').expect(404)).body.code, 'LOCATION_NOT_FOUND');
@@ -159,16 +203,22 @@ try {
 
       if (type === 'location') await actor.agent.post(route + '/reactivate').expect(201);
       await actor.agent.post(route + '/delete').expect(201);
+      // A shifted purge clock would destroy a valid UTC row during its last nine hours.
+      const future = new Date((await databaseMs()) + 3_600_000);
+      const pending = await model.update({ where, data: {
+        deletedAt: new Date(future.getTime() - retentionMs), purgeAfter: future,
+      } });
+      await app.get(DeletionPurgeService).processDueDeletions();
+      assert.deepEqual(await model.findUniqueOrThrow({ where }), pending);
+
       const reader = new Client({ connectionString: databaseUrl.href });
       await reader.connect();
       let expired;
       let timing;
       try {
-        const [window] = await db.$queryRaw`
-          SELECT date_trunc('milliseconds', clock_timestamp()) + interval '2 seconds' AS deadline
-        `;
+        const deadline = new Date((await databaseMs()) + 2_000);
         expired = await model.update({ where, data: {
-          deletedAt: new Date(window.deadline.getTime() - 14 * 86_400_000), purgeAfter: window.deadline,
+          deletedAt: new Date(deadline.getTime() - retentionMs), purgeAfter: deadline,
         } });
         assert.equal(expired.status, 'pending_delete');
         assert.equal(expired.deletedFromStatus, type === 'location' ? 'active' : 'inactive');
@@ -179,7 +229,7 @@ try {
         assert.equal((await reader.query(fixtureRead, [tenant.id, row.id])).rowCount, 1);
         const [response, observed] = await Promise.all([
           actor.agent.post(route + '/restore'),
-          observeWaitAndRelease(reader, window.deadline),
+          observeWaitAndRelease(reader, deadline),
         ]);
         assert.equal(response.status, 409);
         assert.equal(response.body.code, 'DELETION_RESTORE_EXPIRED');
@@ -222,11 +272,8 @@ try {
     assert.deepEqual(await db.mailJob.findMany(), [historicalMail]);
     assert.equal(await db.mailDeliveryAttempt.count(), 0);
     assert.equal(send.mock.callCount(), 0);
-    console.log('Restore SQL boundaries, authorized API, denials, audits, tombstones and zero mail effects passed.');
+    console.log(zone, '336h, 14 days in UI, restore boundaries, access, audits, purge timing and zero mail effects passed.');
   } finally {
     await app.close();
   }
-} finally {
-  await admin.query(`DROP DATABASE IF EXISTS "${database}"`);
-  await admin.end();
 }
