@@ -119,7 +119,7 @@ describe('users page', () => {
     fireEvent.change(screen.getByTestId('create-user-password'), {
       target: { value: 'abc12345' },
     });
-    fireEvent.click(screen.getByTestId('create-user-submit'));
+    fireEvent.click(screen.getByRole('button', { name: 'アカウントを追加' }));
 
     expect((await screen.findByRole('status')).textContent).toBe('オペレーターを追加しました。');
     const createCall = fetchMock.mock.calls.find(

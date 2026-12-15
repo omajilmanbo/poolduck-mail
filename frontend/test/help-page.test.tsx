@@ -44,6 +44,28 @@ describe('HTML user guide', () => {
     expect(container.querySelector('[href*="/platform"]')).toBeNull();
   });
 
+  it('guides administrators through setup before daily work and keeps existing chapter links', () => {
+    render(<HelpPage />);
+    const contents = screen.getByRole('navigation', { name: '利用ガイドの目次' });
+    const chapters = screen.getAllByRole('region');
+    const ids = [
+      'login', 'roles', 'people', 'scan', 'history', 'adjustments', 'history-export',
+      'mail-status', 'bulk-mail', 'audit', 'subscription', 'faq',
+    ];
+    expect(Array.from(contents.querySelectorAll('a'), link => link.hash)).toEqual(ids.map(id => `#${id}`));
+    expect(chapters.map(chapter => chapter.id)).toEqual(ids);
+
+    const [locations, accounts, people, scan] = chapters;
+    expect(locations.textContent).toMatch(/管理者はメールアドレス.*オペレーターはユーザー名または登録済みのメールアドレス/);
+    expect(locations.textContent).toMatch(/初回ログインと最初の拠点の登録.*「変更して再ログイン」.*「拠点管理」.*「拠点名」.*「拠点を追加」.*「有効」.*「ホームに戻る」/);
+    expect(accounts.textContent).toMatch(/オペレーターの追加と担当拠点の設定.*「アカウント管理」.*「ユーザー名」.*「メールアドレス（任意）」.*「初期パスワード」.*「アカウントを追加」/);
+    expect(accounts.textContent).toMatch(/「アカウントを追加」.*「拠点を設定」.*チェック.*「アクセス権を保存」.*「拠点のアクセス権」/);
+    expect(people.textContent).toMatch(/「利用者管理」.*「追加」.*「入退室コードを表示」.*「閉じる」.*「ホームに戻る」/);
+    expect(scan.textContent).toContain('「スキャンを登録」');
+    expect(screen.getByText(/担当拠点.*オペレーター.*初期設定を省略/)).toBeTruthy();
+    expect(screen.getByText(/作業を終えるとき.*「ログアウト」/)).toBeTruthy();
+  });
+
   it('uses Japanese for the guide, accessible labels and metadata without exposing implementation terms', () => {
     const { container } = render(<HelpPage />);
     expect(metadata.title).toBe('利用ガイド | Poolduck Mail');

@@ -95,7 +95,7 @@ export class AuthService {
       where: tenantCode
         ? { tenantCode }
         : { id: dto.tenant_id as string },
-      select: { id: true, tenantCode: true, status: true },
+      select: { id: true, tenantCode: true, name: true, status: true },
     });
     const user = identity
       ? await this.prisma.user.findFirst({
@@ -192,7 +192,7 @@ export class AuthService {
     return {
       ...tokens,
       expiresIn: this.accessTtlSeconds(),
-      user: this.toUserResponse({ ...user, tenantCode: tenant.tenantCode }),
+      user: this.toUserResponse(user, tenant),
     };
   }
 
@@ -226,7 +226,7 @@ export class AuthService {
             role: true,
             status: true,
             mustChangePassword: true,
-            tenant: { select: { tenantCode: true, status: true } },
+            tenant: { select: { tenantCode: true, name: true, status: true } },
           },
         },
       },
@@ -262,10 +262,7 @@ export class AuthService {
     return {
       ...tokens,
       expiresIn: this.accessTtlSeconds(),
-      user: this.toUserResponse({
-        ...session.user,
-        tenantCode: session.user.tenant.tenantCode,
-      }),
+      user: this.toUserResponse(session.user, session.user.tenant),
     };
   }
 
@@ -371,7 +368,7 @@ export class AuthService {
         role: true,
         status: true,
         mustChangePassword: true,
-        tenant: { select: { tenantCode: true, status: true } },
+        tenant: { select: { tenantCode: true, name: true, status: true } },
       },
     });
 
@@ -386,10 +383,7 @@ export class AuthService {
       throw this.disabledUser();
     }
 
-    return this.toUserResponse({
-      ...user,
-      tenantCode: user.tenant?.tenantCode ?? '',
-    });
+    return this.toUserResponse(user, user.tenant);
   }
 
   private async verifyPassword(passwordHash: string, password: string) {
@@ -550,16 +544,16 @@ export class AuthService {
   private toUserResponse(user: {
     id: string;
     tenantId: string;
-    tenantCode: string;
     username: string | null;
     email: string | null;
     role: string;
     mustChangePassword: boolean;
-  }): AuthenticatedUserResponse {
+  }, tenant: { tenantCode: string; name: string }): AuthenticatedUserResponse {
     return {
       user_id: user.id,
       tenant_id: user.tenantId,
-      tenant_code: user.tenantCode,
+      tenant_code: tenant.tenantCode,
+      tenant_name: tenant.name,
       username: user.username,
       email: user.email,
       role: user.role,
@@ -573,6 +567,7 @@ export class AuthService {
     return {
       user_id: user.user_id,
       tenant_code: user.tenant_code ?? '',
+      tenant_name: user.tenant_name ?? '',
       username: user.username,
       email: user.email,
       role: user.role,

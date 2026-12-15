@@ -43,6 +43,38 @@ async function mockWorkspace(page: Page, role = 'tenant_manager') {
   });
 }
 
+test('keeps a long organization name beside the brand without displacing the guide or navigation', async ({ page }) => {
+  const name = '合成テスト校 ' + 'NorthEdge'.repeat(24);
+  await mockWorkspace(page);
+  await page.route('**/api/auth/me', route => route.fulfill({ json: { user: {
+    role: 'tenant_manager', email: 'synthetic@example.local', tenant_name: name,
+  } } }));
+  await page.goto('/');
+  const header = page.getByRole('main').locator('header');
+  const brand = header.getByText('Poolduck Mail', { exact: true });
+  const organization = header.getByText(name, { exact: true });
+  const guide = header.getByRole('link', { name: '利用ガイド' });
+  await expect(organization).toHaveAttribute('title', name);
+  await expect(organization).toHaveCSS('text-transform', 'none');
+  await expect(guide).toHaveAttribute('href', '/help');
+  await expect(guide).toHaveAttribute('target', '_blank');
+  for (const width of [1280, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    const product = (await brand.boundingBox())!;
+    const tenant = (await organization.boundingBox())!;
+    expect(tenant.width).toBeGreaterThan(0);
+    expect(tenant.x).toBeGreaterThanOrEqual(product.x + product.width);
+    expect(tenant.y).toBeLessThan(product.y + product.height);
+    expect(tenant.x + tenant.width).toBeLessThanOrEqual(width);
+    await expect(organization).toHaveCSS('text-overflow', 'ellipsis');
+    expect(await organization.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
+    expect(await header.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await expect(header.getByRole('button', { name: 'ログアウト' })).toBeVisible();
+    await guide.focus();
+    await expect(guide).toBeFocused();
+  }
+});
+
 const exports = [
   {
     label: 'スキャン',

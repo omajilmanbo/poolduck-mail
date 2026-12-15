@@ -28,6 +28,70 @@ describe('history workspace', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each(['operator', 'tenant_manager'] as const)('restores the organization for %s and removes it on logout', async role => {
+    const workspace = createWorkspaceFetch({ items: [], next_cursor: null }, { role });
+    const name = '合成テスト校 NorthEdge' + 'MixedCase'.repeat(20);
+    vi.stubGlobal('fetch', (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/auth/me')) return jsonResponse({ user: { role, tenant_name: name } });
+      if (url.endsWith('/api/auth/logout')) return jsonResponse({ status: 'ok' });
+      return workspace(input);
+    });
+    const view = render(<HomePage />);
+    expect(screen.queryByText(name)).toBeNull();
+    const header = await screen.findByRole('banner');
+    expect(within(header).getByText('Poolduck Mail').nextElementSibling?.textContent).toBe(name);
+    const organization = within(header).getByText(name);
+    expect(organization.title).toBe(name);
+    expect(organization.closest('.uppercase')).toBeNull();
+    expect(organization.classList.contains('truncate')).toBe(true);
+    view.unmount();
+    render(<HomePage />);
+    await screen.findByText(name);
+    fireEvent.click(screen.getByRole('button', { name: 'ログアウト' }));
+    await screen.findByTestId('login-submit');
+    expect(document.body.textContent).not.toContain(name);
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(0);
+  });
+
+  it.each([undefined, '', '   '])('omits an unavailable organization (%j) without a code fallback', async tenant_name => {
+    const workspace = createWorkspaceFetch({ items: [], next_cursor: null });
+    vi.stubGlobal('fetch', (input: RequestInfo | URL) => String(input).endsWith('/api/auth/me')
+      ? jsonResponse({ user: { role: 'operator', tenant_code: '10CA000001', tenant_name } })
+      : workspace(input));
+    render(<HomePage />);
+    const header = await screen.findByRole('banner');
+    expect(within(header).getByText('Poolduck Mail').nextElementSibling).toBeNull();
+    expect(header.textContent).not.toContain('10CA000001');
+  });
+
+  it.each(['success', 'failure'])('ignores late identity restoration (%s) after an explicit login', async result => {
+    let resolve!: (value: Response) => void;
+    const pending = new Promise<Response>(done => { resolve = done; });
+    const workspace = createWorkspaceFetch({ items: [], next_cursor: null });
+    vi.stubGlobal('fetch', (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/auth/me')) return pending;
+      if (url.endsWith('/api/auth/login')) return jsonResponse({ user: {
+        role: 'operator', username: 'synthetic', tenant_name: '合成校 NewOrg',
+      } });
+      return workspace(input);
+    });
+    render(<HomePage />);
+    fireEvent.change(screen.getByTestId('tenant-code-input'), { target: { value: '10CA000002' } });
+    fireEvent.change(screen.getByTestId('identifier-input'), { target: { value: 'synthetic' } });
+    fireEvent.change(screen.getByTestId('password-input'), { target: { value: 'local-fixture' } });
+    fireEvent.click(screen.getByTestId('login-submit'));
+    await screen.findByText('合成校 NewOrg');
+    await act(async () => {
+      resolve(jsonResponse({ user: { role: 'tenant_manager', tenant_name: '合成校 OldOrg' } }, result === 'success' ? 200 : 403));
+    });
+    expect(screen.getByText('合成校 NewOrg')).toBeTruthy();
+    expect(screen.queryByText('合成校 OldOrg')).toBeNull();
+    expect(screen.queryByRole('link', { name: 'アカウント管理' })).toBeNull();
+  });
+
   it.each(['operator', 'tenant_manager'] as const)('opens bulk mail independently of the scan location for %s', async (role) => {
     vi.stubGlobal('fetch', createWorkspaceFetch({ items: [], next_cursor: null }, {
       role, getBulkAvailability: () => jsonResponse({ available: true }),
@@ -83,20 +147,25 @@ describe('history workspace', () => {
     const workspace = createWorkspaceFetch({ items: [], next_cursor: null }, { getBulkAvailability: capability });
     vi.stubGlobal('fetch', (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url.endsWith('/api/auth/me')) return jsonResponse({ user: { role: 'operator', tenant_name: '合成校 Alpha' } });
       if (url.endsWith('/api/auth/logout')) return jsonResponse({ status: 'ok' });
       if (url.endsWith('/api/auth/login')) return jsonResponse({ user: {
+        tenant_name: '合成校 Beta',
         user_id: 'operator-b', tenant_code: '10CA000002', username: 'synthetic-b', role: 'operator',
       } });
       return workspace(input);
     });
     render(<HomePage />);
     await waitFor(() => expect(capability).toHaveBeenCalledTimes(1));
+    expect(screen.getByText('合成校 Alpha')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'ログアウト' }));
     fireEvent.change(await screen.findByTestId('tenant-code-input'), { target: { value: '10CA000002' } });
     fireEvent.change(screen.getByTestId('identifier-input'), { target: { value: 'synthetic-b' } });
     fireEvent.change(screen.getByTestId('password-input'), { target: { value: 'local-fixture' } });
     fireEvent.click(screen.getByTestId('login-submit'));
     await waitFor(() => expect(capability).toHaveBeenCalledTimes(2));
+    expect(screen.getByText('合成校 Beta')).toBeTruthy();
+    expect(screen.queryByText('合成校 Alpha')).toBeNull();
     await act(async () => { finish(jsonResponse({ available: true })); });
     expect(screen.queryByRole('link', { name: '一斉メール' })).toBeNull();
     expect(screen.getByTestId('license-status').textContent).toBe('契約中');
@@ -302,14 +371,14 @@ describe('history workspace', () => {
   });
 
   it('keeps login labels and rejected credentials free of server details', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ code: 'LOGIN_FAILED', message: '内部错误 tenant_code' }, 401)));
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ code: 'LOGIN_FAILED', message: '内部错误 tenant_code', user: { tenant_name: '合成校 Denied' } }, 401)));
     render(<HomePage />);
     fireEvent.change(screen.getByLabelText('テナントコード'), { target: { value: '10CA000001' } });
     fireEvent.change(screen.getByLabelText('ユーザー名またはメールアドレス'), { target: { value: 'synthetic' } });
     fireEvent.change(screen.getByLabelText('パスワード'), { target: { value: 'synthetic' } });
     fireEvent.click(screen.getByRole('button', { name: 'ログイン' }));
     await screen.findByText('ログインできませんでした。テナントコードとログイン情報を確認してください。');
-    expect(document.body.textContent).not.toMatch(/内部错误|tenant_code|password|LOGIN_FAILED|localhost|sandbox/);
+    expect(document.body.textContent).not.toMatch(/内部错误|tenant_code|password|LOGIN_FAILED|localhost|sandbox|合成校 Denied/);
   });
 
   it.each([

@@ -47,6 +47,7 @@ function getExportDateError({ createdFrom, createdTo }: HistoryFilters) {
 }
 
 type UserSummary = {
+  tenant_name?: string;
   username: string | null;
   email: string | null;
   role: string;
@@ -281,6 +282,7 @@ export default function HomePage() {
   const [historyPollAttempts, setHistoryPollAttempts] = useState(0);
   const [cancelingScanEventId, setCancelingScanEventId] = useState('');
   const [, setClockTick] = useState(0);
+  const identityRequestId = useRef(0);
   const workspaceRequestId = useRef(0);
   const historyRequestId = useRef(0);
   const peopleRequestId = useRef(0);
@@ -343,6 +345,8 @@ export default function HomePage() {
 
   const clearSession = useCallback(
     (message?: string) => {
+      identityRequestId.current += 1;
+      setLoginLoading(false);
       workspaceRequestId.current += 1;
       scanScope.current += 1;
       setWorkspaceLoading(false);
@@ -494,17 +498,23 @@ export default function HomePage() {
   );
 
   useEffect(() => {
+    const requestId = ++identityRequestId.current;
     setLoginFormReady(true);
     api.getMe().then((response) => {
+      if (requestId !== identityRequestId.current) return;
       const session = 'cookie-session';
       setToken(session);
       setUser({
+        tenant_name: response.user.tenant_name?.trim(),
         username: response.user.username,
         email: response.user.email,
         role: response.user.role,
       });
       void loadWorkspace(session);
-    }).catch(() => clearSession());
+    }).catch(() => {
+      if (requestId === identityRequestId.current) clearSession();
+    });
+    return () => { identityRequestId.current += 1; };
   }, [api, clearSession, loadWorkspace]);
 
   useEffect(() => {
@@ -591,6 +601,8 @@ export default function HomePage() {
 
   async function handleLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    // A manual login supersedes any pending session restoration.
+    const requestId = ++identityRequestId.current;
     setLoginLoading(true);
     setLoginError('');
 
@@ -600,6 +612,7 @@ export default function HomePage() {
         identifier: identifier.trim(),
         password,
       });
+      if (requestId !== identityRequestId.current) return;
       if (response.user.must_change_password) {
         setPassword('');
         window.location.assign('/change-password');
@@ -608,6 +621,7 @@ export default function HomePage() {
       const session = 'cookie-session';
       setToken(session);
       setUser({
+        tenant_name: response.user.tenant_name?.trim(),
         username: response.user.username,
         email: response.user.email,
         role: response.user.role,
@@ -615,9 +629,9 @@ export default function HomePage() {
       setPassword('');
       await loadWorkspace(session);
     } catch (error) {
-      setLoginError(getFriendlyError(error));
+      if (requestId === identityRequestId.current) setLoginError(getFriendlyError(error));
     } finally {
-      setLoginLoading(false);
+      if (requestId === identityRequestId.current) setLoginLoading(false);
     }
   }
 
@@ -846,16 +860,23 @@ export default function HomePage() {
     <main className="min-h-screen bg-stone-100 text-slate-950">
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-7xl flex-wrap items-end justify-between gap-4 px-6 py-4">
-          <div>
-            <p className="text-sm font-semibold uppercase tracking-wide text-emerald-700">Poolduck Mail</p>
-            <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div className="min-w-0 max-w-full">
+            <div className="flex min-w-0 items-baseline gap-3">
+              <p className="shrink-0 whitespace-nowrap text-lg font-semibold uppercase tracking-wide text-emerald-700">Poolduck Mail</p>
+              {user?.tenant_name && (
+                <span title={user.tenant_name} className="min-w-0 max-w-48 truncate text-sm font-medium text-slate-700">
+                  {user.tenant_name}
+                </span>
+              )}
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-2">
               <h1 className="text-2xl font-semibold">スキャン</h1>
-              <a href="/help" target="_blank" rel="noopener noreferrer" className="rounded-md border border-emerald-700 px-3 py-2 text-sm font-medium text-emerald-800 hover:bg-emerald-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700">
+              <a href="/help" target="_blank" rel="noopener noreferrer" className="rounded-md border border-emerald-700 px-2 py-0.5 text-xs font-medium leading-5 text-emerald-800 hover:bg-emerald-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700">
                 利用ガイド
               </a>
             </div>
           </div>
-          <div className="ml-auto flex flex-wrap items-center justify-end gap-3 text-sm">
+          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-3 text-sm">
             <span className="hidden min-w-0 break-all text-slate-500 sm:inline">
               {user?.username ?? user?.email ?? 'ログイン中'}
             </span>

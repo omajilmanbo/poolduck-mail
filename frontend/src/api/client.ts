@@ -13,6 +13,7 @@ export type LoginResponse = {
   user: {
     user_id: string;
     tenant_code: string;
+    tenant_name?: string;
     username: string | null;
     email: string | null;
     role: string;
