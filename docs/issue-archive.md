@@ -23,6 +23,7 @@ GitHub Issue 是 Scope、状态、验收标准和讨论记录的权威来源；�
 
 | Issue | 摘要 | 阶段备注 | 人工确认 |
 |---|---|---|---|
+| [#317](https://github.com/omajilmanbo/poolduck-mail/issues/317) | 将账号管理页的新增按钮统一为「アカウントを追加」，同步利用ガイド | 实施状态见 GitHub | 否 |
 | [#313](https://github.com/omajilmanbo/poolduck-mail/issues/313) | 为公开利用ガイド提供桌面吸顶侧栏、手机可收合目录和逐章返回链接 | 实施状态见 GitHub | 否 |
 | [#311](https://github.com/omajilmanbo/poolduck-mail/issues/311) | 明确扫码取消、订正与冲突结果，统一日语界面、状态和帮助文案 | 实施状态见 GitHub | 否 |
 | [#308](https://github.com/omajilmanbo/poolduck-mail/issues/308) | 登录平台控制台后可查阅日语运维手册，覆盖常用操作、风险提示和故障初查 | 实施状态见 GitHub | 否，沿用平台鉴权 |

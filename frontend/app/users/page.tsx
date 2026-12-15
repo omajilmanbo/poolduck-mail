@@ -353,7 +353,7 @@ export default function UsersPage() {
             disabled={busy}
             className="self-end rounded bg-emerald-700 px-4 py-2 text-white disabled:bg-slate-300"
           >
-            オペレーターを追加
+            アカウントを追加
           </button>
           <p className="text-xs text-slate-500 md:col-span-5">
             同じテナント内でユーザー名は重複できません。パスワードは英字と数字を両方含む8文字以上で設定してください。登録後、この画面でパスワードを再表示することはできません。
