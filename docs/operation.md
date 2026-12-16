@@ -97,7 +97,9 @@ Issue #116 的执行与恢复使用 [`docs/testing/staging-capacity-runbook.md`]
 
 发布前在隔离的本地 PostgreSQL 上，以合成数据执行 `npm run test:tenant-deletion-acceptance`、`npm run test:tenant-deletion-rollback` 和 #160–#164 的事务/调度脚本；确认平台 Session、重新验密、`active` 订阅拒绝、跨租户隔离、暂停后的扫码/发信阻断、恢复期限及原订阅状态、到期墓碑和历史不变。检查本次代码与迁移的评审记录、Staging 演练、告警路由及人工放行。测试结果记录在 `docs/testing/tenant-deletion-acceptance-2026-10-20.md`。
 
-Staging 仅在 `APP_ENV=staging` 且 `STAGING_TENANT_DELETE_ENABLED=true` 时允许物理删除。若事务失败，目标停留在 `staging_deleting`，订阅保持 `suspended`；先用内部 tenant UUID 核对状态及各关联表计数，修复故障后由平台管理员在同一环境重新验密、重试相同目标。只有接口返回 `deleted` 且目标数据为零、平台结果审计存在，才确认完成。网络结果未知时先刷新平台状态再重试。不得将状态改回 active、绕开门禁或手工部分删除。整租户删除没有恢复期，不得用旧快照恢复已删除租户。[灾备副本保留提案](backup-restore.md)不改变本流程。
+Staging 仅在 `APP_ENV=staging` 且 `STAGING_TENANT_DELETE_ENABLED=true` 时允许物理删除。若事务失败，目标停留在 `staging_deleting`，订阅保持 `suspended`；先用内部 tenant UUID 核对状态及各关联表计数，修复故障后由平台管理员在同一环境重新验密、重试相同目标。只有接口返回 `deleted` 且目标数据为零、平台结果审计存在，才确认完成。网络结果未知时先刷新平台状态再重试。不得将状态改回 active、绕开门禁或手工部分删除。整租户删除没有恢复期，不得用旧快照恢复已删除租户。
+
+按[灾备设计](backup-restore.md#删除与保留的边界)，仅持久 Staging 删除前已有的加密灾备副本可继续隔离。以原始快照时点核对到期时间，最长 7 天，删除和复制均不续期。到期逐项核实对象及旧版本已清除。在线删除成功审计不能代替独立的连续删除记录；缺证或关联数据未清除，禁止开放整个恢复目标。
 
 控制台“删除中”来自最近 10 分钟的开始审计，“删除失败”来自明确的失败审计；超过该窗口或缺少对应审计则显示“删除结果未确认”。这些是操作状态提示，不替代数据库残留核对。清理重试重新验密后写入新的开始审计，避免继续显示上一次失败。
 
