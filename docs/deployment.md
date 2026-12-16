@@ -163,6 +163,8 @@ Local/CI/Staging 合成验证，Production 会拒绝执行。
 
 ## 5. Staging 部署
 
+- Staging 若从备份恢复，按[删除核对步骤](backup-restore.md#staging-恢复前的删除核对)隔离清理。停写并核清在途事务后，补核独立删除记录至最终切换；出现断档、遗漏或残留，禁止切换和开放整个目标库。回退不得绕过此检查。
+
 ### #247 首次改密会话失效的发布与回退
 
 - 本项没有数据库迁移、环境变量或新 Secret；现有 `sessions` 表必须可读写。发布前备份，并在仅使用合成账号的本机数据库完成双会话、并发和撤销失败回滚验收。共享 Staging 的发布由 #225 统一执行，本节不是单独启用指令。
@@ -178,7 +180,7 @@ Local/CI/Staging 合成验证，Production 会拒绝执行。
 - 人工批准主机、合成数据库、完整 SHA 与维护窗口后，操作者或 Agent 通过 SSH 在已准备的 checkout 运行 [Staging 部署脚本](../deploy/staging/deploy.py)。先用 `release.py prepare` 准备候选的镜像对并单独记录清单摘要。脚本在完成数据库、邮件模式预检后，从归档按 ID 启动并复核运行版本。参数、分步接管与旧格式回滚见 [Staging 手册第 3 章](staging-manual.md)。
 - 验证订阅、权限、扫码链路
 - Staging 已采用与 Local 相同的容器组基线部署到 OCI 服务器，并通过 override 增加 Caddy HTTPS reverse proxy。
-- Staging 域名和证书由 ADR-012 / Issue #107 落地；备份策略、集中监控与正式 secrets store 仍由独立 Issue 跟进，当前 secrets 位于 VM 的仓库外 `.env`。
+- Staging 域名和证书由 ADR-012 / Issue #107 落地；[持久库备份与恢复设计](backup-restore.md)尚未启用，集中监控与正式 secrets store 仍由独立 Issue 跟进，当前 secrets 位于 VM 的仓库外 `.env`。
 - Staging 环境变量必须替换为 staging 专用值，不能直接复用 `.env.example` 中的示例 secrets。
 
 ### 5.1 Staging HTTPS deployment entry（ADR-012 / Issue #107）
@@ -243,7 +245,7 @@ Issue #58 deployment result for 2026-07-07 is recorded in `docs/testing/staging-
 ## 6. Production 部署
 
 - 必须经过 staging 验证
-- 执行数据库 migration（先备份）
+- 执行数据库 migration 前必须另做并验证[迁移前备份](backup-restore.md)，失败则停止迁移
 - 配置监控告警（登录失败率、邮件失败率）
 - 逐步发布或低峰发布
 - Production 不直接复用本地 `.env.example` 示例值；真实 secrets、TLS、反向代理、负载均衡、备份与回滚流程必须由后续发布/运维 Issue 明确。
@@ -507,7 +509,7 @@ Safety rules:
   使用数据库时间；应用回滚时保留新增列，避免丢失尚在 14 天恢复期内的生命周期状态。
 - `20261020000000_add_tenant_deletion_lifecycle` 只扩展租户表，不启动租户删除功能；其后两次迁移分别保护 Production 墓碑和 Staging 清理中当前对象写入。先迁移再部署应用，确认现有租户状态、订阅和历史未改变；Production 清理调度及 Staging 物理删除开关默认关闭，启用前须完成 #166 验收、告警接收方及人工审核。
 - 应用回滚时保留三次迁移及 `suspended` 门禁。在尚无群发依赖的 ADR-023 版本上，若确需移除数据库变更，先停写并确认没有 `staging_deleting`、`pending_delete`、`purged` 记录，按 200 → 100 → 000 的逆序执行 `backend/prisma/rollback/` 中对应脚本。守卫拒绝回滚时不得手改删除状态或用旧版本重新开放业务；参照 `docs/operation.md` 的故障流程。
-- ADR-024 一年记录销毁按 [合成验收与发布执行卡](testing/adr024-release-acceptance.md) 操作。`20261022000000_record_retention_scan_indexes` 仅扩展索引和调用关闭证明列；迁移不删历史。清理器默认关闭，Production 启用须另行发布审核；先用 `npm --prefix backend run retention:counts` 记录无 PII 的租户/类型计数，再分批观察积压、失败与告警。备份生命周期另议。
+- ADR-024 一年记录销毁按 [合成验收与发布执行卡](testing/adr024-release-acceptance.md) 操作。`20261022000000_record_retention_scan_indexes` 仅扩展索引和调用关闭证明列；迁移不删历史。清理器默认关闭，Production 启用须另行发布审核；先用 `npm --prefix backend run retention:counts` 记录无 PII 的租户/类型计数，再分批观察积压、失败与告警。[备份生命周期](backup-restore.md)独立于在线清理，ADR-014 仍为提案。
 - 群发保留需先部署 `20261130050000_bulk_mail_retention` 和 `20261130060000_retired_mock_quota_usage`。两次迁移保留已有批次，分别增加到期与终结保护、删除后共享 mock 用量的分钟合计。部署窗口中先停用清理，等扫码与群发处理器均升级后再恢复清理。
 - 应用回退时暂停日常和整租户清理，保留新库结构、创建人外键、删除状态及订阅门禁。旧版只读取尚存尝试的 mock 用量。如当日已有删除用量，旧版须暂停扫码和群发的 mock 派发（包括手动处理），直到 UTC 次日或恢复新版额度读取。旧版整租户清理可能被创建人外键或终结门禁阻止，恢复含 #261 的版本后按原入口重试。生产启用仍须独立审批。[兼容性验证](development.md#群发保留与应用回退验收)
 
