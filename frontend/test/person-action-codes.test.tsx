@@ -48,11 +48,11 @@ describe('person action codes', () => {
   });
 
   it('rejects missing or invalid person codes without UUID fallback', () => {
-    expect(() => validatePersonCode('')).toThrow('利用者コードが未設定か、形式が正しくない');
+    expect(() => validatePersonCode('')).toThrow('生徒コードが未設定か、形式が正しくない');
     expect(() => validatePersonCode('44444444-4444-4444-8444-444444444444')).toThrow(
-      '利用者コードが未設定か、形式が正しくない',
+      '生徒コードが未設定か、形式が正しくない',
     );
-    expect(() => validatePersonCode('01K0ABCI0001')).toThrow('利用者コードが未設定か、形式が正しくない');
+    expect(() => validatePersonCode('01K0ABCI0001')).toThrow('生徒コードが未設定か、形式が正しくない');
   });
 
   it('round-trips every QR and Code 128 payload through an open-source decoder', async () => {
@@ -127,7 +127,7 @@ describe('person action codes', () => {
       />,
     );
 
-    expect(screen.getByRole('dialog', { name: '利用者の入退室コード' })).not.toBeNull();
+    expect(screen.getByRole('dialog', { name: '生徒の入退室コード' })).not.toBeNull();
     expect((await screen.findAllByRole('img')).map((img) => img.getAttribute('alt'))).toEqual([
       '入室用QRコードのプレビュー', '入室用バーコードのプレビュー',
       '退室用QRコードのプレビュー', '退室用バーコードのプレビュー',
@@ -153,7 +153,7 @@ describe('person action codes', () => {
         onClose={vi.fn()}
       />,
     );
-    expect((await screen.findByRole('alert')).textContent).toContain('利用者コードが未設定か、形式が正しくない');
+    expect((await screen.findByRole('alert')).textContent).toContain('生徒コードが未設定か、形式が正しくない');
     expect(screen.queryByText('画像4枚をまとめてダウンロード（ZIP）')).toBeNull();
     expect(screen.queryAllByRole('img')).toHaveLength(0);
   });

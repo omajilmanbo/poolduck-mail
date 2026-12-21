@@ -216,9 +216,9 @@ it('uses a server preview, preserves the draft when returning and retries a lost
   fireEvent.change(screen.getByLabelText('本文'), { target: { value: body } });
   fireEvent.click(proceed);
   let dialog = await screen.findByRole('dialog');
-  expect(dialog.textContent).toContain('2拠点');
-  expect(dialog.textContent).toContain('3人');
-  expect(dialog.textContent).toContain('2件のメールアドレス');
+  expect(dialog.textContent).toContain('2教室');
+  expect(dialog.textContent).toContain('生徒3人');
+  expect(dialog.textContent).toContain('送信先2件');
   expect(dialog.textContent).toContain(body);
   expect(confirm).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole('button', { name: '編集に戻る' }));

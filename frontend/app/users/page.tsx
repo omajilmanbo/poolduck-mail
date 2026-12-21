@@ -241,7 +241,7 @@ export default function UsersPage() {
       removedAssignments.length > 0 &&
       !window.confirm(
         `${removedAssignments.map((location) => location.location_name).join('、')}へのアクセス権を取り消しますか？` +
-          `保存すると、${row.username} は対象の拠点でスキャン、利用者情報の登録・変更、履歴の閲覧が直ちにできなくなります。`,
+          `保存すると、${row.username} は対象の教室でスキャン、生徒情報の登録・変更、履歴の閲覧が直ちにできなくなります。`,
       )
     ) {
       return;
@@ -263,8 +263,8 @@ export default function UsersPage() {
       setSelectedLocationIds([]);
       setNotice(
         removedAssignments.length > 0
-          ? '拠点のアクセス権を更新しました。権限を取り消した拠点には直ちにアクセスできなくなります。'
-          : '拠点のアクセス権を更新しました。',
+          ? '教室のアクセス権を更新しました。権限を取り消した教室には直ちにアクセスできなくなります。'
+          : '教室のアクセス権を更新しました。',
       );
     } catch (cause) {
       showError(cause);
@@ -283,7 +283,7 @@ export default function UsersPage() {
         <header className="flex items-center justify-between">
           <div>
             <h1 className="text-2xl font-semibold">オペレーターアカウント管理</h1>
-            <p className="mt-1 text-sm text-slate-500">このテナントのオペレーターアカウントのみ管理できます。</p>
+            <p className="mt-1 text-sm text-slate-500">この塾のオペレーターのアカウントと担当教室を管理します。</p>
           </div>
           <a href="/" className="text-sm text-emerald-700">ホームに戻る</a>
         </header>
@@ -356,7 +356,7 @@ export default function UsersPage() {
             アカウントを追加
           </button>
           <p className="text-xs text-slate-500 md:col-span-5">
-            同じテナント内でユーザー名は重複できません。パスワードは英字と数字を両方含む8文字以上で設定してください。登録後、この画面でパスワードを再表示することはできません。
+            同じ塾で同じユーザー名は使えません。パスワードは英字と数字を両方含む8文字以上で設定してください。登録後、この画面でパスワードを再表示することはできません。
           </p>
         </form>
 
@@ -369,7 +369,7 @@ export default function UsersPage() {
                 <th className="p-3">役割</th>
                 <th className="p-3">状態</th>
                 <th className="p-3">最終ログイン</th>
-                <th className="p-3">拠点のアクセス権</th>
+                <th className="p-3">教室のアクセス権</th>
                 <th className="p-3">操作</th>
               </tr>
             </thead>
@@ -423,7 +423,7 @@ export default function UsersPage() {
                         ))}
                       </div>
                     ) : (
-                      <span className="text-slate-500">拠点の割り当てなし</span>
+                      <span className="text-slate-500">教室の割り当てなし</span>
                     )}
                     <button
                       type="button"
@@ -431,7 +431,7 @@ export default function UsersPage() {
                       onClick={() => openAssignmentEditor(row)}
                       className="mt-2 text-emerald-700 disabled:text-slate-400"
                     >
-                      拠点を設定
+                      教室を設定
                     </button>
                   </td>
                   <td className="min-w-80 p-3">
@@ -539,16 +539,16 @@ export default function UsersPage() {
               <section className="flex max-h-[calc(100dvh-1rem)] w-full max-w-lg flex-col overflow-hidden rounded-lg bg-white shadow-xl sm:max-h-[calc(100dvh-2rem)]">
                 <header className="shrink-0 px-4 pt-4 sm:px-5 sm:pt-5">
                   <h2 id="location-assignment-title" className="text-lg font-semibold">
-                    {row.username} の拠点別アクセス権
+                    {row.username} の教室別アクセス権
                   </h2>
                   <p className="mt-1 text-sm text-slate-600">
-                    このテナントで有効な拠点のみ割り当てられます。保存するとオペレーターのアクセス権に直ちに反映されます。
+                    割り当てられるのは、この塾で有効な教室だけです。保存するとオペレーターのアクセス権に直ちに反映されます。
                   </p>
                   {error ? <p role="alert" className="mt-2 text-sm text-red-700">{error}</p> : null}
                 </header>
                 <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5">
                 <fieldset>
-                  <legend className="mb-2 text-sm font-medium">割り当て可能な拠点</legend>
+                  <legend className="mb-2 text-sm font-medium">割り当て可能な教室</legend>
                   <div
                     className="max-h-[min(40dvh,20rem)] space-y-2 overflow-y-auto overscroll-contain pr-1"
                     data-testid="assignable-location-list"
@@ -565,13 +565,13 @@ export default function UsersPage() {
                       </label>
                     ))}
                     {locations.every((location) => !location.is_active) ? (
-                      <p className="text-sm text-slate-500">割り当てられる拠点がありません。</p>
+                      <p className="text-sm text-slate-500">割り当てられる教室がありません。</p>
                     ) : null}
                   </div>
                 </fieldset>
                 {inactiveLocations.length > 0 ? (
                   <div className="mt-4 rounded border border-slate-200 bg-slate-50 p-3 text-sm">
-                    <p className="font-medium">停止中の拠点（割り当て不可）</p>
+                    <p className="font-medium">停止中の教室（割り当て不可）</p>
                     <ul className="mt-2 space-y-1 text-slate-600">
                       {inactiveLocations.map((location) => {
                         const isAssigned = currentAssignments.some(

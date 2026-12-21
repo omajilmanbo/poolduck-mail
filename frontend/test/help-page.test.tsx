@@ -20,8 +20,8 @@ describe('HTML user guide', () => {
     for (const section of manual.sections) {
       expect(screen.getByRole('heading', { level: 2, name: section.title })).not.toBeNull();
     }
-    expect(screen.getByText(/オペレーターは管理者が割り当てた拠点/)).not.toBeNull();
-    expect(screen.getByText(/管理者だけが.*アカウント管理.*拠点管理.*操作履歴/)).not.toBeNull();
+    expect(screen.getByText(/オペレーターは管理者が割り当てた教室/)).not.toBeNull();
+    expect(screen.getByText(/管理者だけが.*アカウント管理.*教室管理.*操作履歴/)).not.toBeNull();
     expect(screen.getByText(/10秒以内.*スキャンと送信を取り消す/)).not.toBeNull();
     expect(screen.getByText(/訂正と手動登録.*新たにメールは送信しません.*送信予定は変わりません/)).not.toBeNull();
     expect(screen.getByText(/送信待ち（取消期間中）.*残り秒数/)).toBeTruthy();
@@ -32,7 +32,7 @@ describe('HTML user guide', () => {
     expect(screen.getByText(/送信内容を確認.*この時点では送信されません/)).not.toBeNull();
     expect(screen.getByText(/受信箱への到着を保証するものではありません/)).not.toBeNull();
     expect(screen.getByText(/成功とも失敗とも判断できません/)).not.toBeNull();
-    expect(screen.getByText(/すべての拠点.*権限.*自分が送信/)).not.toBeNull();
+    expect(screen.getByText(/すべての教室.*権限.*自分が送信/)).not.toBeNull();
     expect(screen.getByText(/期限切れ.*停止中.*履歴/)).not.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
 
@@ -49,21 +49,47 @@ describe('HTML user guide', () => {
     const contents = screen.getByRole('navigation', { name: '利用ガイドの目次' });
     const chapters = screen.getAllByRole('region');
     const ids = [
-      'login', 'roles', 'people', 'scan', 'history', 'adjustments', 'history-export',
-      'mail-status', 'bulk-mail', 'audit', 'subscription', 'faq',
+      'login', 'roles', 'people', 'scan', 'history', 'mail-status', 'bulk-mail',
+      'adjustments', 'history-export', 'audit', 'subscription', 'faq',
     ];
     expect(Array.from(contents.querySelectorAll('a'), link => link.hash)).toEqual(ids.map(id => `#${id}`));
     expect(chapters.map(chapter => chapter.id)).toEqual(ids);
 
     const [locations, accounts, people, scan] = chapters;
-    expect(locations.textContent).toMatch(/管理者はメールアドレス.*オペレーターはユーザー名または登録済みのメールアドレス/);
-    expect(locations.textContent).toMatch(/初回ログインと最初の拠点の登録.*「変更して再ログイン」.*「拠点管理」.*「拠点名」.*「拠点を追加」.*「有効」.*「ホームに戻る」/);
-    expect(accounts.textContent).toMatch(/オペレーターの追加と担当拠点の設定.*「アカウント管理」.*「ユーザー名」.*「メールアドレス（任意）」.*「初期パスワード」.*「アカウントを追加」/);
-    expect(accounts.textContent).toMatch(/「アカウントを追加」.*「拠点を設定」.*チェック.*「アクセス権を保存」.*「拠点のアクセス権」/);
-    expect(people.textContent).toMatch(/「利用者管理」.*「追加」.*「入退室コードを表示」.*「閉じる」.*「ホームに戻る」/);
+    expect(locations.textContent).toMatch(/10文字の塾コード.*メールアドレス.*開通.*「テナントコード」/);
+    expect(locations.textContent).toContain('塾名');
+    expect(scan.textContent).toMatch(/オペレーターは塾コード、ユーザー名または登録済みのメールアドレス/);
+    expect(locations.textContent).toMatch(/初回ログインと最初の教室の登録.*「変更して再ログイン」.*「教室管理」.*「教室名」.*「教室を追加」.*「有効」.*「ホームに戻る」/);
+    expect(accounts.textContent).toMatch(/オペレーターの追加と担当教室の設定.*「アカウント管理」.*「ユーザー名」.*「メールアドレス（任意）」.*「初期パスワード」.*「アカウントを追加」/);
+    expect(accounts.textContent).toMatch(/「アカウントを追加」.*「教室を設定」.*チェック.*「アクセス権を保存」.*「教室のアクセス権」/);
+    expect(people.textContent).toMatch(/「生徒名簿」.*通知先メールアドレス.*「生徒を追加」.*「入退室コードを表示」.*「閉じる」.*「ホームに戻る」/);
     expect(scan.textContent).toContain('「スキャンを登録」');
-    expect(screen.getByText(/担当拠点.*オペレーター.*初期設定を省略/)).toBeTruthy();
+    expect(scan.textContent).toMatch(/担当教室.*オペレーター.*受付/);
     expect(screen.getByText(/作業を終えるとき.*「ログアウト」/)).toBeTruthy();
+  });
+
+  it('explains the school workflow and separates staff tasks from administrator-only actions', () => {
+    render(<HelpPage />);
+    const header = document.getElementById('help-top');
+    expect(header?.textContent).toMatch(/塾.*生徒.*入室.*退室.*保護者.*登録.*メール.*履歴.*一斉メール/);
+    expect(header?.textContent).toMatch(/ログイン前.*生徒の情報.*表示されません/);
+    expect(screen.getByRole('link', { name: '管理者の初期設定へ' }).getAttribute('href')).toBe('#login');
+    expect(screen.getByRole('link', { name: 'オペレーターの受付手順へ' }).getAttribute('href')).toBe('#scan');
+
+    const contents = screen.getByRole('navigation', { name: '利用ガイドの目次' });
+    const groups = [
+      ['管理者の初期設定', ['login', 'roles']],
+      ['オペレーター・管理者の日常業務', ['people', 'scan', 'history', 'mail-status', 'bulk-mail']],
+      ['管理者専用の履歴管理', ['adjustments', 'history-export', 'audit']],
+      ['共通のご案内', ['subscription', 'faq']],
+    ] as const;
+    for (const [group, ids] of groups) {
+      expect(contents.querySelector(`a[href="#${ids[0]}"]`)?.closest('li')?.textContent).toContain(group);
+      for (const id of ids) expect(document.getElementById(id)?.textContent).toContain(group);
+    }
+    expect(document.getElementById('history')?.textContent).toMatch(/訂正や追加.*管理者に依頼/);
+    expect(document.getElementById('bulk-mail')?.textContent).toContain('一斉メールが利用できる場合は');
+    expect(document.getElementById('adjustments')?.textContent).toMatch(/オペレーターも担当教室.*確認.*管理者だけ/);
   });
 
   it('uses Japanese for the guide, accessible labels and metadata without exposing implementation terms', () => {
@@ -72,6 +98,8 @@ describe('HTML user guide', () => {
     const labels = Array.from(container.querySelectorAll('[aria-label], [title]'), element =>
       [element.getAttribute('aria-label'), element.getAttribute('title')].join(' '));
     const copy = [metadata.title, metadata.description, container.textContent, ...labels].join(' ');
+    expect(copy).not.toMatch(/利用者|拠点|組織/);
+    expect(copy.match(/テナント/g)).toHaveLength(1);
     expect(copy).not.toMatch(/使用手册|扫码|租户|地点权限|群发|邮件|操作记录|订阅|登录|返回|导出|补录/);
     expect(copy).not.toMatch(/\b(?:tenant\w*|person_code|location\w*|operator|platform_admin|manual|mock|OCI|UUID|API|MVP|waiting|queued|processing|sent|failed|canceled|delivery_unknown|entry|exit|unknown|trial|active|expired|suspended)\b/i);
   });

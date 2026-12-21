@@ -10,7 +10,7 @@ export const auditActionLabels = new Map([
   ['scan.action.conflict', '入退室区分の不一致'],
   ['scan.action_code.denied', '入退室コードの拒否'],
   ['scan.idempotency_key.denied', 'スキャン申請の識別エラー'],
-  ['scan.unmapped', '利用者に一致しないスキャン'],
+  ['scan.unmapped', '生徒を特定できなかったスキャン'],
   ['scan.adjustment.created', '入退室記録の訂正・手動登録'],
   ['scan.export', 'スキャン履歴の出力'],
   ['mail.send', 'メール送信'],
@@ -28,31 +28,31 @@ export const auditActionLabels = new Map([
   ['user.operator.enabled', 'オペレーターの有効化'],
   ['user.operator.disabled', 'オペレーターの無効化'],
   ['user.operator.password_reset', 'オペレーターのパスワード再設定'],
-  ['operator_location_assignment.set', 'オペレーターの拠点権限の設定'],
-  ['operator_location_assignment.revoked', 'オペレーターの拠点権限の解除'],
-  ['location.create', '拠点の登録'],
-  ['location.updated', '拠点の更新'],
-  ['location.reactivated', '拠点の有効化'],
-  ['location.deactivated', '拠点の無効化'],
-  ['location.code_generation_failed', '拠点コードの発行失敗'],
-  ['location.deletion_scheduled', '拠点の削除予約'],
-  ['location.restored', '拠点の復元'],
-  ['location.restore_expired', '拠点の復元期限切れ'],
-  ['location.purged', '拠点の完全削除'],
-  ['person_mapping.created', '利用者の登録'],
-  ['person_mapping.updated', '利用者の更新'],
-  ['person_mapping.reactivated', '利用者の有効化'],
-  ['person_mapping.deactivated', '利用者の無効化'],
-  ['person_mapping.code_generation_failed', '利用者コードの発行失敗'],
-  ['person_mapping.deletion_scheduled', '利用者の削除予約'],
-  ['person_mapping.restored', '利用者の復元'],
-  ['person_mapping.restore_expired', '利用者の復元期限切れ'],
-  ['person_mapping.purged', '利用者の完全削除'],
+  ['operator_location_assignment.set', 'オペレーターの教室へのアクセス権の設定'],
+  ['operator_location_assignment.revoked', 'オペレーターの教室へのアクセス権の解除'],
+  ['location.create', '教室の登録'],
+  ['location.updated', '教室の更新'],
+  ['location.reactivated', '教室の有効化'],
+  ['location.deactivated', '教室の無効化'],
+  ['location.code_generation_failed', '教室コードの発行失敗'],
+  ['location.deletion_scheduled', '教室の削除予約'],
+  ['location.restored', '教室の復元'],
+  ['location.restore_expired', '教室の復元期限切れ'],
+  ['location.purged', '教室の完全削除'],
+  ['person_mapping.created', '生徒の登録'],
+  ['person_mapping.updated', '生徒の更新'],
+  ['person_mapping.reactivated', '生徒の有効化'],
+  ['person_mapping.deactivated', '生徒の無効化'],
+  ['person_mapping.code_generation_failed', '生徒コードの発行失敗'],
+  ['person_mapping.deletion_scheduled', '生徒の削除予約'],
+  ['person_mapping.restored', '生徒の復元'],
+  ['person_mapping.restore_expired', '生徒の復元期限切れ'],
+  ['person_mapping.purged', '生徒の完全削除'],
   ['authorization.denied', '権限不足による操作の拒否'],
-  ['authorization.location.denied', '拠点へのアクセス拒否'],
+  ['authorization.location.denied', '教室へのアクセス拒否'],
   ['authorization.mail_job.denied', 'メール送信処理へのアクセス拒否'],
   ['authorization.user_management.denied', 'アカウント管理操作の拒否'],
-  ['authorization.operator_location_assignment.denied', 'オペレーターの拠点権限変更の拒否'],
+  ['authorization.operator_location_assignment.denied', 'オペレーターの教室へのアクセス権変更の拒否'],
   ['subscription.scan.denied', '契約によるスキャン制限'],
   ['subscription.mail_send.denied', '契約によるメール送信制限'],
   ['resource.mail_send.denied', '対象の状態によるメール送信制限'],
@@ -79,7 +79,7 @@ export const auditResultLabels = new Map([
 
 const resourceLabels = new Map([
   ['user', 'ユーザー'], ['session', 'ログイン状態'], ['route', 'アクセス権限'],
-  ['location', '拠点'], ['person_mapping', '利用者'], ['operator_location_assignment', '拠点権限'],
+  ['location', '教室'], ['person_mapping', '生徒'], ['operator_location_assignment', '教室のアクセス権'],
   ['scan_event', 'スキャン履歴'], ['scan_adjustment', '入退室記録の訂正・手動登録'],
   ['mail_job', 'メール送信'], ['bulk_mail_batch', '一斉メール'],
   ['subscription', '契約'], ['audit_log', '操作履歴'],
@@ -102,7 +102,7 @@ const reasonLabels = new Map([
   ['USER_DISABLED', 'ユーザーが無効'], ['PASSWORD_RESET', 'パスワードの再設定'],
   ['IDENTITY_CHANGED', 'ログイン情報の変更'], ['RESOURCE_NOT_SENDABLE', '送信対象が無効'],
   ['RECIPIENT_SUPPRESSED', '宛先への配信停止'],
-  ['LOCATION_LIMIT_REACHED', '拠点数の上限に到達'], ['OPERATOR_MISTAKE', '操作ミス'],
+  ['LOCATION_LIMIT_REACHED', '教室数の上限に到達'], ['OPERATOR_MISTAKE', '操作ミス'],
   ['SCAN_EVENT_NOT_FOUND', 'スキャン記録が見つかりません'],
   ['PROVIDER_RATE_LIMITED', '送信数の制限'], ['PROVIDER_FAILURE', 'メール送信エラー'],
   ['PROVIDER_TRANSIENT', '一時的な送信エラー'], ['PROVIDER_OUTCOME_UNKNOWN', '送信結果が不明'],
@@ -117,9 +117,9 @@ const detailLabels = new Map([
 ]);
 
 const countLabels = new Map([
-  ['count', '対象件数'], ['people', '利用者数'], ['addresses', '宛先数'], ['retry_count', '再試行回数'],
-  ['purged_person_count', '削除した利用者数'], ['assignment_count', '担当拠点数'],
-  ['added_count', '追加した拠点数'], ['revoked_count', '解除した拠点数'],
+  ['count', '対象件数'], ['people', '生徒数'], ['addresses', '宛先数'], ['retry_count', '再試行回数'],
+  ['purged_person_count', '削除した生徒数'], ['assignment_count', '担当教室数'],
+  ['added_count', '追加した教室数'], ['revoked_count', '解除した教室数'],
 ]);
 
 // Only render known business values. Even sanitized metadata may contain internal identifiers.
@@ -128,7 +128,7 @@ export function auditSummary(metadata: unknown, resourceType?: string) {
   const data = metadata as Record<string, unknown>;
   const parts: string[] = [];
   if (typeof data.location_id === 'string' && locationCode.test(data.location_id)) {
-    parts.push(`拠点 ${data.location_id}`);
+    parts.push(`教室 ${data.location_id}`);
   }
   if (typeof data.action === 'string') parts.push(detailLabels.get(data.action) ?? auditActionLabel(data.action));
   if (typeof data.result === 'string') parts.push(auditResultLabels.get(data.result) ?? '結果不明');

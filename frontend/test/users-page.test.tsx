@@ -165,8 +165,8 @@ describe('users page', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<UsersPage />);
 
-    fireEvent.click(await screen.findByRole('button', { name: '拠点を設定' }));
-    const dialog = screen.getByRole('dialog', { name: 'local-operator の拠点別アクセス権' });
+    fireEvent.click(await screen.findByRole('button', { name: '教室を設定' }));
+    const dialog = screen.getByRole('dialog', { name: 'local-operator の教室別アクセス権' });
     const locationList = screen.getByTestId('assignable-location-list');
     expect(locationList.className).toContain('overflow-y-auto');
     expect(locationList.className).toContain('max-h-');
@@ -176,7 +176,7 @@ describe('users page', () => {
     fireEvent.click(school);
     fireEvent.click(screen.getByRole('button', { name: 'アクセス権を保存' }));
 
-    expect((await screen.findByRole('status')).textContent).toContain('拠点のアクセス権を更新しました。');
+    expect((await screen.findByRole('status')).textContent).toContain('教室のアクセス権を更新しました。');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByText('Local School')).not.toBeNull();
     const saveCall = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT');
@@ -197,7 +197,7 @@ describe('users page', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<UsersPage />);
 
-    fireEvent.click(await screen.findByRole('button', { name: '拠点を設定' }));
+    fireEvent.click(await screen.findByRole('button', { name: '教室を設定' }));
     fireEvent.click(screen.getByRole('checkbox', { name: /Local Office/ }));
     fireEvent.click(screen.getByRole('button', { name: 'アクセス権を保存' }));
 
@@ -215,11 +215,11 @@ describe('users page', () => {
     }));
     render(<UsersPage />);
 
-    fireEvent.click(await screen.findByRole('button', { name: '拠点を設定' }));
+    fireEvent.click(await screen.findByRole('button', { name: '教室を設定' }));
 
     expect(screen.getByText('Closed Office')).not.toBeNull();
     expect(screen.queryByRole('checkbox', { name: /Closed Office/ })).toBeNull();
-    expect(screen.getByText('停止中の拠点（割り当て不可）')).not.toBeNull();
+    expect(screen.getByText('停止中の教室（割り当て不可）')).not.toBeNull();
   });
 
   it('keeps the current assignments when saving fails', async () => {
@@ -235,7 +235,7 @@ describe('users page', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<UsersPage />);
 
-    fireEvent.click(await screen.findByRole('button', { name: '拠点を設定' }));
+    fireEvent.click(await screen.findByRole('button', { name: '教室を設定' }));
     fireEvent.click(screen.getByRole('checkbox', { name: /Local School/ }));
     fireEvent.click(screen.getByRole('button', { name: 'アクセス権を保存' }));
 

@@ -92,8 +92,8 @@ test('held person detail blocks keyboard input and submission, then saves and re
     }
   });
   await page.goto('/people');
-  const name = page.getByLabel('氏名');
-  const email = page.getByLabel('メールアドレス');
+  const name = page.getByLabel('生徒名');
+  const email = page.getByLabel('通知先メールアドレス');
   const save = page.getByRole('button', { name: '保存', exact: true });
   const finishDetail = await holdDetail(page, office, personId);
 
@@ -126,7 +126,7 @@ test('held person detail blocks keyboard input and submission, then saves and re
   const saved = page.waitForResponse((response) => response.url() === detailUrl && response.request().method() === 'PATCH');
   await save.click();
   expect((await saved).status()).toBe(200);
-  await expect(page.getByRole('status')).toHaveText('利用者情報を更新しました。');
+  await expect(page.getByRole('status')).toHaveText('生徒情報を更新しました。');
   expect(writes).toEqual(['PATCH', 'PATCH']);
   await expect(personRow(page, personId)).toContainText(updated.person_name);
 
@@ -145,8 +145,8 @@ test('failed detail can be retried and an older person response cannot replace t
   await editButton(page, personId).click();
 
   const save = page.getByRole('button', { name: '保存', exact: true });
-  const name = page.getByLabel('氏名');
-  const email = page.getByLabel('メールアドレス');
+  const name = page.getByLabel('生徒名');
+  const email = page.getByLabel('通知先メールアドレス');
   await expect(networkError(page)).toBeVisible();
   await expect(name).toBeDisabled();
   await expect(email).toBeDisabled();
@@ -173,7 +173,7 @@ test('changing location isolates the edit and preserves operator location bounda
   const { person, personId, detailUrl } = await createPerson(manager, school);
   await useSession(page, operator);
   await page.goto(`/people?location_id=${school}`);
-  const location = page.getByRole('combobox', { name: '拠点' });
+  const location = page.getByRole('combobox', { name: '教室' });
   await expect(location).toHaveValue(office);
   await expect(location.locator('option')).toHaveCount(1);
 
@@ -192,8 +192,8 @@ test('changing location isolates the edit and preserves operator location bounda
   await location.selectOption(school);
   await expect(editButton(page, seededPerson)).toHaveCount(0);
   await editButton(page, personId).click();
-  const name = page.getByLabel('氏名');
-  const email = page.getByLabel('メールアドレス');
+  const name = page.getByLabel('生徒名');
+  const email = page.getByLabel('通知先メールアドレス');
   await expect(name).toHaveValue(person.person_name);
   await expect(email).toHaveValue(person.email);
 

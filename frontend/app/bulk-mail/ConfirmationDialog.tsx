@@ -26,7 +26,7 @@ export default function ConfirmationDialog({ preview, submitting, error, onBack,
       <div className="space-y-4 px-5 py-4">
         <section>
           <h3 className="font-semibold">送信先の内訳</h3>
-          <p className="mt-1">{preview.locations.length}拠点・{preview.person_count}人・{preview.address_count}件のメールアドレス</p>
+          <p className="mt-1">{preview.locations.length}教室・生徒{preview.person_count}人・送信先{preview.address_count}件</p>
           <ul className="mt-2 divide-y rounded border px-3 text-sm">
             {preview.locations.map((place) => (
               <li key={place.id} className="flex justify-between gap-3 py-2"><span>{place.name}</span><span>{place.count}人</span></li>

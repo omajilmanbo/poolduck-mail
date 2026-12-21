@@ -72,16 +72,16 @@ it('ignores a late page response after a new query has succeeded', async () => {
   mockAuditFetch(logs);
 
   render(<AuditPage />);
-  await screen.findByText('拠点 A0000001');
+  await screen.findByText('教室 A0000001');
   fireEvent.click(screen.getByRole('button', { name: '次のページ' }));
   await screen.findByText('操作履歴を読み込んでいます…');
   fireEvent.change(screen.getByLabelText('操作の種類'), { target: { value: 'auth.login' } });
   fireEvent.click(screen.getByRole('button', { name: '検索' }));
-  await screen.findByText('拠点 A0000002');
+  await screen.findByText('教室 A0000002');
 
   await act(async () => finishOlderPage(auditPage('A0000003', 'stale-cursor')));
 
-  expect(screen.queryByText('拠点 A0000003')).toBeNull();
+  expect(screen.queryByText('教室 A0000003')).toBeNull();
   expect(screen.getByRole('status').textContent).toBe('1ページ目・1件');
   expect(screen.getByRole<HTMLButtonElement>('button', { name: '次のページ' }).disabled).toBe(true);
   expect(logs.mock.calls[2][0].searchParams.has('cursor')).toBe(false);
@@ -95,15 +95,15 @@ it('keeps the last successful page and cursor available when navigation fails', 
   mockAuditFetch(logs);
 
   render(<AuditPage />);
-  await screen.findByText('拠点 A0000004');
+  await screen.findByText('教室 A0000004');
   const next = screen.getByRole<HTMLButtonElement>('button', { name: '次のページ' });
   fireEvent.click(next);
   await screen.findByRole('alert');
   expect(screen.getByRole('status').textContent).toBe('1ページ目・1件');
-  expect(screen.queryByText('拠点 A0000004')).toBeTruthy();
+  expect(screen.queryByText('教室 A0000004')).toBeTruthy();
 
   fireEvent.click(next);
-  await screen.findByText('拠点 A0000005');
+  await screen.findByText('教室 A0000005');
   expect(screen.getByRole('status').textContent).toBe('2ページ目・1件');
   expect(screen.queryByRole('alert')).toBeNull();
   await waitFor(() => expect(next.disabled).toBe(true));
@@ -120,7 +120,7 @@ it('keeps history and the current account usable when the operator list is unava
   mockAuditFetch(logs, () => pendingUsers);
 
   render(<AuditPage />);
-  const row = (await screen.findByText('拠点 A0000006')).closest('tr')!;
+  const row = (await screen.findByText('教室 A0000006')).closest('tr')!;
   expect(within(row).getByText('不明な操作')).toBeTruthy();
   expect(within(row).getByText('不明なユーザー')).toBeTruthy();
   expect(within(row).getByText('拒否')).toBeTruthy();
@@ -154,7 +154,7 @@ it('shows a known disabled operator by username in the history and filter', asyn
   );
 
   render(<AuditPage />);
-  const row = (await screen.findByText('拠点 A0000007')).closest('tr')!;
+  const row = (await screen.findByText('教室 A0000007')).closest('tr')!;
   await within(row).findByText('old-operator（無効）');
   fireEvent.click(screen.getByText('詳細条件'));
   expect(within(screen.getByLabelText('操作者')).getByRole('option', { name: 'old-operator（無効）' })).toBeTruthy();
@@ -172,13 +172,13 @@ it('uses the selected operation label for related codes matched by the API', asy
   mockAuditFetch(logs);
 
   render(<AuditPage />);
-  await screen.findByText('拠点 A0000008');
+  await screen.findByText('教室 A0000008');
   const operations = screen.getByLabelText('操作の種類');
   const sendMail = within(operations).getByRole<HTMLOptionElement>('option', { name: /^メール送信$/ });
   fireEvent.change(operations, { target: { value: sendMail.value } });
   fireEvent.click(screen.getByRole('button', { name: '検索' }));
 
-  const row = (await screen.findByText('拠点 A0000008')).closest('tr')!;
+  const row = (await screen.findByText('教室 A0000008')).closest('tr')!;
   expect(within(row).getByText('メール送信')).toBeTruthy();
   expect(within(row).getByText('失敗')).toBeTruthy();
   expect(logs.mock.calls.at(-1)?.[0].searchParams.get('action')).toBe('mail.send');
@@ -191,9 +191,9 @@ it('reports a rejected export without retrying with wider filters', async () => 
   const exportLogs = vi.fn<(url: URL) => Response>(() => json({}, 400));
   mockAuditFetch(logs, () => json([]), exportLogs);
   render(<AuditPage />);
-  await screen.findByText('拠点 A0000004');
+  await screen.findByText('教室 A0000004');
   fireEvent.click(screen.getByRole('button', { name: '次のページ' }));
-  await screen.findByText('拠点 A0000005');
+  await screen.findByText('教室 A0000005');
 
   const start = '2026-11-17T09:00';
   const end = '2026-11-17T11:00';
@@ -223,7 +223,7 @@ it('does not export when a required date is missing', async () => {
   const exportLogs = vi.fn(() => json({}, 400));
   mockAuditFetch(() => auditPage('A0000004', null), () => json([]), exportLogs);
   render(<AuditPage />);
-  await screen.findByText('拠点 A0000004');
+  await screen.findByText('教室 A0000004');
   fireEvent.change(screen.getByLabelText('開始日時'), { target: { value: '' } });
   fireEvent.click(screen.getByRole('button', { name: 'CSV出力' }));
 
@@ -238,10 +238,10 @@ it('shows public codes and translated details without exposing raw fields or unr
       mail_job_id: 'internal-id', detail: { email: 'secret@example.invalid' }, status: 'new_status' },
   }));
   render(<AuditPage />);
-  const row = (await screen.findByText('利用者 A00000000001')).closest('tr')!;
+  const row = (await screen.findByText('生徒 A00000000001')).closest('tr')!;
   expect(within(row).getByText('スキャンの登録')).toBeTruthy();
   expect(within(row).getByText('結果不明')).toBeTruthy();
-  expect(row.textContent).toContain('拠点 A0000001・入室・オペレーター');
+  expect(row.textContent).toContain('教室 A0000001・入室・オペレーター');
   expect(document.body.textContent).not.toMatch(/scan\.created|person_mapping|future_result|location_id|operator|NEW_REASON|internal-id|@|new_status/);
 });
 
@@ -252,7 +252,7 @@ it('filters bulk confirmations by code but renders only the counts and a Japanes
   }));
   mockAuditFetch(logs);
   render(<AuditPage />);
-  await screen.findByText('利用者数 3・宛先数 2');
+  await screen.findByText('生徒数 3・宛先数 2');
   const actions = screen.getByLabelText('操作の種類');
   const confirm = within(actions).getByRole<HTMLOptionElement>('option', { name: '一斉メールの送信依頼' });
   fireEvent.change(actions, { target: { value: confirm.value } });

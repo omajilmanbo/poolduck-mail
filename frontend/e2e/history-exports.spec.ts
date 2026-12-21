@@ -356,7 +356,7 @@ for (const role of ['operator', 'tenant_manager']) {
     };
     const generic = row('Synthetic generic', 'failed', '邮件发送失败');
     const waiting = row('Synthetic waiting', 'waiting', null);
-    const longName = '長い利用者名' + 'Synthetic'.repeat(12);
+    const longName = '長い生徒名' + 'Synthetic'.repeat(12);
     const items = [sent, failed, generic, waiting, row(longName, 'sent', null)];
 
     await page.clock.setFixedTime(new Date(now));
@@ -378,7 +378,7 @@ for (const role of ['operator', 'tenant_manager']) {
     });
 
     await page.getByTestId('history-refresh').click();
-    await expect(table.getByRole('columnheader')).toHaveText(['利用者名', '利用者コード', '入退室区分', '日時', '送信状況']);
+    await expect(table.getByRole('columnheader')).toHaveText(['生徒名', '生徒コード', '入退室区分', '日時', '送信状況']);
     await expect(table.getByRole('cell', { name: '01K0ABC80001', exact: true })).toHaveCount(5);
     const sentRow = table.getByRole('row', { name: /Synthetic sent/ });
     const failedRow = table.getByRole('row', { name: /Synthetic failed/ });
@@ -531,7 +531,7 @@ test.describe('manual scan at a repeated local time', () => {
     await page.getByRole('tab', { name: '入退室の手動登録' }).click();
     for (const offset of ['UTC-04:00', 'UTC-05:00']) {
       await page.getByRole('button', { name: '記録を追加' }).click();
-      await page.getByLabel('対象の利用者').selectOption(personCode);
+      await page.getByLabel('対象の生徒').selectOption(personCode);
       await page.getByLabel('入退室日時').fill('2026-11-01T01:30');
       const selection = page.getByLabel('UTCとの時差');
       await expect(selection).toHaveValue('');

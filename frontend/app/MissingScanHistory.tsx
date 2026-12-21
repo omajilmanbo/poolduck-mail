@@ -174,7 +174,7 @@ export function MissingScanHistory({ api, token, manager, onSessionExpired, loca
       <ScanAdjustmentForm label="記録を保存" enabled={canInsert && eligiblePeople.length > 0} attempts={attempts} scope={scope}
         prepare={(fields, key, form) => {
           const personCode = form.get('person_code');
-          if (typeof personCode !== 'string' || !eligiblePeople.some(person => person.person_code === personCode)) return 'この拠点で有効な利用者を選択してください。';
+          if (typeof personCode !== 'string' || !eligiblePeople.some(person => person.person_code === personCode)) return 'この教室で有効な生徒を選択してください。';
           const localTime = form.get('occurred_at');
           const occurrences = typeof localTime === 'string' ? localOccurrences(localTime) : [];
           if (!occurrences.length) return 'このタイムゾーンで有効な入退室日時を入力してください。';
@@ -195,9 +195,9 @@ export function MissingScanHistory({ api, token, manager, onSessionExpired, loca
           if (failure.status === 401) onSessionExpired();
           else if (isHistoryDenied(failure)) onAccessDenied();
         }}>
-        <label className="text-sm font-medium">対象の利用者
+        <label className="text-sm font-medium">対象の生徒
           <select name="person_code" required defaultValue="" className={historyFieldClass}>
-            <option value="" disabled>{eligiblePeople.length ? '利用者を選択' : 'この拠点には入退室を手動で登録できる利用者がいません'}</option>
+            <option value="" disabled>{eligiblePeople.length ? '生徒を選択' : 'この教室には入退室を手動で登録できる生徒がいません'}</option>
             {eligiblePeople.map(person => <option key={person.person_code} value={person.person_code}>{person.person_name} / {person.person_code}</option>)}
           </select>
         </label>
@@ -209,7 +209,7 @@ export function MissingScanHistory({ api, token, manager, onSessionExpired, loca
     {visible && !visible.error && visible.rows.length > 0 && <div className="overflow-x-auto">
       <table aria-label="手動登録の履歴" className="w-full min-w-[36rem] table-fixed text-left text-sm">
         <thead className="bg-slate-50 text-slate-600"><tr>
-          {manager && <th className="px-4 py-3">利用者名</th>}
+          {manager && <th className="px-4 py-3">生徒名</th>}
           <th className="px-4 py-3">入退室区分</th><th className="px-4 py-3">入退室日時</th><th className="px-4 py-3">詳細</th>
         </tr></thead>
         <tbody>{visible.rows.map(item => <tr key={item.adjustment_id} className="border-t border-slate-100">

@@ -100,8 +100,8 @@ describe('authorized scan history adjustments', () => {
     fireEvent.click(await screen.findByRole('tab', { name: '入退室の手動登録' }));
     fireEvent.click(await screen.findByRole('button', { name: '記録を追加' }));
     expect(screen.queryByRole('button', { name: /CSV出力/ })).toBeNull();
-    expect(within(screen.getByLabelText('対象の利用者')).queryByRole('option', { name: /Inactive Person/ })).toBeNull();
-    fireEvent.change(screen.getByLabelText('対象の利用者'), { target: { value: personCode } });
+    expect(within(screen.getByLabelText('対象の生徒')).queryByRole('option', { name: /Inactive Person/ })).toBeNull();
+    fireEvent.change(screen.getByLabelText('対象の生徒'), { target: { value: personCode } });
     const past = new Date(Date.now() - 3_600_000);
     const localMinute = new Date(past.getTime() - past.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
     fireEvent.change(screen.getByLabelText('入退室日時'), { target: { value: localMinute } });
@@ -144,7 +144,7 @@ describe('authorized scan history adjustments', () => {
     revoked = true;
     fireEvent.click(screen.getByRole('button', { name: '詳細を閉じる' }));
     fireEvent.click(screen.getByRole('button', { name: '手動登録の詳細を表示' }));
-    expect(await screen.findByText('この拠点の手動登録の履歴を閲覧する権限がありません。')).toBeTruthy();
+    expect(await screen.findByText('この教室の手動登録の履歴を閲覧する権限がありません。')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '手動登録の詳細を表示' })).toBeNull();
     expect(screen.queryByText(reason)).toBeNull();
   });
@@ -175,7 +175,7 @@ describe('authorized scan history adjustments', () => {
     await screen.findByRole('button', { name: '手動登録の詳細を表示' });
     allowed = false;
     fireEvent.click(screen.getByRole('button', { name: '手動登録の履歴を更新' }));
-    await screen.findByText('この拠点の手動登録の履歴を閲覧する権限がありません。');
+    await screen.findByText('この教室の手動登録の履歴を閲覧する権限がありません。');
     expect(screen.queryByText('Cached Mapping')).toBeNull();
     expect(screen.queryByText('Cached Scan')).toBeNull();
     expect(screen.queryByText('Fresh Mapping')).toBeNull();
@@ -187,7 +187,7 @@ describe('authorized scan history adjustments', () => {
     expect((screen.getByTestId('scan-code-input') as HTMLInputElement).disabled).toBe(true);
 
     allowed = true;
-    fireEvent.click(screen.getByRole('button', { name: '拠点の権限を再確認' }));
+    fireEvent.click(screen.getByRole('button', { name: '教室の権限を再確認' }));
     await screen.findByText('Fresh Mapping');
     await screen.findByText('Fresh Scan');
     fireEvent.click(screen.getByRole('tab', { name: '入退室の手動登録' }));
@@ -212,7 +212,7 @@ describe('authorized scan history adjustments', () => {
     await waitFor(() => expect(manualChecks).toBe(1));
     fireEvent.click(screen.getByRole('tab', { name: '端末スキャン' }));
     await act(async () => resolveManual(json({}, 404)));
-    await screen.findByText('この拠点のスキャン履歴を閲覧する権限がありません。');
+    await screen.findByText('この教室のスキャン履歴を閲覧する権限がありません。');
     await act(async () => resolvePeople(json([{ person_id: 'p1', person_name: 'Late Mapping' }])));
     expect(screen.queryByText('Earlier Scan')).toBeNull();
     expect(screen.queryByText('Late Mapping')).toBeNull();
@@ -239,7 +239,7 @@ describe('authorized scan history adjustments', () => {
     await screen.findByRole('button', { name: '手動登録の詳細を表示' });
     revoked = true;
     await act(async () => resolveOld(json({}, 404)));
-    await screen.findByText('この拠点の手動登録の履歴を閲覧する権限がありません。');
+    await screen.findByText('この教室の手動登録の履歴を閲覧する権限がありません。');
     expect(screen.queryByText('Synthetic Person')).toBeNull();
     expect(screen.queryByRole('button', { name: '手動登録の詳細を表示' })).toBeNull();
   });
@@ -266,7 +266,7 @@ describe('authorized scan history adjustments', () => {
     fireEvent.click(screen.getByRole('tab', { name: '端末スキャン' }));
     revoked = true;
     fireEvent.click(screen.getByTestId('history-refresh'));
-    await screen.findByText('この拠点のスキャン履歴を閲覧する権限がありません。');
+    await screen.findByText('この教室のスキャン履歴を閲覧する権限がありません。');
     await act(async () => resolvePeople(person('Late Mapping')));
     expect(screen.queryByText('Cached Mapping')).toBeNull();
     expect(screen.queryByText('Late Mapping')).toBeNull();
@@ -276,7 +276,7 @@ describe('authorized scan history adjustments', () => {
     expect(screen.queryByRole('button', { name: '手動登録の詳細を表示' })).toBeNull();
 
     revoked = false;
-    fireEvent.click(screen.getByRole('button', { name: '拠点の権限を再確認' }));
+    fireEvent.click(screen.getByRole('button', { name: '教室の権限を再確認' }));
     await screen.findByText('Fresh Mapping');
     await screen.findByRole('button', { name: '手動登録の詳細を表示' });
     expect((screen.getByTestId('scan-code-input') as HTMLInputElement).disabled).toBe(false);
@@ -301,7 +301,7 @@ describe('authorized scan history adjustments', () => {
     fireEvent.change(screen.getByTestId('history-status-filter'), { target: { value: 'sent' } });
     await waitFor(() => expect(fetch.mock.calls.some(([input]) => new URL(input).searchParams.has('status'))).toBe(true));
     await act(async () => rejectEarlier(json({}, 403)));
-    await screen.findByText('この拠点のスキャン履歴を閲覧する権限がありません。');
+    await screen.findByText('この教室のスキャン履歴を閲覧する権限がありません。');
     await act(async () => resolveNewer(json({ items: [{ ...device, person_name: 'Late Filtered Device' }], next_cursor: null })));
     expect(screen.queryByText('Late Filtered Device')).toBeNull();
     expect(screen.queryByText('Synthetic Person')).toBeNull();

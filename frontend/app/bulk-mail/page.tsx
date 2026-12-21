@@ -123,7 +123,7 @@ export default function BulkMailPage() {
   const scopeChanged = useCallback(() => {
     setPreview(null);
     setSubmission(null);
-    setError('利用できる拠点または送信先が変更されました。宛先を見直し、もう一度「送信内容を確認」を押してください。');
+    setError('利用できる教室または送信先が変更されました。宛先を見直し、もう一度「送信内容を確認」を押してください。');
     void reload();
   }, [reload]);
 
@@ -171,7 +171,7 @@ export default function BulkMailPage() {
       if (revision !== generation.current) return;
       if (cause instanceof ApiError && cause.code === 'SUBSCRIPTION_NOT_SENDABLE') subscriptionDenied(workspace.owner);
       else if (cause instanceof ApiError && cause.code === 'BULK_ADDRESS_CONFLICT') {
-        setError('大文字と小文字だけが異なるメールアドレスには同時に送信できません。利用者情報を確認し、宛先を選び直してください。');
+        setError('大文字と小文字だけが異なるメールアドレスには同時に送信できません。生徒名簿で通知先を確認し、宛先を選び直してください。');
       }
       else if (cause instanceof ApiError && [401, 403, 404, 409, 410].includes(cause.status)) scopeChanged();
       else if (cause instanceof ApiError && [400, 413, 422].includes(cause.status)) setError('件名、本文、選択人数を確認してください。文章が長い場合は短くしてから、もう一度「送信内容を確認」を押してください。');
@@ -227,7 +227,7 @@ export default function BulkMailPage() {
                   <h2 id="bulk-write" className="text-lg font-semibold">メール内容</h2>
                   <div>
                     <label htmlFor="bulk-subject" className="font-medium">件名</label>
-                    <p id="subject-help" className="mb-2 mt-1 text-sm text-slate-600">件名は1行で入力してください。例「金曜日の受付時間変更のお知らせ」</p>
+                    <p id="subject-help" className="mb-2 mt-1 text-sm text-slate-600">件名は1行で入力してください。例「金曜日の授業開始時刻の変更」</p>
                     <input id="bulk-subject" aria-describedby="subject-help" required value={draft.subject}
                       aria-invalid={Boolean(titleError)} onChange={(e) => { setDraft({ ...draft, subject: e.target.value }); setError(''); }}
                       onPaste={(e) => {
@@ -241,7 +241,7 @@ export default function BulkMailPage() {
                   </div>
                   <div>
                     <label htmlFor="bulk-body" className="font-medium">本文</label>
-                    <p id="body-help" className="mb-2 mt-1 text-sm text-slate-600">本文は改行できます。例「今週金曜日の受付時間は14時から17時までです。」</p>
+                    <p id="body-help" className="mb-2 mt-1 text-sm text-slate-600">本文は改行できます。例「今週金曜日の授業は、いつもより30分遅い18時30分に始まります。」</p>
                     <textarea id="bulk-body" aria-describedby="body-help" rows={6} required value={draft.body}
                       onChange={(e) => setDraft({ ...draft, body: e.target.value })} className="w-full rounded border border-slate-300 px-3 py-2" />
                   </div>
@@ -258,7 +258,7 @@ export default function BulkMailPage() {
               </div>
             </form>
             {!preview && (error || draft.selectionChanged) && (
-              <p role="alert" className="text-sm text-red-700">{error || '選択した利用者の一部が送信対象外になりました。宛先を確認してください。'}</p>
+              <p role="alert" className="text-sm text-red-700">{error || '選択した生徒の一部が送信対象外になりました。宛先を確認してください。'}</p>
             )}
             <SendingRecords key={workspace.revision} api={api} initial={workspace.records} recentId={submission?.id} onDenied={scopeChanged} />
             {preview && <ConfirmationDialog preview={preview.value} submitting={action === 'confirm'} error={error}

@@ -34,7 +34,7 @@ test('operator confirms three people as one group and reads both history panels'
   await page.getByLabel('本文', { exact: true }).fill('周五下午两点开始。\n请从东门进入。');
   await page.getByRole('button', { name: '送信内容を確認' }).click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog).toContainText('2拠点・3人・2件のメールアドレス');
+  await expect(dialog).toContainText('2教室・生徒3人・送信先2件');
   await expect(dialog).toContainText('周五接待时间');
   await expect(dialog).toContainText('请从东门进入。');
   await dialog.getByRole('button', { name: '編集に戻る' }).click();

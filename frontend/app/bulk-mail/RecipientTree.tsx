@@ -22,11 +22,11 @@ export default function RecipientTree({ locations, selected, onSelect }: Props) 
   return (
     <section aria-labelledby="bulk-recipients" className="min-w-0 rounded-lg border border-slate-200 bg-white p-5">
       <h2 id="bulk-recipients" className="text-lg font-semibold">宛先</h2>
-      <p className="mt-1 text-sm text-slate-600">拠点にチェックを入れると、その拠点の送信対象者を全員選択できます。拠点名を押すと利用者ごとに確認できます。</p>
+      <p className="mt-1 text-sm text-slate-600">教室にチェックを入れると、その教室で送信対象となる生徒を全員選択できます。生徒ごとに選ぶには、教室名を押してください。</p>
       {locations.length > 0 && !hasRecipients && (
         <p className="mt-4 text-sm text-slate-700">選択できる宛先はありません。</p>
       )}
-      {locations.length === 0 ? <p className="mt-5 text-sm text-slate-600">選択できる拠点はありません。</p> : (
+      {locations.length === 0 ? <p className="mt-5 text-sm text-slate-600">選択できる教室はありません。</p> : (
         <ul className="mt-4 divide-y border-y border-slate-200">
           {locations.map(({ id, name, people }) => {
             const eligible = people.filter(p => p.eligibility === 'eligible');
@@ -61,7 +61,7 @@ export default function RecipientTree({ locations, selected, onSelect }: Props) 
                         </label>
                       </li>
                     ))}
-                    {people.length === 0 && <li className="py-2 text-slate-500">選択できる利用者はいません</li>}
+                    {people.length === 0 && <li className="py-2 text-slate-500">選択できる生徒はいません</li>}
                   </ul>
                 )}
               </li>

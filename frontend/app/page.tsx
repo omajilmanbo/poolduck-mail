@@ -764,7 +764,7 @@ export default function HomePage() {
               <p className="text-sm font-semibold uppercase tracking-wide text-emerald-700">Poolduck Mail</p>
               <h1 className="mt-3 max-w-2xl text-4xl font-semibold leading-tight">入退室メール通知</h1>
               <p className="mt-4 max-w-xl text-base leading-7 text-slate-600">
-                ログインして拠点を選び、利用者の入室・退室コードをスキャンすると、入退室を記録してメールで通知します。
+                教室で生徒の入退室コードをスキャンすると、入室・退室の時刻を記録し、保護者などにメールでお知らせします。
               </p>
               <a href="/help" target="_blank" rel="noopener noreferrer" className="mt-5 inline-flex rounded-md border border-emerald-700 px-4 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700">
                 利用ガイド（新しいタブで開きます）
@@ -778,10 +778,10 @@ export default function HomePage() {
               </div>
 
               <label className="mb-4 block text-sm font-medium">
-                テナントコード
+                塾コード
                 <input
                   data-testid="tenant-code-input"
-                  title="テナントコードを半角英数字10文字で入力してください。"
+                  title="塾コードを半角英数字10文字で入力してください。"
                   disabled={!loginFormReady}
                   name="organization"
                   autoCapitalize="characters"
@@ -849,10 +849,10 @@ export default function HomePage() {
   }
 
   const reviewPanel = locationBlocked && <div className="flex flex-wrap items-center justify-between gap-2 p-4">
-    {locationReview?.status === 'checking' ? <p role="status" className="text-sm">拠点の権限を再確認しています…</p> : <>
+    {locationReview?.status === 'checking' ? <p role="status" className="text-sm">教室の権限を再確認しています…</p> : <>
       <p role="alert" className="text-sm text-red-700">{locationReview?.status === 'denied'
-        ? `この拠点の${historyTab === 'manual' ? '手動登録の履歴' : 'スキャン履歴'}を閲覧する権限がありません。` : '現在、拠点の権限を確認できません。'}</p>
-      <button type="button" className={historyButtonClass} onClick={() => void verifyLocation(token, selectedLocationId)}>拠点の権限を再確認</button>
+        ? `この教室の${historyTab === 'manual' ? '手動登録の履歴' : 'スキャン履歴'}を閲覧する権限がありません。` : '現在、教室の権限を確認できません。'}</p>
+      <button type="button" className={historyButtonClass} onClick={() => void verifyLocation(token, selectedLocationId)}>教室の権限を再確認</button>
     </>}
   </div>;
 
@@ -881,7 +881,7 @@ export default function HomePage() {
               {user?.username ?? user?.email ?? 'ログイン中'}
             </span>
             <a href="/people" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">
-              利用者管理
+              生徒名簿
             </a>
             {user && bulkMailSession === user && (
               <a href="/bulk-mail" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">一斉メール</a>
@@ -889,7 +889,7 @@ export default function HomePage() {
             {user?.role === 'tenant_manager' ? (
               <>
                 <a href="/users" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">アカウント管理</a>
-                <a href="/locations" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">拠点管理</a>
+                <a href="/locations" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">教室管理</a>
                 <a href="/audit" className="rounded-md border border-slate-300 px-3 py-2 font-medium hover:bg-slate-50">操作履歴</a>
               </>
             ) : null}
@@ -932,7 +932,7 @@ export default function HomePage() {
 
           <section className="rounded-md border border-slate-200 bg-white p-4">
             <label className="block text-sm font-semibold">
-              拠点
+              教室
               <select
                 data-testid="location-select"
                 value={selectedLocationId}
@@ -959,14 +959,14 @@ export default function HomePage() {
           </section>
 
           <section className="rounded-md border border-slate-200 bg-white p-4">
-            <h2 className="text-base font-semibold">利用者一覧</h2>
+            <h2 className="text-base font-semibold">生徒一覧</h2>
             <div className="mt-3 max-h-80 overflow-auto">
               <table className="w-full min-w-[18rem] text-left text-sm">
                 <thead className="sticky top-0 bg-white text-xs uppercase text-slate-500">
                   <tr>
-                    <th className="border-b border-slate-200 py-2 pr-2">氏名</th>
-                    <th className="border-b border-slate-200 py-2 pr-2">利用者コード</th>
-                    <th className="border-b border-slate-200 py-2">メールアドレス</th>
+                    <th className="border-b border-slate-200 py-2 pr-2">生徒名</th>
+                    <th className="border-b border-slate-200 py-2 pr-2">生徒コード</th>
+                    <th className="border-b border-slate-200 py-2">通知先</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -979,7 +979,7 @@ export default function HomePage() {
                   ))}
                 </tbody>
               </table>
-              {!people.length ? <p className="py-4 text-sm text-slate-500">登録済みの利用者はいません</p> : null}
+              {!people.length ? <p className="py-4 text-sm text-slate-500">登録済みの生徒はいません</p> : null}
             </div>
           </section>
         </aside>
@@ -1021,7 +1021,7 @@ export default function HomePage() {
                 {`${user?.role === 'tenant_manager' ? '運営窓口' : '管理者'}にお問い合わせください。`}
               </p>
             ) : null}
-            {selectedLocation && !selectedLocation.is_active && <p className="mt-3 text-sm text-slate-600">この拠点は現在、利用停止中です。履歴は閲覧できます。</p>}
+            {selectedLocation && !selectedLocation.is_active && <p className="mt-3 text-sm text-slate-600">この教室は現在、利用停止中です。履歴は閲覧できます。</p>}
             {scanWarning && (
               <p role="status" className="mt-3 text-sm text-amber-800">
                 {scanActionLabel(scanWarning.action)}を記録しました。前回と同じ区分です。{repeatedScanHint(scanWarning.action)}
@@ -1145,8 +1145,8 @@ export default function HomePage() {
                 </colgroup>
                 <thead className="bg-slate-50 text-xs uppercase text-slate-500">
                   <tr>
-                    <th scope="col" className="px-4 py-3">利用者名</th>
-                    <th scope="col" className="px-4 py-3">利用者コード</th>
+                    <th scope="col" className="px-4 py-3">生徒名</th>
+                    <th scope="col" className="px-4 py-3">生徒コード</th>
                     <th scope="col" className="px-2 py-3">入退室区分</th>
                     <th scope="col" className="px-2 py-3">日時</th>
                     <th scope="col" className="px-4 py-3">送信状況</th>
