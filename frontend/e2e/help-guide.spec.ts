@@ -22,6 +22,11 @@ for (const { width, height, javaScriptEnabled } of [
       const last = page.locator('#faq');
       const back = last.getByRole('link', { name: 'ページの先頭に戻る' });
       const title = page.getByRole('heading', { level: 1, name: '利用ガイド' });
+      const overview = page.locator('#help-top dl');
+      await expect(overview.locator('dt')).toHaveText(['管理者', 'オペレーター']);
+      await expect(overview).toContainText('割り当てられた教室');
+      await expect(page.locator('#login')).toContainText('10文字のテナントコード');
+      await expect(page.locator('main')).not.toContainText('塾コード');
       const checkTop = async () => {
         await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
         await expect(page.locator('#help-top')).toBeFocused();
@@ -74,6 +79,8 @@ for (const { width, height, javaScriptEnabled } of [
       await page.keyboard.press('Enter');
       await checkTop();
       await page.keyboard.press('Tab');
+      await expect(page.getByRole('link', { name: 'ログイン画面またはスキャン画面に戻る' })).toBeFocused();
+      await page.keyboard.press('Tab');
       await expect(page.getByRole('link', { name: '管理者の初期設定へ' })).toBeFocused();
       await page.keyboard.press('Tab');
       await expect(page.getByRole('link', { name: 'オペレーターの受付手順へ' })).toBeFocused();
@@ -87,8 +94,6 @@ for (const { width, height, javaScriptEnabled } of [
       await page.locator('#login a[href="#help-top"]').click();
       await checkTop();
       await page.getByRole('link', { name: 'オペレーターの受付手順へ' }).focus();
-      await page.keyboard.press('Tab');
-      await expect(page.getByRole('link', { name: 'ログイン画面またはスキャン画面に戻る' })).toBeFocused();
       await page.keyboard.press('Tab');
       await expect(toggle).toBeFocused();
       await expect(toggle).toBeInViewport();

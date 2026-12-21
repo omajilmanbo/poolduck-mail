@@ -778,10 +778,10 @@ export default function HomePage() {
               </div>
 
               <label className="mb-4 block text-sm font-medium">
-                塾コード
+                テナントコード
                 <input
                   data-testid="tenant-code-input"
-                  title="塾コードを半角英数字10文字で入力してください。"
+                  title="テナントコードを半角英数字10文字で入力してください。"
                   disabled={!loginFormReady}
                   name="organization"
                   autoCapitalize="characters"

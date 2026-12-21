@@ -376,11 +376,13 @@ describe('history workspace', () => {
   it('keeps login labels and rejected credentials free of server details', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ code: 'LOGIN_FAILED', message: '内部错误 tenant_code', user: { tenant_name: '合成校 Denied' } }, 401)));
     render(<HomePage />);
-    fireEvent.change(screen.getByLabelText('塾コード'), { target: { value: '10CA000001' } });
+    const tenantCode = screen.getByLabelText('テナントコード');
+    expect(tenantCode.getAttribute('title')).toBe('テナントコードを半角英数字10文字で入力してください。');
+    fireEvent.change(tenantCode, { target: { value: '10CA000001' } });
     fireEvent.change(screen.getByLabelText('ユーザー名またはメールアドレス'), { target: { value: 'synthetic' } });
     fireEvent.change(screen.getByLabelText('パスワード'), { target: { value: 'synthetic' } });
     fireEvent.click(screen.getByRole('button', { name: 'ログイン' }));
-    await screen.findByText('ログインできませんでした。塾コードとログイン情報を確認してください。');
+    await screen.findByText('ログインできませんでした。テナントコードとログイン情報を確認してください。');
     expect(document.body.textContent).not.toMatch(/内部错误|tenant_code|password|LOGIN_FAILED|localhost|sandbox|合成校 Denied/);
   });
 

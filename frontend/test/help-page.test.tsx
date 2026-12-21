@@ -56,9 +56,9 @@ describe('HTML user guide', () => {
     expect(chapters.map(chapter => chapter.id)).toEqual(ids);
 
     const [locations, accounts, people, scan] = chapters;
-    expect(locations.textContent).toMatch(/10文字の塾コード.*メールアドレス.*開通.*「テナントコード」/);
+    expect(locations.textContent).toMatch(/10文字のテナントコード.*メールアドレス.*パスワード/);
     expect(locations.textContent).toContain('塾名');
-    expect(scan.textContent).toMatch(/オペレーターは塾コード、ユーザー名または登録済みのメールアドレス/);
+    expect(scan.textContent).toMatch(/オペレーターはテナントコード、ユーザー名または登録済みのメールアドレス/);
     expect(locations.textContent).toMatch(/初回ログインと最初の教室の登録.*「変更して再ログイン」.*「教室管理」.*「教室名」.*「教室を追加」.*「有効」.*「ホームに戻る」/);
     expect(accounts.textContent).toMatch(/オペレーターの追加と担当教室の設定.*「アカウント管理」.*「ユーザー名」.*「メールアドレス（任意）」.*「初期パスワード」.*「アカウントを追加」/);
     expect(accounts.textContent).toMatch(/「アカウントを追加」.*「教室を設定」.*チェック.*「アクセス権を保存」.*「教室のアクセス権」/);
@@ -73,6 +73,11 @@ describe('HTML user guide', () => {
     const header = document.getElementById('help-top');
     expect(header?.textContent).toMatch(/塾.*生徒.*入室.*退室.*保護者.*登録.*メール.*履歴.*一斉メール/);
     expect(header?.textContent).toMatch(/ログイン前.*生徒の情報.*表示されません/);
+    const roles = header?.querySelector('dl');
+    expect(header?.textContent).toMatch(/入室・退室.*管理者.*オペレーターの受付手順へ/);
+    expect(roles?.querySelectorAll('dt').length).toBe(2);
+    expect(roles?.textContent).toMatch(/管理者.*塾全体.*担当教室.*訂正・手動登録.*CSV出力.*管理者の初期設定へ/);
+    expect(roles?.textContent).toMatch(/オペレーター.*受付.*割り当てられた教室.*生徒名簿.*スキャン.*履歴.*オペレーターの受付手順へ/);
     expect(screen.getByRole('link', { name: '管理者の初期設定へ' }).getAttribute('href')).toBe('#login');
     expect(screen.getByRole('link', { name: 'オペレーターの受付手順へ' }).getAttribute('href')).toBe('#scan');
 
@@ -99,7 +104,9 @@ describe('HTML user guide', () => {
       [element.getAttribute('aria-label'), element.getAttribute('title')].join(' '));
     const copy = [metadata.title, metadata.description, container.textContent, ...labels].join(' ');
     expect(copy).not.toMatch(/利用者|拠点|組織/);
-    expect(copy.match(/テナント/g)).toHaveLength(1);
+    expect(copy).not.toContain('塾コード');
+    expect(copy.replaceAll('テナントコード', '')).not.toContain('テナント');
+    expect(document.getElementById('faq')?.textContent).toContain('テナントコード');
     expect(copy).not.toMatch(/使用手册|扫码|租户|地点权限|群发|邮件|操作记录|订阅|登录|返回|导出|补录/);
     expect(copy).not.toMatch(/\b(?:tenant\w*|person_code|location\w*|operator|platform_admin|manual|mock|OCI|UUID|API|MVP|waiting|queued|processing|sent|failed|canceled|delivery_unknown|entry|exit|unknown|trial|active|expired|suspended)\b/i);
   });

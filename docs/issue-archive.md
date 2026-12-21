@@ -23,6 +23,7 @@ GitHub Issue 是 Scope、状态、验收标准和讨论记录的权威来源；�
 
 | Issue | 摘要 | 阶段备注 | 人工确认 |
 |---|---|---|---|
+| [#324](https://github.com/omajilmanbo/poolduck-mail/issues/324) | 保留「テナントコード」并在利用ガイド操作步骤前说明管理者和オペレーター的职责 | 实施状态见 GitHub | 否 |
 | [#322](https://github.com/omajilmanbo/poolduck-mail/issues/322) | 面向学習塾统一生徒名簿和教室等用语，按管理者与オペレーター说明使用场景和步骤 | 实施状态见 GitHub | 否 |
 | [#321](https://github.com/omajilmanbo/poolduck-mail/issues/321) | 登录后在扫码主页产品名右侧显示所属租户名称，缩小「利用ガイド」按钮 | 实施状态见 GitHub | 合并前由负责人审阅 |
 | [#320](https://github.com/omajilmanbo/poolduck-mail/issues/320) | 按首次设置顺序编排利用ガイド，先创建拠点、添加操作员并分配拠点，再登记利用者和扫码 | 实施状态见 GitHub | 否 |
