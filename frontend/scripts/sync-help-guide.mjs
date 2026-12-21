@@ -11,12 +11,19 @@ const start = '<!-- web-help:start -->';
 const end = '<!-- web-help:end -->';
 const section = [
   start,
-  '## 基本操作',
-  '',
   manual.intro,
   '',
-  ...manual.sections.flatMap((entry) => [
+  ...manual.shortcuts.map(({ id, title }) => `- [${title}](#${id})`),
+  '',
+  manual.privacy,
+  '',
+  ...manual.sections.flatMap((entry, index) => [
+    ...(entry.group !== manual.sections[index - 1]?.group ? [`## ${entry.group}`, ''] : []),
+    `<a id="${entry.id}"></a>`,
+    '',
     `### ${entry.title}`,
+    '',
+    entry.summary,
     '',
     ...entry.items.map((item) => `- ${item}`),
     '',
