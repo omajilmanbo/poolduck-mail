@@ -13,8 +13,11 @@ const section = [
   start,
   manual.intro,
   '',
-  ...manual.shortcuts.map(({ id, title }) => `- [${title}](#${id})`),
-  '',
+  ...manual.shortcuts.flatMap(({ id, role, description, title }) => [
+    `**${role}**`, '',
+    description, '',
+    `[${title}](#${id})`, '',
+  ]),
   manual.privacy,
   '',
   ...manual.sections.flatMap((entry, index) => [

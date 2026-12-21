@@ -15,18 +15,11 @@ export default function HelpPage() {
       </a>
       <main className="min-h-screen bg-stone-100 px-4 py-6 text-slate-950 sm:px-6 sm:py-10">
         <div className="mx-auto max-w-6xl">
-          <header id="help-top" tabIndex={-1} className={`grid scroll-mt-10 items-center gap-4 rounded-lg border border-slate-200 bg-white p-5 shadow-sm sm:p-7 lg:grid-cols-[1fr_21rem] lg:gap-8 ${focus}`}>
+          <header id="help-top" tabIndex={-1} className={`grid scroll-mt-10 items-center gap-4 rounded-lg border border-slate-200 bg-white p-4 shadow-sm sm:p-7 lg:grid-cols-[1fr_21rem] lg:gap-x-8 lg:gap-y-5 ${focus}`}>
             <div>
               <p className="text-sm font-semibold uppercase tracking-wide text-emerald-700">Poolduck Mail</p>
               <h1 className="mt-2 text-3xl font-semibold sm:text-4xl">{manual.title}</h1>
-              <p className="mt-3 leading-7 text-slate-600">{manual.intro}</p>
-              <div className="mt-4 flex flex-wrap gap-2">
-                {manual.shortcuts.map(({ id, title }) => (
-                  <a key={id} href={`#${id}`} className={`inline-flex items-center gap-2 rounded-md bg-emerald-50 px-3 py-2.5 text-sm font-semibold text-emerald-900 hover:bg-emerald-100 ${focus}`}>
-                    {title}<span aria-hidden="true">↓</span>
-                  </a>
-                ))}
-              </div>
+              <p className="mt-3 text-sm leading-6 text-slate-600 sm:text-base sm:leading-7">{manual.intro}</p>
             </div>
             <div>
               <p className="mb-3 text-sm leading-6 text-slate-600">{manual.privacy}</p>
@@ -35,6 +28,19 @@ export default function HelpPage() {
               </a>
               <p className="mt-2 text-sm leading-6 text-slate-600">入力途中の画面に戻るには、このタブを閉じて元のタブに切り替えてください。</p>
             </div>
+            <dl className="grid gap-3 sm:grid-cols-2 lg:col-span-2">
+              {manual.shortcuts.map(({ id, role, description, title }) => (
+                <div key={id} className="flex flex-col rounded-lg bg-emerald-50/60 px-3 py-3 sm:px-5 sm:py-4">
+                  <dt className="font-semibold text-emerald-900">{role}</dt>
+                  <dd className="mt-1 grow text-sm leading-6 text-slate-700">{description}</dd>
+                  <dd className="mt-1">
+                    <a href={`#${id}`} className={`inline-flex items-center gap-2 rounded py-1 text-sm font-semibold text-emerald-800 underline-offset-4 hover:underline ${focus}`}>
+                      {title}<span aria-hidden="true">↓</span>
+                    </a>
+                  </dd>
+                </div>
+              ))}
+            </dl>
           </header>
 
           <div className="mt-5 grid items-start gap-5 lg:grid-cols-[21rem_minmax(0,1fr)]">

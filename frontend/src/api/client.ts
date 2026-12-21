@@ -367,7 +367,7 @@ function normalizeBaseUrl(baseUrl: string) {
 // Only display messages selected by code. Server text may include private data.
 export function apiErrorLabel(status: number, code?: string) {
   switch (code) {
-    case 'LOGIN_FAILED': return 'ログインできませんでした。塾コードとログイン情報を確認してください。';
+    case 'LOGIN_FAILED': return 'ログインできませんでした。テナントコードとログイン情報を確認してください。';
     case 'LOGIN_RATE_LIMITED': return 'ログインの試行回数が上限に達しました。しばらくしてからお試しください。';
     case 'PASSWORD_CHANGE_REQUIRED': return '初期パスワードを変更してください。';
     case 'ROLE_FORBIDDEN': return 'この操作を行う権限がありません。';
