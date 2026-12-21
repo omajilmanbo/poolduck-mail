@@ -88,6 +88,7 @@ describe('HTML user guide', () => {
       for (const id of ids) expect(document.getElementById(id)?.textContent).toContain(group);
     }
     expect(document.getElementById('history')?.textContent).toMatch(/訂正や追加.*管理者に依頼/);
+    expect(document.getElementById('bulk-mail')?.textContent).toContain('一斉メールが利用できる場合は');
     expect(document.getElementById('adjustments')?.textContent).toMatch(/オペレーターも担当教室.*確認.*管理者だけ/);
   });
 

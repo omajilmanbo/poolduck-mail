@@ -53,6 +53,23 @@ describe('management pages', () => {
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining('これまでの履歴は残ります'));
   });
 
+  it('distinguishes stopping a classroom from cancelling a scan notification', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/auth/me')) return json({ user: { role: 'tenant_manager' } });
+      if (url.endsWith('/api/locations?include_deleted=true')) {
+        return json([{ location_id: '10CA1001', location_code: '10CA1001', location_name: '桜台教室', is_active: true }]);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<LocationsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '停止' }));
+    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/取り消せるとは限りません.*取消期間内に「スキャンと送信を取り消す」/));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps the original location name and explains conflicts without exposing server details', async () => {
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);

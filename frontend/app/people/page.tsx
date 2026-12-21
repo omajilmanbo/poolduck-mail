@@ -50,7 +50,7 @@ export default function PeoplePage() {
 
   return (
     <main className="min-h-screen bg-stone-100 p-4 text-slate-950 sm:p-6">
-      <div className="mx-auto grid max-w-5xl gap-5">
+      <div className="mx-auto grid max-w-5xl grid-cols-1 gap-5">
         <header className="flex items-center justify-between gap-4">
           <h1 className="text-2xl font-semibold">生徒名簿</h1>
           <a href="/" className="text-sm text-emerald-700">ホームに戻る</a>

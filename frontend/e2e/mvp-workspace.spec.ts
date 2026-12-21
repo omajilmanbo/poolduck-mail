@@ -172,6 +172,12 @@ test('operator can create, edit, deactivate and reactivate a person mapping', as
   const personCode = (await row.locator('td').nth(1).innerText()).trim();
   expect(personCode).toMatch(/^[0-9A-HJKMNP-TV-Z]{12}$/);
 
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({ width: 320, height: 680 });
+  await expect(page.getByRole('link', { name: 'ホームに戻る' })).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.setViewportSize(viewport);
+
   await row.getByRole('button', { name: '入退室コードを表示' }).click();
   const codeDialog = page.getByRole('dialog');
   await expect(codeDialog.getByRole('img')).toHaveCount(4);

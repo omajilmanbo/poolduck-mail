@@ -150,7 +150,7 @@ export default function LocationsPage() {
                               disabled={busy}
                               className="text-amber-700 disabled:text-slate-400"
                               onClick={() => {
-                                if (window.confirm('この教室を停止しますか？スキャンや生徒情報の登録・変更ができなくなり、送信待ちのメールは取り消されます。これまでの履歴は残ります。')) {
+                                if (window.confirm('この教室を停止しますか？スキャンや生徒情報の登録・変更ができなくなります。これまでの履歴は残ります。教室を停止しても、通知メールの送信を取り消せるとは限りません。誤ってスキャンした場合は、取消期間内に「スキャンと送信を取り消す」を押してください。')) {
                                   void run(() => api.deactivateLocation(row.location_id), '教室の利用を停止しました。');
                                 }
                               }}
