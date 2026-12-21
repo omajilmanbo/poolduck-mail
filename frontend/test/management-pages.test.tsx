@@ -23,12 +23,15 @@ describe('management pages', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<PeoplePage />);
     expect(await screen.findByText('p***n@example.local')).not.toBeNull();
+    expect(screen.getByRole('heading', { name: '生徒名簿' })).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: '生徒名' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '生徒を追加' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '入退室コードを表示' })).not.toBeNull();
     expect(screen.queryByLabelText('scan_code')).toBeNull();
     expect(screen.queryByDisplayValue('person@example.local')).toBeNull();
     fireEvent.click(screen.getByText('編集'));
     expect(await screen.findByDisplayValue('person@example.local')).not.toBeNull();
-    expect((screen.getByLabelText('メールアドレス') as HTMLInputElement).type).toBe('email');
+    expect((screen.getByLabelText('通知先メールアドレス') as HTMLInputElement).type).toBe('email');
   });
 
   it('shows a stop-impact confirmation before soft-deactivation', async () => {
@@ -65,10 +68,10 @@ describe('management pages', () => {
     render(<LocationsPage />);
     expect(screen.getByText('権限を確認しています…')).not.toBeNull();
     fireEvent.click(await screen.findByRole('button', { name: '編集' }));
-    expect(screen.getByLabelText('拠点名')).toHaveProperty('value', '上海办公室');
-    fireEvent.change(screen.getByLabelText('拠点名'), { target: { value: 'Tokyo' } });
+    expect(screen.getByLabelText('教室名')).toHaveProperty('value', '上海办公室');
+    fireEvent.change(screen.getByLabelText('教室名'), { target: { value: 'Tokyo' } });
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
-    expect((await screen.findByRole('alert')).textContent).toBe('この拠点名はすでに使われています。別の名前を入力してください。');
+    expect((await screen.findByRole('alert')).textContent).toBe('この教室名はすでに使われています。別の名前を入力してください。');
     expect(screen.getByText('上海办公室')).not.toBeNull();
   });
 
@@ -88,8 +91,8 @@ describe('management pages', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<PeoplePage />);
     fireEvent.click(await screen.findByRole('button', { name: '編集' }));
-    expect((await screen.findByRole('alert')).textContent).toBe('拠点が見つからないか、アクセス権限がありません。');
-    expect(screen.getByLabelText('メールアドレス')).toHaveProperty('value', '');
+    expect((await screen.findByRole('alert')).textContent).toBe('教室が見つからないか、アクセス権限がありません。');
+    expect(screen.getByLabelText('通知先メールアドレス')).toHaveProperty('value', '');
     expect(screen.getByRole('button', { name: '保存' })).toHaveProperty('disabled', true);
     expect(screen.getByRole('button', { name: '再試行' })).not.toBeNull();
   });
@@ -119,7 +122,7 @@ describe('management pages', () => {
     render(<LocationsPage />);
     fireEvent.click(await screen.findByRole('button', { name: '削除' }));
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining('14日以内は復元できます'));
-    expect((await screen.findByRole('status')).textContent).toContain('拠点を削除しました。');
+    expect((await screen.findByRole('status')).textContent).toContain('教室を削除しました。');
     expect(screen.getByText('削除予定（残り1日）')).not.toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '復元' }));
     expect((await screen.findByRole('alert')).textContent).toBe('14日間の復元期限を過ぎたため、復元できません。');
@@ -177,10 +180,10 @@ describe('management pages', () => {
     render(<LocationsPage />);
 
     expect(await screen.findByText('A1B2C3D4')).not.toBeNull();
-    expect(screen.queryByPlaceholderText('拠点コード')).toBeNull();
+    expect(screen.queryByPlaceholderText('教室コード')).toBeNull();
     expect(screen.queryByText('office')).toBeNull();
-    fireEvent.change(screen.getByPlaceholderText('拠点名'), { target: { value: 'Tokyo' } });
-    fireEvent.click(screen.getByRole('button', { name: '拠点を追加' }));
+    fireEvent.change(screen.getByPlaceholderText('教室名'), { target: { value: 'Tokyo' } });
+    fireEvent.click(screen.getByRole('button', { name: '教室を追加' }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       expect.stringContaining('/api/locations'),
       expect.objectContaining({ method: 'POST', body: JSON.stringify({ location_name: 'Tokyo' }) }),

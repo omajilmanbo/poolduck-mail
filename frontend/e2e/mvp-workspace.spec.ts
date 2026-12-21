@@ -40,7 +40,7 @@ test('MVP GUI: login, rejected/mapped scan, history refresh, and sandbox result'
     .getByTestId('scan-code-input')
     .fill('E01K0ABC19999');
   await page.getByTestId('scan-submit').click();
-  await expect(page.getByText('この拠点では利用できないコードです。拠点と入退室コードを確認してください。')).toBeVisible();
+  await expect(page.getByText('この教室では利用できないコードです。教室と入退室コードを確認してください。')).toBeVisible();
   await expect(page.getByText('01K0ABC19999')).toHaveCount(0);
 
   await page
@@ -160,13 +160,13 @@ test('MVP GUI blocks scan entry for suspended subscriptions', async ({ page }) =
 
 test('operator can create, edit, deactivate and reactivate a person mapping', async ({ page }) => {
   await login(page, { tenantCode: activeTenantCode, identifier: 'local-operator' });
-  await page.getByRole('link', { name: '利用者管理' }).click();
+  await page.getByRole('link', { name: '生徒名簿' }).click();
   const suffix = Date.now().toString();
   const personName = `E2E Person ${suffix}`;
   const updatedPersonName = `${personName} Updated`;
-  await page.getByLabel('氏名').fill(personName);
-  await page.getByLabel('メールアドレス').fill(`e2e-${suffix}@example.local`);
-  await page.getByRole('button', { name: '追加' }).click();
+  await page.getByLabel('生徒名').fill(personName);
+  await page.getByLabel('通知先メールアドレス').fill(`e2e-${suffix}@example.local`);
+  await page.getByRole('button', { name: '生徒を追加', exact: true }).click();
   const row = page.getByRole('row').filter({ hasText: personName });
   await expect(row).toBeVisible();
   const personCode = (await row.locator('td').nth(1).innerText()).trim();
@@ -182,7 +182,7 @@ test('operator can create, edit, deactivate and reactivate a person mapping', as
   expect((await downloadPromise).suggestedFilename()).toBe(`${personCode}-action-codes.zip`);
   await codeDialog.getByRole('button', { name: '閉じる' }).click();
 
-  const nameInput = page.getByLabel('氏名');
+  const nameInput = page.getByLabel('生徒名');
   await row.getByRole('button', { name: '編集' }).click();
   await expect(nameInput).toHaveValue(personName);
   await nameInput.fill(updatedPersonName);
@@ -213,18 +213,18 @@ test('operator can create, edit, deactivate and reactivate a person mapping', as
 
 test('tenant_manager can manage locations while operator has no location navigation', async ({ page }) => {
   await login(page, { tenantCode: activeTenantCode, identifier: 'local-operator' });
-  await expect(page.getByRole('link', { name: '拠点管理' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: '教室管理' })).toHaveCount(0);
   await page.getByRole('button', { name: 'ログアウト' }).click();
   await expect(page.getByTestId('tenant-code-input')).toBeVisible();
 
   await login(page, { tenantCode: activeTenantCode, identifier: 'tenant-manager@example.local' });
   await expect(page.getByText('mvp-local', { exact: true })).toHaveCount(0);
-  await page.getByRole('link', { name: '拠点管理' }).click();
+  await page.getByRole('link', { name: '教室管理' }).click();
   const locationName = `E2E Location ${Date.now()}`;
-  await expect(page.getByPlaceholder('拠点コード')).toHaveCount(0);
+  await expect(page.getByPlaceholder('教室コード')).toHaveCount(0);
   await expect(page.locator('select')).toHaveCount(0);
-  await page.getByPlaceholder('拠点名').fill(locationName);
-  await page.getByRole('button', { name: '拠点を追加' }).click();
+  await page.getByPlaceholder('教室名').fill(locationName);
+  await page.getByRole('button', { name: '教室を追加' }).click();
   const row = page.getByRole('row').filter({ hasText: locationName });
   await expect(row).toBeVisible();
   const code = (await row.locator('td').first().innerText()).trim();
@@ -293,7 +293,7 @@ test('tenant_manager assigns and revokes operator location access from user mana
 
   let row = page.getByRole('row').filter({ hasText: username });
   await page.setViewportSize({ width: 900, height: 480 });
-  await row.getByRole('button', { name: '拠点を設定' }).click();
+  await row.getByRole('button', { name: '教室を設定' }).click();
   let dialog = page.getByRole('dialog');
   const saveButton = dialog.getByRole('button', { name: 'アクセス権を保存' });
   await expect(saveButton).toBeVisible();
@@ -322,12 +322,12 @@ test('tenant_manager assigns and revokes operator location access from user mana
   await login(page, { tenantCode: activeTenantCode, identifier: 'tenant-manager@example.local' });
   await page.getByRole('link', { name: 'アカウント管理' }).click();
   row = page.getByRole('row').filter({ hasText: username });
-  await row.getByRole('button', { name: '拠点を設定' }).click();
+  await row.getByRole('button', { name: '教室を設定' }).click();
   dialog = page.getByRole('dialog');
   await dialog.getByRole('checkbox', { name: /Local School/ }).uncheck();
   page.once('dialog', (confirmation) => confirmation.accept());
   await dialog.getByRole('button', { name: 'アクセス権を保存' }).click();
-  await expect(page.getByRole('status')).toContainText('権限を取り消した拠点には直ちにアクセスできなくなります');
+  await expect(page.getByRole('status')).toContainText('権限を取り消した教室には直ちにアクセスできなくなります');
 
   await page.getByRole('link', { name: 'ホームに戻る' }).click();
   await page.getByRole('button', { name: 'ログアウト' }).click();

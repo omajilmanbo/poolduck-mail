@@ -367,17 +367,17 @@ function normalizeBaseUrl(baseUrl: string) {
 // Only display messages selected by code. Server text may include private data.
 export function apiErrorLabel(status: number, code?: string) {
   switch (code) {
-    case 'LOGIN_FAILED': return 'ログインできませんでした。テナントコードとログイン情報を確認してください。';
+    case 'LOGIN_FAILED': return 'ログインできませんでした。塾コードとログイン情報を確認してください。';
     case 'LOGIN_RATE_LIMITED': return 'ログインの試行回数が上限に達しました。しばらくしてからお試しください。';
     case 'PASSWORD_CHANGE_REQUIRED': return '初期パスワードを変更してください。';
     case 'ROLE_FORBIDDEN': return 'この操作を行う権限がありません。';
     case 'SUBSCRIPTION_NOT_FOUND': return '契約情報を確認できませんでした。';
     case 'SUBSCRIPTION_NOT_SENDABLE': return '現在の契約状況ではスキャンとメール送信はできません。';
-    case 'LOCATION_INACTIVE': return 'この拠点は現在、利用停止中です。';
-    case 'LOCATION_NOT_FOUND': return 'この拠点にはアクセスできません。';
+    case 'LOCATION_INACTIVE': return 'この教室は現在、利用停止中です。';
+    case 'LOCATION_NOT_FOUND': return 'この教室にはアクセスできません。';
     case 'ACTION_CODE_INVALID': return '入退室コードが正しくありません。最新の入室コードまたは退室コードを使用してください。';
-    case 'SCAN_CODE_NOT_MAPPED': return 'この拠点では利用できないコードです。拠点と入退室コードを確認してください。';
-    case 'SCAN_ACTION_CONFLICT': return '今回は記録されませんでした。直前の10秒間に、同じ利用者の入退室が逆の区分で記録されています。履歴で入室・退室の区分をご確認ください。';
+    case 'SCAN_CODE_NOT_MAPPED': return 'この教室では利用できないコードです。教室と入退室コードを確認してください。';
+    case 'SCAN_ACTION_CONFLICT': return '今回は記録されませんでした。直前の10秒間に、同じ生徒の入退室が逆の区分で記録されています。履歴で入室・退室の区分をご確認ください。';
     case 'SCAN_EVENT_NOT_FOUND': return 'このスキャン記録は閲覧できません。';
     case 'IDEMPOTENCY_KEY_CONFLICT': return '前回の登録内容と異なります。履歴を確認してください。';
     case 'INVALID_CURSOR': return '履歴を更新してから、もう一度お試しください。';

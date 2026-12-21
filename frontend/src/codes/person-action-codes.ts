@@ -17,7 +17,7 @@ const PERSON_CODE_PATTERN = /^[0-9A-HJKMNP-TV-Z]{12}$/;
 
 export class InvalidPersonCodeError extends Error {
   constructor() {
-    super('利用者コードが未設定か、形式が正しくないため、入退室コードを作成できません。');
+    super('生徒コードが未設定か、形式が正しくないため、入退室コードを作成できません。');
   }
 }
 

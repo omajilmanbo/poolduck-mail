@@ -41,6 +41,9 @@ describe('history workspace', () => {
     expect(screen.queryByText(name)).toBeNull();
     const header = await screen.findByRole('banner');
     expect(within(header).getByText('Poolduck Mail').nextElementSibling?.textContent).toBe(name);
+    expect(within(header).getByRole('link', { name: '生徒名簿' }).getAttribute('href')).toBe('/people');
+    const classrooms = within(header).queryByRole('link', { name: '教室管理' });
+    expect(Boolean(classrooms)).toBe(role === 'tenant_manager');
     const organization = within(header).getByText(name);
     expect(organization.title).toBe(name);
     expect(organization.closest('.uppercase')).toBeNull();
@@ -117,7 +120,7 @@ describe('history workspace', () => {
       ? jsonResponse([{ location_id: locationId, location_code: 'OFFICE-A', location_name: 'Office', is_active: false }])
       : fetch(input));
     render(<HomePage />);
-    await screen.findByText('この拠点は現在、利用停止中です。履歴は閲覧できます。');
+    await screen.findByText('この教室は現在、利用停止中です。履歴は閲覧できます。');
     expect(screen.getByRole('option', { name: 'Office / OFFICE-A（停止中）' })).toBeTruthy();
     expect((screen.getByTestId('scan-submit') as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByRole('table', { name: 'スキャン履歴' })).toBeTruthy();
@@ -297,7 +300,7 @@ describe('history workspace', () => {
 
     expect(await screen.findByText('01K0ABC80001')).not.toBeNull();
     const historyTable = screen.getByRole('table', { name: 'スキャン履歴' });
-    expect(within(historyTable).getByRole('columnheader', { name: '利用者名' })).not.toBeNull();
+    expect(within(historyTable).getByRole('columnheader', { name: '生徒名' })).not.toBeNull();
     expect(within(historyTable).queryByRole('columnheader', { name: 'location' })).toBeNull();
     expect(within(historyTable).getByRole('cell', { name: 'History Person' })).not.toBeNull();
     expect(screen.getByTestId('scan-action').textContent).toContain('入室');
@@ -373,19 +376,19 @@ describe('history workspace', () => {
   it('keeps login labels and rejected credentials free of server details', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ code: 'LOGIN_FAILED', message: '内部错误 tenant_code', user: { tenant_name: '合成校 Denied' } }, 401)));
     render(<HomePage />);
-    fireEvent.change(screen.getByLabelText('テナントコード'), { target: { value: '10CA000001' } });
+    fireEvent.change(screen.getByLabelText('塾コード'), { target: { value: '10CA000001' } });
     fireEvent.change(screen.getByLabelText('ユーザー名またはメールアドレス'), { target: { value: 'synthetic' } });
     fireEvent.change(screen.getByLabelText('パスワード'), { target: { value: 'synthetic' } });
     fireEvent.click(screen.getByRole('button', { name: 'ログイン' }));
-    await screen.findByText('ログインできませんでした。テナントコードとログイン情報を確認してください。');
+    await screen.findByText('ログインできませんでした。塾コードとログイン情報を確認してください。');
     expect(document.body.textContent).not.toMatch(/内部错误|tenant_code|password|LOGIN_FAILED|localhost|sandbox|合成校 Denied/);
   });
 
   it.each([
     ['ACTION_CODE_INVALID', '入退室コードが正しくありません。'],
-    ['SCAN_CODE_NOT_MAPPED', 'この拠点では利用できないコードです。'],
-    ['LOCATION_INACTIVE', 'この拠点は現在、利用停止中です。'],
-    ['SCAN_ACTION_CONFLICT', '今回は記録されませんでした。直前の10秒間に、同じ利用者の入退室が逆の区分で記録されています。'],
+    ['SCAN_CODE_NOT_MAPPED', 'この教室では利用できないコードです。'],
+    ['LOCATION_INACTIVE', 'この教室は現在、利用停止中です。'],
+    ['SCAN_ACTION_CONFLICT', '今回は記録されませんでした。直前の10秒間に、同じ生徒の入退室が逆の区分で記録されています。'],
     ['UNEXPECTED_CODE', '入力内容を確認してください。'],
   ])('shows a safe Japanese scan rejection for %s', async (code, expected) => {
     const fetch = createWorkspaceFetch({ items: [], next_cursor: null });
@@ -420,7 +423,7 @@ describe('history workspace', () => {
     expect(genericStatus.textContent).toBe('送信失敗');
     expect(specificStatus.parentElement?.textContent).toContain(suppression);
     expect(table.getAllByRole('columnheader').map(header => header.textContent))
-      .toEqual(['利用者名', '利用者コード', '入退室区分', '日時', '送信状況']);
+      .toEqual(['生徒名', '生徒コード', '入退室区分', '日時', '送信状況']);
     expect(table.getAllByRole('cell', { name: '01K0ABC80001' })).toHaveLength(2);
     expect(table.queryByText('66666666-6666-4666-8666-666666666666')).toBeNull();
     expect(table.queryByText('邮件发送失败')).toBeNull();
@@ -446,7 +449,7 @@ describe('history workspace', () => {
     expect(screen.queryByText('previous-exit')).toBeNull();
     revoked = true;
     fireEvent.click(screen.getByTestId('history-refresh'));
-    await screen.findByText('この拠点のスキャン履歴を閲覧する権限がありません。');
+    await screen.findByText('この教室のスキャン履歴を閲覧する権限がありません。');
     expect(screen.queryByText('前回のスキャン')).toBeNull();
   });
 
@@ -636,7 +639,7 @@ describe('history workspace', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('開始日は終了日以前にしてください。');
     const before = fetchMock.mock.calls.filter(([input]) => String(input).includes('/api/scan-events?')).length;
     fireEvent.change(screen.getByTestId('history-to-filter'), { target: { value: '2026-07-04' } });
-    expect(await screen.findByText('この拠点のスキャン履歴を閲覧する権限がありません。')).not.toBeNull();
+    expect(await screen.findByText('この教室のスキャン履歴を閲覧する権限がありません。')).not.toBeNull();
     expect(fetchMock.mock.calls.filter(([input]) => String(input).includes('/api/scan-events?'))).toHaveLength(before + 1);
   });
 

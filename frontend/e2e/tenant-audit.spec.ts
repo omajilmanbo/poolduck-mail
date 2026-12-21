@@ -70,8 +70,8 @@ test('tenant audit pages through the submitted filters and resets on a new query
   const previous = pagination.getByRole('button', { name: '前のページ' });
   const next = pagination.getByRole('button', { name: '次のページ' });
   const status = pagination.getByRole('status');
-  const resources = page.getByRole('cell').filter({ hasText: /^利用者 [0-9]{12}$/ });
-  const resourceNames = items.map(({ resource_id }) => `利用者 ${resource_id}`);
+  const resources = page.getByRole('cell').filter({ hasText: /^生徒 [0-9]{12}$/ });
+  const resourceNames = items.map(({ resource_id }) => `生徒 ${resource_id}`);
 
   await expect(status).toHaveText('1ページ目・1件');
   const recentRow = page.getByRole('row').filter({ hasText: '不明な対象' });

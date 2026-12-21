@@ -52,12 +52,12 @@ export default function PeoplePage() {
     <main className="min-h-screen bg-stone-100 p-4 text-slate-950 sm:p-6">
       <div className="mx-auto grid max-w-5xl gap-5">
         <header className="flex items-center justify-between gap-4">
-          <h1 className="text-2xl font-semibold">利用者管理</h1>
+          <h1 className="text-2xl font-semibold">生徒名簿</h1>
           <a href="/" className="text-sm text-emerald-700">ホームに戻る</a>
         </header>
         <section className="rounded-md border bg-white p-4">
           <label className="text-sm font-medium">
-            拠点
+            教室
             <select
               value={locationId}
               onChange={(event) => setLocationId(event.target.value)}
@@ -104,7 +104,7 @@ function LocationPeople({ api, locationId, locationActive }: {
   }, [api, locationId]);
 
   useEffect(() => {
-    void reloadPeople().catch((cause) => setError(managementError(cause, '利用者一覧を読み込めませんでした。')));
+    void reloadPeople().catch((cause) => setError(managementError(cause, '生徒一覧を読み込めませんでした。')));
   }, [reloadPeople]);
 
   async function run(action: () => Promise<unknown>, success: string) {
@@ -134,7 +134,7 @@ function LocationPeople({ api, locationId, locationActive }: {
         await api.createPerson(locationId, input);
       }
       reset();
-    }, editing ? '利用者情報を更新しました。' : '利用者を追加しました。');
+    }, editing ? '生徒情報を更新しました。' : '生徒を追加しました。');
   }
 
   async function edit(person: PersonMapping) {
@@ -153,7 +153,7 @@ function LocationPeople({ api, locationId, locationActive }: {
     } catch (cause) {
       if (request !== editRequest.current) return;
       setEditing({ person, status: 'failed' });
-      setError(managementError(cause, '利用者情報を読み込めませんでした。'));
+      setError(managementError(cause, '生徒情報を読み込めませんでした。'));
     }
   }
 
@@ -177,20 +177,20 @@ function LocationPeople({ api, locationId, locationActive }: {
             </p>
           ) : null}
           <input
-            aria-label="氏名"
+            aria-label="生徒名"
             disabled={formDisabled}
             required
-            placeholder="氏名"
+            placeholder="生徒名"
             value={personName}
             onChange={(event) => setPersonName(event.target.value)}
             className="rounded border px-3 py-2"
           />
           <input
-            aria-label="メールアドレス"
+            aria-label="通知先メールアドレス"
             disabled={formDisabled}
             required
             type="email"
-            placeholder="メールアドレス"
+            placeholder="通知先メールアドレス"
             value={email}
             onChange={(event) => setEmail(event.target.value)}
             className="rounded border px-3 py-2"
@@ -200,7 +200,7 @@ function LocationPeople({ api, locationId, locationActive }: {
               disabled={!locationActive || formDisabled}
               className="rounded bg-emerald-700 px-4 py-2 text-white disabled:bg-slate-400"
             >
-              {editing ? '保存' : '追加'}
+              {editing ? '保存' : '生徒を追加'}
             </button>
             {editing?.status === 'failed' ? (
               <button type="button" disabled={busy} onClick={() => void edit(editing.person)} className="rounded border px-4 py-2">
@@ -218,9 +218,9 @@ function LocationPeople({ api, locationId, locationActive }: {
           <table className="w-full min-w-[860px] text-left text-sm">
             <thead className="bg-slate-50">
               <tr>
-                <th className="p-3">氏名</th>
-                <th className="p-3">利用者コード</th>
-                <th className="p-3">メールアドレス</th>
+                <th className="p-3">生徒名</th>
+                <th className="p-3">生徒コード</th>
+                <th className="p-3">通知先メールアドレス</th>
                 <th className="p-3">状態</th>
                 <th className="p-3">操作</th>
               </tr>
@@ -253,7 +253,7 @@ function LocationPeople({ api, locationId, locationActive }: {
                             className="text-emerald-700 disabled:text-slate-400"
                             onClick={() => void run(
                               () => api.restorePerson(locationId, person.person_id),
-                              '利用者を削除前の状態に復元しました。',
+                              '生徒情報を削除前の状態に戻しました。',
                             )}
                           >
                             復元
@@ -280,10 +280,10 @@ function LocationPeople({ api, locationId, locationActive }: {
                               disabled={busy}
                               className="text-amber-700 disabled:text-slate-400"
                               onClick={() => {
-                                if (window.confirm('この利用者を停止しますか？新たなスキャンはできなくなります。これまでの履歴は残ります。')) {
+                                if (window.confirm('この生徒の登録を一時停止しますか？入退室コードが使えなくなります。これまでの履歴は残ります。')) {
                                   void run(
                                     () => api.deactivatePerson(locationId, person.person_id),
-                                    '利用者の利用を停止しました。',
+                                    '生徒の登録を一時停止しました。',
                                   );
                                 }
                               }}
@@ -295,10 +295,10 @@ function LocationPeople({ api, locationId, locationActive }: {
                               disabled={busy}
                               className="text-emerald-700 disabled:text-slate-400"
                               onClick={() => {
-                                if (window.confirm('この利用者の利用を再開しますか？再びスキャンできるようになります。')) {
+                                if (window.confirm('この生徒の登録を再開しますか？入退室コードが再び使えるようになります。')) {
                                   void run(
                                     () => api.reactivatePerson(locationId, person.person_id),
-                                    '利用者の利用を再開しました。',
+                                    '生徒の登録を再開しました。',
                                   );
                                 }
                               }}
@@ -310,10 +310,10 @@ function LocationPeople({ api, locationId, locationActive }: {
                             disabled={busy}
                             className="text-red-700 disabled:text-slate-400"
                             onClick={() => {
-                              if (window.confirm('この利用者を削除しますか？利用は直ちに停止されます。14日以内は復元できますが、期限を過ぎると氏名とメールアドレスが消去され、復元できなくなります。')) {
+                              if (window.confirm('この生徒を名簿から削除しますか？入退室コードはすぐに使えなくなります。14日以内は復元できますが、期限を過ぎると氏名とメールアドレスが消去され、復元できなくなります。')) {
                                 void run(
                                   () => api.schedulePersonDeletion(locationId, person.person_id),
-                                  '利用者を削除しました。14日以内は復元できます。',
+                                  '生徒を名簿から削除しました。14日以内は復元できます。',
                                 );
                               }
                             }}

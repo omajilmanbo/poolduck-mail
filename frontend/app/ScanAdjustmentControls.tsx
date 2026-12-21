@@ -38,12 +38,12 @@ export function HistoryDetail({ title, onClose, children }: { title: string; onC
 
 const writeErrors: Record<string, string> = {
   SUBSCRIPTION_NOT_SENDABLE: '現在の契約状況では変更を保存できません。履歴は閲覧できます。',
-  SCAN_ADJUSTMENT_TARGET_INACTIVE: '現在の拠点または利用者の状態では、この操作はできません。',
+  SCAN_ADJUSTMENT_TARGET_INACTIVE: '現在の教室または生徒の状態では、この操作はできません。',
   SCAN_ADJUSTMENT_TARGET_CANCELED: 'このスキャンはキャンセルされました。',
   SCAN_ADJUSTMENT_VERSION_CONFLICT: '記録が更新されました。最新の入退室区分を確認し、もう一度入力してください。',
   SCAN_ADJUSTMENT_NO_CHANGE: '現在とは異なる入退室区分を選択してください。',
   SCAN_ADJUSTMENT_IDEMPOTENCY_CONFLICT: '保存済みの内容と異なります。先に履歴を確認してください。',
-  SCAN_ADJUSTMENT_TIME_OUT_OF_RANGE: '拠点と利用者の登録後で、過去7日以内の入退室日時を指定してください。',
+  SCAN_ADJUSTMENT_TIME_OUT_OF_RANGE: '教室と生徒の登録後で、過去7日以内の入退室日時を指定してください。',
   SCAN_ADJUSTMENT_TIME_INVALID: '有効な入退室日時を入力してください。',
 };
 

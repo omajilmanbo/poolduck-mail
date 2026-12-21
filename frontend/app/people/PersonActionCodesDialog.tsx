@@ -80,15 +80,15 @@ export default function PersonActionCodesDialog({
       <section className="flex max-h-[calc(100dvh-1rem)] w-full max-w-5xl flex-col overflow-hidden rounded-lg bg-white shadow-xl sm:max-h-[calc(100dvh-2rem)]">
         <header className="flex shrink-0 items-start justify-between gap-4 px-4 pb-4 pt-4 sm:px-5 sm:pt-5">
           <div>
-            <h2 id="action-codes-title" className="text-xl font-semibold">利用者の入退室コード</h2>
-            <p className="mt-1 font-mono text-sm text-slate-600">{personCode || '利用者コードが未設定です'}</p>
+            <h2 id="action-codes-title" className="text-xl font-semibold">生徒の入退室コード</h2>
+            <p className="mt-1 font-mono text-sm text-slate-600">{personCode || '生徒コードが未設定です'}</p>
           </div>
           <button aria-label="入退室コードのプレビューを閉じる" className="rounded border px-3 py-1.5" onClick={onClose}>閉じる</button>
         </header>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4 sm:px-5 sm:pb-5">
         <p className="mb-4 text-sm text-slate-600">
-          画像に含まれるのは入室・退室の区分と利用者コードのみです。氏名やメールアドレスは含まれません。画像はこの端末で作成され、サーバーには送信・保存されません。
+          画像に含まれるのは入室・退室の区分と生徒コードのみです。氏名やメールアドレスは含まれません。画像はこの端末で作成され、サーバーには送信・保存されません。
         </p>
         {error ? <p className="mb-4 rounded bg-red-50 p-3 text-sm text-red-700" role="alert">{error}</p> : null}
         {!error && assets.length === 0 ? <p className="py-10 text-center text-slate-600">この端末で画像を作成しています…</p> : null}
