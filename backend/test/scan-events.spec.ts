@@ -239,8 +239,8 @@ describe('Scan Events API', () => {
           contextSnapshotSource: 'scan_relation',
           toEmail: 'taro.yamada@example.local',
           subject: '【Poolduck Tenant】【Office A】からのお知らせ-入室',
-          body: '山田 太郎 様\n\n区分：入室\n時刻：2026年06月22日 12:04:05（日本時間）\n\n※このメールは入退室メール送信アプリから自動送信されています。\nお心当たりがない場合は、お手数ですが、このメールを破棄してください。',
-          templateKey: 'scan_entry_notice_v2',
+          body: '保護者様\n\n山田 太郎さんが2026年06月22日 12:04:05（日本時間）に入室しました。\n\n※このメールは「見えるもん」から自動送信されています。\nお心当たりがない場合は、お手数ですが、このメールを破棄してください。',
+          templateKey: 'scan_entry_notice_v3',
           deliveryMode: 'mock',
           createdAt: receivedAt,
           cancelUntil: new Date(receivedAt.getTime() + 10_000),
@@ -298,8 +298,8 @@ describe('Scan Events API', () => {
       data: expect.objectContaining({
         actionSnapshot: 'exit',
         subject: '【Poolduck Tenant】【Office A】からのお知らせ-退室',
-        body: '山田 太郎 様\n\n区分：退室\n時刻：2026年06月22日 12:04:05（日本時間）\n\n※このメールは入退室メール送信アプリから自動送信されています。\nお心当たりがない場合は、お手数ですが、このメールを破棄してください。',
-        templateKey: 'scan_exit_notice_v2',
+        body: '保護者様\n\n山田 太郎さんが2026年06月22日 12:04:05（日本時間）に退室しました。\n\n※このメールは「見えるもん」から自動送信されています。\nお心当たりがない場合は、お手数ですが、このメールを破棄してください。',
+        templateKey: 'scan_exit_notice_v3',
       }),
       select: {
         id: true,
@@ -377,8 +377,8 @@ describe('Scan Events API', () => {
     expect(data.subject).toMatch(/^【Tenant /);
     expect(data.subject).toMatch(/】からのお知らせ-入室$/);
     expect(data.subject).not.toMatch(/[\r\n]/);
-    expect(data.body).toContain('山田 太郎 様');
-    expect(data.body).toContain(`時刻：${jstTime}（日本時間）`);
+    expect(data.body).toContain('山田 太郎さんが');
+    expect(data.body).toContain(`${jstTime}（日本時間）`);
     expect(prisma.scanEvent.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ receivedAt: dbReceivedAt }) }),
     );

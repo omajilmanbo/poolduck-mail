@@ -761,7 +761,7 @@ export default function HomePage() {
         <section className="mx-auto flex min-h-screen w-full max-w-6xl items-center px-6 py-10">
           <div className="grid w-full gap-8 lg:grid-cols-[1fr_420px]">
             <div className="self-center">
-              <p className="text-sm font-semibold uppercase tracking-wide text-emerald-700">Poolduck Mail</p>
+              <p className="text-sm font-semibold uppercase tracking-wide text-emerald-700">見えるもん</p>
               <h1 className="mt-3 max-w-2xl text-4xl font-semibold leading-tight">入退室メール通知</h1>
               <p className="mt-4 max-w-xl text-base leading-7 text-slate-600">
                 教室で生徒の入退室コードをスキャンすると、入室・退室の時刻を記録し、保護者などにメールでお知らせします。
@@ -862,7 +862,7 @@ export default function HomePage() {
         <div className="mx-auto flex max-w-7xl flex-wrap items-end justify-between gap-4 px-6 py-4">
           <div className="min-w-0 max-w-full">
             <div className="flex min-w-0 items-baseline gap-3">
-              <p className="shrink-0 whitespace-nowrap text-lg font-semibold uppercase tracking-wide text-emerald-700">Poolduck Mail</p>
+              <p className="shrink-0 whitespace-nowrap text-lg font-semibold uppercase tracking-wide text-emerald-700">見えるもん</p>
               {user?.tenant_name && (
                 <span title={user.tenant_name} className="min-w-0 max-w-48 truncate text-sm font-medium text-slate-700">
                   {user.tenant_name}

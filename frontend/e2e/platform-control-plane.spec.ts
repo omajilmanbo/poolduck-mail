@@ -66,7 +66,7 @@ test('platform UI is independent, responsive, and clears one-time credentials', 
   const downloadPromise = page.waitForEvent('download');
   await page.getByRole('button', { name: '初回ログイン情報をCSVで保存' }).click();
   expect((await downloadPromise).suggestedFilename()).toMatch(
-    /^poolduck-tenant-[0-9A-Z]{10}-credentials\.csv$/,
+    /^見えるもん-tenant-[0-9A-Z]{10}-credentials\.csv$/,
   );
   await page.getByRole('button', { name: '保存したので表示を閉じる' }).click();
   await expect(page.getByTestId('temporary-password')).toHaveCount(0);

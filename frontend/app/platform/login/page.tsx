@@ -36,7 +36,7 @@ export default function PlatformLoginPage() {
         className="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-6 shadow-2xl"
       >
         <p className="text-xs font-semibold uppercase tracking-[0.22em] text-cyan-400">
-          Poolduck Mail
+          見えるもん
         </p>
         <h1 className="mt-3 text-2xl font-semibold">運営管理者ログイン</h1>
         <p className="mt-2 text-sm text-slate-400">

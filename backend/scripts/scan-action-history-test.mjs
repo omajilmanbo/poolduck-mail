@@ -158,7 +158,7 @@ async function verifyHistory(server, db, mailCalls) {
   assert.equal(second.action, 'entry');
   const job = await db.mailJob.findUniqueOrThrow({ where: { id: second.mail_job_id } });
   assert.equal(job.actionSnapshot, 'entry');
-  assert.match(job.body, /区分：入室/);
+  assert.match(job.body, /（日本時間）に入室しました。/);
   const audit = await db.auditLog.findFirstOrThrow({ where: { tenantId: tenant.id, resourceId: second.scan_event_id, action: 'scan.created' } });
   assert.deepEqual(audit.metadataJson.same_action_warning, evidence);
   assert.deepEqual((await detail(second.scan_event_id)).same_action_warning, evidence);
@@ -195,7 +195,7 @@ async function verifyHistory(server, db, mailCalls) {
   await dateFact(neighboring.scan_event_id, yesterday);
   const consecutiveExit = (await scan(operator, office, 'X' + neighbor).expect(201)).body;
   assert.equal(consecutiveExit.same_action_warning.previous_scan_event_id, neighboring.scan_event_id);
-  assert.match((await db.mailJob.findUniqueOrThrow({ where: { id: consecutiveExit.mail_job_id } })).body, /区分：退室/);
+  assert.match((await db.mailJob.findUniqueOrThrow({ where: { id: consecutiveExit.mail_job_id } })).body, /（日本時間）に退室しました。/);
   const latest = (await operator.get(scans).query({ location_id: office, limit: 1 }).expect(200)).body;
   const next = (await operator.get(scans).query({ location_id: office, limit: 1, cursor: latest.next_cursor }).expect(200)).body;
   assert.equal(next.items[0].scan_event_id, tied.scan_event_id);

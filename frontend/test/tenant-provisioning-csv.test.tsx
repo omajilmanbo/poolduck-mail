@@ -18,7 +18,7 @@ describe('tenant provisioning CSV', () => {
         '"Example Tenant","01ABCDEFGH","manager@example.local","Temporary123!"\r\n',
     );
     expect(tenantProvisioningCsvFilename('01ABCDEFGH')).toBe(
-      'poolduck-tenant-01ABCDEFGH-credentials.csv',
+      '見えるもん-tenant-01ABCDEFGH-credentials.csv',
     );
   });
 

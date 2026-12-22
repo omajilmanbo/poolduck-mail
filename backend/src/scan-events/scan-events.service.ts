@@ -33,8 +33,8 @@ import {
 } from './scan-cancellation.sql';
 
 const MAIL_TEMPLATE_KEYS = {
-  entry: 'scan_entry_notice_v2',
-  exit: 'scan_exit_notice_v2',
+  entry: 'scan_entry_notice_v3',
+  exit: 'scan_exit_notice_v3',
 } as const;
 const SCAN_DEDUPLICATION_WINDOW_MS = 10_000;
 const SCAN_CANCELLATION_WINDOW_MS = 10_000;
@@ -945,7 +945,7 @@ export class ScanEventsService {
     action: Exclude<ScanAction, 'unknown'>;
   }): string {
     const actionText = input.action === 'entry' ? '入室' : '退室';
-    return `${singleLineMailText(input.personName)} 様\n\n区分：${actionText}\n時刻：${input.timestamp}（日本時間）\n\n※このメールは入退室メール送信アプリから自動送信されています。\nお心当たりがない場合は、お手数ですが、このメールを破棄してください。`;
+    return `保護者様\n\n${singleLineMailText(input.personName)}さんが${input.timestamp}（日本時間）に${actionText}しました。\n\n※このメールは「見えるもん」から自動送信されています。\nお心当たりがない場合は、お手数ですが、このメールを破棄してください。`;
   }
 
   private formatJapanTimestamp(value: Date): string {

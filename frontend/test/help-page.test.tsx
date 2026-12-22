@@ -99,7 +99,7 @@ describe('HTML user guide', () => {
 
   it('uses Japanese for the guide, accessible labels and metadata without exposing implementation terms', () => {
     const { container } = render(<HelpPage />);
-    expect(metadata.title).toBe('利用ガイド | Poolduck Mail');
+    expect(metadata.title).toBe('利用ガイド | 見えるもん');
     const labels = Array.from(container.querySelectorAll('[aria-label], [title]'), element =>
       [element.getAttribute('aria-label'), element.getAttribute('title')].join(' '));
     const copy = [metadata.title, metadata.description, container.textContent, ...labels].join(' ');
