@@ -1,6 +1,6 @@
 # Infrastructure
 
-本目录存放 Poolduck Mail 的基础设施即代码（IaC）。当前仅包含 Issue #48 的 OCI Always Free Staging 资源准备代码：
+本目录存放 見えるもん 的基础设施即代码（IaC）。当前仅包含 Issue #48 的 OCI Always Free Staging 资源准备代码：
 
 - `oci-staging/`：面向已存在 OCI compartment `Mail_project_stg` 的 Terraform 配置。
 

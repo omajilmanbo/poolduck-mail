@@ -40,7 +40,7 @@ describe('history workspace', () => {
     const view = render(<HomePage />);
     expect(screen.queryByText(name)).toBeNull();
     const header = await screen.findByRole('banner');
-    expect(within(header).getByText('Poolduck Mail').nextElementSibling?.textContent).toBe(name);
+    expect(within(header).getByText('見えるもん').nextElementSibling?.textContent).toBe(name);
     expect(within(header).getByRole('link', { name: '生徒名簿' }).getAttribute('href')).toBe('/people');
     const classrooms = within(header).queryByRole('link', { name: '教室管理' });
     expect(Boolean(classrooms)).toBe(role === 'tenant_manager');
@@ -65,7 +65,7 @@ describe('history workspace', () => {
       : workspace(input));
     render(<HomePage />);
     const header = await screen.findByRole('banner');
-    expect(within(header).getByText('Poolduck Mail').nextElementSibling).toBeNull();
+    expect(within(header).getByText('見えるもん').nextElementSibling).toBeNull();
     expect(header.textContent).not.toContain('10CA000001');
   });
 

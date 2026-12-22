@@ -1,6 +1,6 @@
 # OCI Always Free Staging IaC（Issue #48）
 
-本目录为 Poolduck Mail 的 OCI Always Free Staging 基础设施准备清单提供 Terraform IaC。目标 compartment 已由人工创建，显示名称为 `Mail_project_stg`；Terraform 实施时必须提供该 compartment 的 OCID。
+本目录为 見えるもん 的 OCI Always Free Staging 基础设施准备清单提供 Terraform IaC。目标 compartment 已由人工创建，显示名称为 `Mail_project_stg`；Terraform 实施时必须提供该 compartment 的 OCID。
 
 ## 资源范围
 
@@ -157,7 +157,7 @@ API 分位延迟、队列等待与数据库锁等待不能用主机 CPU 指标�
 - 本 IaC 不创建 Production 资源。
 - 本 IaC 的职责是基础设施。常规 Staging 部署与 smoke 使用 mock，真实发信开关按执行卡在目标环境核对。
 - 本 IaC 不写入或生成任何真实 secret。
-- 本 IaC 不自动部署 Poolduck Mail 应用镜像；应用发布流程由后续 Issue 单独定义。
+- 本 IaC 不自动部署 見えるもん 应用镜像；应用发布流程由后续 Issue 单独定义。
 - 本 IaC 不创建 OCI Autonomous Database，因为当前 ADR-004 已确定 MVP 数据库为 PostgreSQL 16。
 
 ## 参考

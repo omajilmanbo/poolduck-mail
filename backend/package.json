@@ -2,7 +2,7 @@
   "name": "poolduck-mail-backend",
   "version": "0.1.0",
   "private": true,
-  "description": "Poolduck Mail backend skeleton for MVP",
+  "description": "見えるもん backend skeleton for MVP",
   "license": "UNLICENSED",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

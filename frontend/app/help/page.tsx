@@ -1,7 +1,7 @@
 import manual from '../../src/help/content.json';
 
 export const metadata = {
-  title: `${manual.title} | Poolduck Mail`,
+  title: `${manual.title} | 見えるもん`,
   description: manual.intro,
 };
 
@@ -17,7 +17,7 @@ export default function HelpPage() {
         <div className="mx-auto max-w-6xl">
           <header id="help-top" tabIndex={-1} className={`grid scroll-mt-10 items-center gap-4 rounded-lg border border-slate-200 bg-white p-4 shadow-sm sm:p-7 lg:grid-cols-[1fr_21rem] lg:gap-x-8 lg:gap-y-5 ${focus}`}>
             <div>
-              <p className="text-sm font-semibold uppercase tracking-wide text-emerald-700">Poolduck Mail</p>
+              <p className="text-sm font-semibold uppercase tracking-wide text-emerald-700">見えるもん</p>
               <h1 className="mt-2 text-3xl font-semibold sm:text-4xl">{manual.title}</h1>
               <p className="mt-3 text-sm leading-6 text-slate-600 sm:text-base sm:leading-7">{manual.intro}</p>
             </div>

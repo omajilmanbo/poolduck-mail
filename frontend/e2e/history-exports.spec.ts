@@ -51,7 +51,7 @@ test('keeps a long organization name beside the brand without displacing the gui
   } } }));
   await page.goto('/');
   const header = page.getByRole('main').locator('header');
-  const brand = header.getByText('Poolduck Mail', { exact: true });
+  const brand = header.getByText('見えるもん', { exact: true });
   const organization = header.getByText(name, { exact: true });
   const guide = header.getByRole('link', { name: '利用ガイド' });
   await expect(organization).toHaveAttribute('title', name);

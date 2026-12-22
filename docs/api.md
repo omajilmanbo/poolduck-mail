@@ -227,7 +227,7 @@ ADR-017 当前契约：
   - 创建扫码事件记录
   - 后端解析版本、动作与 `person_code`；裸 `person_code`、未知版本/动作、格式错误或混合大小写一律返回 `ACTION_CODE_INVALID`
   - 后端只在 JWT tenant + 当前 location 上下文中按解析后的 `person_code` 查找 active 映射；本接口不再兼容裸码或旧 `scan_code`
-  - 新邮件任务的主题为 `【{tenant_name}】【{location_name}】からのお知らせ-{action}`，纯文本正文为姓名敬称、区分、日本时间及自动发送说明；`entry` 使用「入室」，`exit` 使用「退室」。完整格式见 `docs/architecture.md` 第 11 节。历史任务主题/正文不改写
+  - 新邮件任务的主题为 `【{tenant_name}】【{location_name}】からのお知らせ-{action}`，纯文本正文以「保護者様」开头，告知学生姓名、日本时间和入退室动作，末尾注明由「見えるもん」自动发送；`entry` 使用「入室」，`exit` 使用「退室」。完整格式见 `docs/architecture.md` 第 11 节。历史任务主题/正文不改写
   - 后端在事务内把动作、动作来源 `person_action_code`、person → location → tenant 外键及发送时名称/人员码/动作快照写入 scan event/mail job，再创建初始 `waiting` 任务；provider 在数据库 `send_not_before` 到期且 worker 原子领取后才可调用
   - 同 tenant、location、解析后的 `person_code`、同动作在 10 秒内重复提交时返回原 scan event/mail job，响应 `deduplicated=true`；相反动作在窗口内返回 `SCAN_ACTION_CONFLICT`，不创建第二条记录或任务
   - 邮件重试只发送 mail job 已固化的正文和动作，不根据后续扫描或人员状态重新推断

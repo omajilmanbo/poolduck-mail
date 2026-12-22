@@ -31,7 +31,7 @@ export function createTenantProvisioningCsv(
 }
 
 export function tenantProvisioningCsvFilename(tenantCode: string) {
-  return `poolduck-tenant-${tenantCode}-credentials.csv`;
+  return `見えるもん-tenant-${tenantCode}-credentials.csv`;
 }
 
 export function downloadTenantProvisioningCsv(

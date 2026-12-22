@@ -49,7 +49,7 @@ describe('OCI Email Delivery submission adapter', () => {
     const provider = new OciEmailDeliveryProvider(config, guardedScanClient(config, { send }));
     const toEmail = 'mapped.person@example.invalid';
     const subject = `【Poolduck Tenant】【Office A】からのお知らせ-${action}`;
-    const body = `山田 太郎 様\n\n区分：${action}\n時刻：2026年06月22日 12:04:05（日本時間）\n\n※このメールは入退室メール送信アプリから自動送信されています。\nお心当たりがない場合は、お手数ですが、このメールを破棄してください。`;
+    const body = `保護者様\n\n山田 太郎さんが2026年06月22日 12:04:05（日本時間）に${action}しました。\n\n※このメールは「見えるもん」から自動送信されています。\nお心当たりがない場合は、お手数ですが、このメールを破棄してください。`;
     expect((await provider.send({ ...input, toEmail, subject, body })).success).toBe(true);
     expect(send).toHaveBeenCalledTimes(1);
     expect(JSON.parse(send.mock.calls[0][0].body)).toMatchObject({ recipients: { to: [{ email: toEmail }] }, subject, bodyText: body });

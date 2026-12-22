@@ -358,7 +358,7 @@ export default function PlatformPage() {
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-700 pb-5">
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.2em] text-cyan-400">
-            Poolduck Mail
+            見えるもん
           </p>
           <h1 className="mt-1 text-2xl font-semibold">運営管理画面</h1>
           <p className="mt-1 text-sm text-slate-400">{admin?.email_masked}</p>
