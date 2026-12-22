@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 for (const [width, height] of [[320, 660], [390, 660], [1280, 360], [1280, 800]]) {
   test(`platform manual navigation and session expiry at ${width}×${height}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
-    const sections = Array.from({ length: 7 }, (_, index) => ({
+    const sections = Array.from({ length: 8 }, (_, index) => ({
       title: `検証用の見出しと長い項目名（${index + 1}）`,
       items: ['表示確認用の文章です。'.repeat(10)],
       caution: '注意事項の表示を確認します。',
@@ -39,7 +39,7 @@ for (const [width, height] of [[320, 660], [390, 660], [1280, 360], [1280, 800]]
     expect(reads).toBe(0);
     await open.click();
     const contents = page.getByRole('navigation', { name: '目次' });
-    const last = page.getByRole('heading', { name: sections[6].title });
+    const last = page.getByRole('heading', { name: sections[sections.length - 1].title });
     const topButtons = page.getByRole('button', { name: 'ページの先頭に戻る' });
     const exit = page.getByRole('button', { name: '管理画面に戻る' });
     await expect(topButtons).toHaveCount(sections.length);
