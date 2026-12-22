@@ -703,6 +703,16 @@ describe('Platform control plane', () => {
         sections: expect.arrayContaining([
           expect.objectContaining({ title: 'テナントの作成', items: expect.any(Array) }),
           expect.objectContaining({ title: 'メールが届かないとき', items: expect.any(Array) }),
+          expect.objectContaining({
+            title: 'バックアップとデータベースの復旧',
+            caution: expect.stringContaining('この画面からデータベースを復旧することはできません'),
+            items: expect.arrayContaining([
+              expect.stringContaining('自動バックアップはまだ始まっていません'),
+              expect.stringContaining('最後に正常だった日時'),
+              expect.stringContaining('復元先全体を非公開'),
+              expect.stringContaining('送信結果が不明なメールは再送しない'),
+            ]),
+          }),
         ]),
       });
       expect(response.text).not.toMatch(/@|https?:|example|Synthetic|password|token|secret/i);

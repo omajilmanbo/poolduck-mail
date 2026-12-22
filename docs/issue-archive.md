@@ -23,6 +23,7 @@ GitHub Issue 是 Scope、状态、验收标准和讨论记录的权威来源；�
 
 | Issue | 摘要 | 阶段备注 | 人工确认 |
 |---|---|---|---|
+| [#328](https://github.com/omajilmanbo/poolduck-mail/issues/328) | 平台运维手册说明数据库备份原理、恢复申请及恢复后核对 | 实施状态见 GitHub | 否，沿用 ADR-014 |
 | [#326](https://github.com/omajilmanbo/poolduck-mail/issues/326) | 统一正式产品名「見えるもん」，新扫码通知面向家长说明学生入退室时间 | 实施状态见 GitHub | 否 |
 | [#324](https://github.com/omajilmanbo/poolduck-mail/issues/324) | 保留「テナントコード」并在利用ガイド操作步骤前说明管理者和オペレーター的职责 | 实施状态见 GitHub | 否 |
 | [#322](https://github.com/omajilmanbo/poolduck-mail/issues/322) | 面向学習塾统一生徒名簿和教室等用语，按管理者与オペレーター说明使用场景和步骤 | 实施状态见 GitHub | 否 |
